@@ -99,6 +99,20 @@ export function SemanticThemeExplorer({
               Сообщения объединяются сначала в эпизоды по паузам, затем русские слова лемматизируются, а эпизоды группируются по TF-IDF-представлениям. Линия показывает долю всех сообщений месяца, попавших в тему.
             </MetricTip>
           </div>
+          {analysis?.term_hypothesis_family ? (
+            <small>
+              terms: descriptive discovery only · family {analysis.term_hypothesis_family.test_universe.length}
+              {' · '}{analysis.term_hypothesis_family.correction.method}
+              {' · '}inference {analysis.term_inference_status ?? 'unknown'}
+            </small>
+          ) : null}
+          {analysis?.change_hypothesis_family ? (
+            <small>
+              change points: descriptive discovery only · family {analysis.change_hypothesis_family.test_universe.length}
+              {' · '}{analysis.change_hypothesis_family.correction.method}
+              {' · '}inference {analysis.change_inference_status ?? 'unknown'}
+            </small>
+          ) : null}
         </div>
         {analysis ? (
           <div className="semantic-quality">

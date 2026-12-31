@@ -82,7 +82,7 @@ export type ValidityReport = {
   schema: 'hetaira.validity-report.v1'
   execution_status: string
   source_review_status: string
-  scientific_validity: string
+  scientific_validity: 'unassessed' | 'provisional' | 'validated'
   input_provenance_checks: ValidityCheck[]
   statistical_eligibility: ValidityCheck
   temporal_eligibility: ValidityCheck
@@ -98,6 +98,68 @@ export type ValidityReport = {
   evidence_refs: Array<Record<string, unknown>>
   run_refs: string[]
   unavailable_reasons: string[]
+}
+
+export type FitEligibilityCheck = {
+  name: string
+  status: 'passed' | 'failed' | 'unavailable'
+  observed: unknown
+  requirement: unknown
+  reason: string | null
+}
+
+export type FitEligibility = {
+  schema: 'hetaira.fit-eligibility.v1' | 'hetaira.fit-eligibility.v2'
+  computational_guard: {
+    policy: string
+    policy_version: string
+    status: 'passed' | 'failed'
+    requirements: Record<string, unknown>
+    observed: Record<string, unknown>
+    reason: string | null
+    scientific_adequacy: 'not_established'
+  }
+  parameter_count: { count: number; basis: string }
+  effective_information: Record<string, unknown>
+  variation: FitEligibilityCheck[]
+  identifiability: FitEligibilityCheck[]
+  optimization: {
+    method: string
+    attempted: boolean
+    converged: boolean | null
+    status: string
+    message: string | null
+    iterations: number | null
+  }
+  recovery_eligibility: {
+    status: 'unavailable' | 'failed' | 'passed'
+    required_contract: 'LAB-01'
+    reason: string | null
+    engine?: string
+    sample_eligibility_checks?: Record<string, {
+      status: 'passed' | 'failed' | 'unavailable'
+      observed: number | null
+      operator: string | null
+      requirement: number | null
+      reason: string | null
+    }>
+    recovery_report_id?: string
+    recovery_report_hash?: string
+    recovery_contract_report_id?: string
+    recovery_contract_hash?: string
+    held_out_manifest_hash?: string
+    development_grid_hash?: string
+    interpretation_scope?: string
+  }
+  scientific_eligibility: {
+    status: 'eligible' | 'diagnostic_only' | 'unavailable'
+    reason: string | null
+    blocking_checks?: Array<{
+      category: 'variation' | 'identifiability'
+      name: string
+      reason: string | null
+    }>
+  }
 }
 
 export type ConversationGraphTask = {
@@ -133,6 +195,25 @@ export type AnnotationReview = {
   rationale?: string | null
 }
 
+export type ReplyCandidateFeatureEvidence = {
+  value: unknown
+  availability: {
+    status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason: string | null
+  }
+  provenance: Record<string, unknown>
+}
+
+export type ReplyCandidateFeatureBundle = {
+  schema: 'hetaira.reply-candidate-features.v1'
+  policy_version: string
+  candidate_policy_version: string
+  role: 'challenger_features_only'
+  ranking_effect: 'none'
+  historical_cutoff: 'strictly_before_source_timestamp'
+  features: Record<string, ReplyCandidateFeatureEvidence>
+}
+
 export type ResponseCandidate = {
   id: string
   annotation_id: string
@@ -144,10 +225,29 @@ export type ResponseCandidate = {
   rank: number
   raw_score: number
   score_semantics: 'uncalibrated_similarity'
+  candidate_features: ReplyCandidateFeatureBundle | null
   proposal_eligible: boolean
   eligibility_reasons: string[]
   status: string
   review: AnnotationReview | null
+  measurement_uncertainty?: MeasurementUncertaintyInput
+  probability_status?: Record<string, unknown>
+  sampling_eligibility?: Record<string, unknown>
+}
+
+export type MeasurementUncertaintyInput = {
+  schema_version: 'measurement-uncertainty-input@0.2.0'
+  source: Record<string, unknown>
+  review: Record<string, unknown> | null
+  validity_state: 'SOURCE_NATIVE' | 'REVIEWED' | 'PROVISIONAL' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN' | 'UNAVAILABLE'
+  score_semantics: string
+  raw_score: number | null
+  calibrated_probability: number | null
+  calibration_identity: string | null
+  alternatives: Array<Record<string, unknown>>
+  endpoint_state: 'RESOLVED' | 'ALTERNATIVE_SET' | 'DISPUTED' | 'ABSTAIN' | 'NO_LINK_ALLOWED' | 'UNAVAILABLE'
+  dependencies: Array<Record<string, unknown>>
+  sampling_contract: Record<string, unknown> | null
 }
 
 export type DiscourseRelation = {
@@ -178,6 +278,9 @@ export type ConversationGraph = {
     score_semantics: 'source_markup_certainty'
     legacy_confidence: 1
     confidence: 1
+    measurement_uncertainty?: MeasurementUncertaintyInput
+    probability_status?: Record<string, unknown>
+    sampling_eligibility?: Record<string, unknown>
   }>
   response_candidates: ResponseCandidate[]
   discourse_relations: DiscourseRelation[]
@@ -187,12 +290,42 @@ export type ConversationGraph = {
 
 export type ConversationGraphEvaluation = {
   status: string
+  reference_population: {
+    split: 'train' | 'development' | 'test'
+    units: number
+    split_policy_ids: string[]
+    split_policy_hashes: string[]
+    split_limitation: string | null
+  }
+  candidate_policy?: Record<string, unknown>
+  candidate_feature_policy?: Record<string, unknown>
+  candidate_generation: {
+    availability_status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason?: string
+    reference_targets: number
+    generated_pairs?: number
+    hits?: number
+    recall: number | null
+    precision: number | null
+    coverage: number | null
+    out_of_window_native_targets: number | null
+    out_of_window_native_hits: number | null
+    out_of_window_native_misses: number | null
+  }
   reply_ranking: Record<string, {
     reference_targets?: number
     hits?: number
-    candidate_recall?: number | null
+    full_ranking_recall?: number | null
+    full_ranking_precision?: number | null
     mean_reciprocal_rank?: number | null
     coverage?: number | null
+    rank_tradeoff?: Array<{
+      k: number
+      predicted_pairs: number
+      true_positive: number
+      precision: number | null
+      recall: number | null
+    }>
     comparable_sources?: number
     disagreements?: number
     rate?: number | null
@@ -273,12 +406,699 @@ export type ReasoningGraph = {
   guardrail: string
 }
 
+export type SemanticIdentityLevel =
+  | 'EXACT_IDENTITY'
+  | 'REVIEWED_SEMANTIC_IDENTITY'
+  | 'PROVISIONAL_SEMANTIC_NEIGHBORHOOD'
+
+export type SemanticIdentityRelationType =
+  | 'SEMANTICALLY_EQUIVALENT'
+  | 'REFINES'
+  | 'SPECIALIZES'
+  | 'REVISES'
+  | 'CONTRADICTS'
+  | 'RELATED'
+
+export type SemanticIdentityArtifact = {
+  run: ConversationGraphRun
+  validity_report: ValidityReport
+  identity_contract: {
+    levels: SemanticIdentityLevel[]
+    accepted_grouping_levels: SemanticIdentityLevel[]
+    provisional_neighborhoods_are_clusters: false
+    similarity_is_transitive: false
+    identity_union_relations: SemanticIdentityRelationType[]
+    non_union_relations: SemanticIdentityRelationType[]
+    human_confirmation_is_scientific_validation: false
+  }
+  proposition_mentions: SemanticIdentityPropositionMention[]
+  concept_mentions: SemanticIdentityConceptMention[]
+  candidate_pairs: Array<{
+    id: string
+    source_scope: string
+    source_id: string
+    source_text: string | null
+    target_scope: string
+    target_id: string
+    target_text: string | null
+    lexical_signal: SemanticIdentitySignal
+    lemma_signal: SemanticIdentitySignal
+    entity_signal: SemanticIdentitySignal
+    srl_signal: SemanticIdentitySignal
+    encoder_signal: SemanticIdentitySignal
+    raw_similarity: number | null
+    calibrated_probability: number | null
+    score_semantics: string
+    candidate_state: SemanticIdentityLevel
+    alternatives: Array<{
+      target_id: string
+      target_text: string | null
+      rank: number
+      raw_similarity: number | null
+    }>
+    reviews: Array<{
+      id: string
+      sequence: number
+      reviewer: string
+      decision: string
+      relation_type: SemanticIdentityRelationType | null
+      evidence: Array<Record<string, unknown>>
+      reviewed_at: string
+    }>
+  }>
+  proposition_clusters: SemanticIdentityCluster[]
+  concept_clusters: SemanticIdentityCluster[]
+  relations: Array<{
+    id: string
+    source_scope: string
+    source_id: string
+    target_scope: string
+    target_id: string
+    relation_type: SemanticIdentityRelationType
+    identity_level: SemanticIdentityLevel
+    review_id: string | null
+    evidence: Array<Record<string, unknown>>
+  }>
+  chronological_mentions: SemanticIdentityPropositionMention[]
+  chronological_concept_mentions: SemanticIdentityConceptMention[]
+  guardrails: string[]
+}
+
+export type SemanticIdentitySignal = {
+  status: string
+  method: string
+  raw_similarity: number | null
+  calibrated_probability: number | null
+  score_semantics: string
+  reason: string | null
+}
+
+export type SemanticIdentityPropositionMention = {
+  id: string
+  source_annotation_id: string
+  message_id: string
+  revision_id: string
+  start_codepoint: number
+  end_codepoint: number
+  text: string
+  language: string
+  proposition_type: string
+  producer: {
+    analysis_run_id: string
+    pipeline_version: string | null
+    model_provider: string | null
+    model: string | null
+  }
+  occurred_at: string
+  exact_identity: {
+    status: string
+    identity_level: SemanticIdentityLevel | null
+    identity_key: string | null
+    key_version: string
+    structure: Record<string, unknown>
+    unavailable_reasons: string[]
+    scientific_status: string
+  } | null
+  identity_reference: {
+    identity_level: SemanticIdentityLevel
+    cluster_id: string
+    cluster_key: string
+    cluster_version: number
+    identity_key_version: string
+    exact_identity_key: string | null
+    validation_status: string
+  } | null
+}
+
+export type SemanticIdentityConceptMention = {
+  id: string
+  message_id: string
+  revision_id: string
+  start_codepoint: number
+  end_codepoint: number
+  exact_text: string
+  normalized_text: string
+  mention_kind: string
+  language: string
+  producer: string
+  evidence: Array<Record<string, unknown>>
+  occurred_at: string
+  identity_reference: SemanticIdentityPropositionMention['identity_reference']
+}
+
+export type SemanticIdentityCluster = {
+  id: string
+  cluster_key: string
+  version: number
+  predecessor_ids: string[]
+  decision_type: string
+  identity_level: SemanticIdentityLevel
+  identity_key_version: string
+  validation_status: string
+  validation_evidence?: Record<string, unknown>
+  members: Array<Record<string, unknown>>
+}
+
+export type StanceTargetReference = {
+  proposition_id: string
+  text: string | null
+  comparison_key: string
+  comparison_basis: string
+  identity_reference: SemanticIdentityPropositionMention['identity_reference']
+}
+
+export type StanceTrajectoryArtifact = {
+  artifact_id: string
+  content_hash: string
+  run: ConversationGraphRun
+  validity_report: ValidityReport
+  analysis_version: string
+  corpus_id: string
+  snapshot_id: string
+  dependencies: {
+    foundation_run_id: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+    observation_state_hash: string
+  }
+  state_specification: {
+    carry_forward_policy: 'NONE'
+    carry_forward_is_observed: false
+  }
+  participants: Array<{ id: string; display_name: string; pseudonym: string }>
+  stance_events: Array<{
+    id: string
+    channel: 'STANCE'
+    annotation_id: string
+    holder_id: string
+    occurred_at: string
+    source_message_id: string | null
+    source_revision_id: string | null
+    source_text: string | null
+    position: string | null
+    strength: number | null
+    certainty: number | null
+    target_weight: number | null
+    resolution_status: string
+    review_state: string
+    attribution: {
+      attributed_source_id: string | null
+      quoted_view: boolean
+      speaker_position_eligible: boolean
+      ineligibility_reason: string | null
+    }
+    target: StanceTargetReference | null
+    alternatives: Array<{
+      target: StanceTargetReference
+      weight: number | null
+      calibrated_probability: number | null
+    }>
+    measurement_uncertainty: MeasurementUncertaintyInput
+    speaker_position_eligible: boolean
+    speaker_position_ineligibility_reason: string | null
+    probability_status: Record<string, unknown>
+    sampling_eligibility: Record<string, unknown>
+  }>
+  epistemic_events: Array<{
+    id: string
+    channel: 'EPISTEMIC'
+    annotation_id: string
+    holder_id: string
+    occurred_at: string
+    source_message_id: string
+    source_revision_id: string
+    polarity: string
+    commitment: number
+    certainty: number
+    evidential_basis: string
+    attributed_source_id: string | null
+    resolution_status: string
+    review_state: string
+    target: StanceTargetReference
+    alternatives: Array<{
+      target: StanceTargetReference
+      weight: number | null
+      calibrated_probability: number | null
+    }>
+    measurement_uncertainty: MeasurementUncertaintyInput
+    speaker_position_eligible: boolean
+    speaker_position_ineligibility_reason: string | null
+  }>
+  trajectories: Array<{
+    channel: 'STANCE' | 'EPISTEMIC'
+    holder_id: string
+    comparison_key: string
+    target: StanceTargetReference
+    observation_ids: string[]
+    observations: number
+    transitions: Array<{
+      from_event_id: string
+      to_event_id: string
+      from_state: Record<string, unknown>
+      to_state: Record<string, unknown>
+      from_uncertainty?: {
+        validity_state: MeasurementUncertaintyInput['validity_state'] | null
+        endpoint_state: MeasurementUncertaintyInput['endpoint_state'] | null
+        score_semantics: string | null
+        calibrated_probability: number | null
+      }
+      to_uncertainty?: {
+        validity_state: MeasurementUncertaintyInput['validity_state'] | null
+        endpoint_state: MeasurementUncertaintyInput['endpoint_state'] | null
+        score_semantics: string | null
+        calibrated_probability: number | null
+      }
+      observed_endpoint_difference: boolean
+      elapsed_seconds: number
+      gap: {
+        status: string
+        start_at: string
+        end_at: string
+        carry_forward_applied: false
+      }
+    }>
+    carry_forward_policy: 'NONE'
+  }>
+  unresolved_observations: StanceTrajectoryArtifact['stance_events']
+  agreement_graph: {
+    status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason: string | null
+    layer: 'STANCE_POSITION_ONLY'
+    time_support_policy: {
+      policy: 'MAX_OBSERVATION_GAP_SECONDS' | 'UNDECLARED'
+      max_gap_seconds: number | null
+    }
+    comparison_candidates: Array<{
+      comparison_key: string
+      target: StanceTargetReference
+      left_event_id: string
+      right_event_id: string
+      left_holder_id: string
+      right_holder_id: string
+      left_position?: string
+      right_position?: string
+      gap_seconds: number
+      time_support_status: 'COMPARABLE' | 'OUTSIDE_OR_UNDECLARED_TIME_SUPPORT'
+      position_support_status?: 'SIGNED_COMPARABLE' | 'UNSIGNED_OBSERVED_POSITION'
+    }>
+    edges: Array<{
+      comparison_key: string
+      target: StanceTargetReference
+      left_event_id: string
+      right_event_id: string
+      left_holder_id: string
+      right_holder_id: string
+      gap_seconds: number
+      time_support_status: string
+      layer: 'STANCE_POSITION_ONLY'
+      left_position: string
+      right_position: string
+      alignment: 'ALIGNED' | 'CONTRADICTORY'
+      signed_alignment: 1 | -1
+    }>
+    missingness: {
+      unresolved_or_disputed_stance_observations: number
+      speaker_position_ineligible_observations?: number
+      observed_target_position_observations?: number
+      observed_unsigned_position_observations?: number
+      eligible_stance_observations: number
+      shared_target_candidate_pairs: number
+      signed_shared_target_candidate_pairs?: number
+    }
+    interpretation: string
+    coalition_status: 'GATED'
+    persuasion_status: 'GATED'
+  }
+  guardrails: string[]
+}
+
+export type OutcomeEvent = {
+  id: string
+  sequence: number
+  episode_id: string
+  status: string
+  observation_state: string
+  occurred_at: string
+  observed_at: string
+  source_message_id: string | null
+  source_revision_id: string | null
+  actor_id: string | null
+  endpoint: Record<string, unknown>
+  producer: string
+  review: { state?: string; reviewer?: string | null; [key: string]: unknown }
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type OutcomeObject = {
+  id: string
+  object_type: 'QUESTION' | 'PROPOSAL' | 'DECISION' | 'COMMITMENT' | 'DISAGREEMENT'
+  episode_id: string
+  segmentation_run_id: string
+  source: {
+    message_id: string
+    revision_id: string
+    annotation_id: string | null
+    start_codepoint: number
+    end_codepoint: number
+    exact_text: string
+    exact_text_hash: string
+  }
+  endpoint: Record<string, unknown>
+  producer: string
+  discovery_basis: string
+  record_status: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+  participants: Array<{
+    participant_id: string
+    role: string
+    evidence: Array<Record<string, unknown>>
+  }>
+  accepted_status: string | null
+  candidate_status: string | null
+  reviewed_outcome_observation: {
+    state: 'OBSERVED' | 'UNKNOWN'
+    latest_confirmed_event_id: string | null
+    missing_evidence_does_not_imply_status: true
+  }
+  disputed_event_ids: string[]
+  events: OutcomeEvent[]
+}
+
+export type EpisodeGoalEvent = {
+  id: string
+  episode_id: string
+  sequence: number
+  goal: string
+  action: 'ADD' | 'END'
+  basis: 'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'
+  occurred_at: string
+  observed_at: string
+  producer: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type OutcomeArtifact = {
+  schema: 'hetaira.outcome-events.v1'
+  analysis_version: string
+  run: ConversationGraphRun
+  validity_report: ValidityReport
+  dependencies: {
+    segmentation_run_id: string
+    segmentation_fingerprint: string
+    foundation_run_id: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+  }
+  outcome_vocabulary: Record<string, string[]>
+  participants: Array<{ id: string; display_name: string; pseudonym: string }>
+  objects: OutcomeObject[]
+  episode_goal_vocabulary: string[]
+  episode_goals: EpisodeGoalEvent[]
+  active_episode_goals: Record<
+    string,
+    { human_declared: string[]; provisionally_inferred: string[] }
+  >
+  guardrails: string[]
+}
+
+export type KnowledgeEvent = {
+  id: string
+  event_type:
+    | 'INTRODUCED'
+    | 'EXPOSED'
+    | 'ACKNOWLEDGED'
+    | 'REUSED'
+    | 'ENDORSED'
+    | 'TRANSMITTED'
+    | 'INCORPORATED_INTO_DECISION'
+  subject_scope: 'CONCEPT_MENTION' | 'PROPOSITION_MENTION'
+  subject_id: string
+  identity_reference: Record<string, unknown>
+  actor_id: string | null
+  source_participant_id: string | null
+  recipient_id: string | null
+  source_message_id: string | null
+  source_revision_id: string | null
+  source_start_codepoint: number | null
+  source_end_codepoint: number | null
+  decision_outcome_object_id: string | null
+  event_at: string
+  observed_at: string
+  exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  exposure_basis: Record<string, unknown>
+  uncertainty: Record<string, unknown>
+  producer: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type KnowledgeExposureEvidence = {
+  identity_reference: Record<string, unknown>
+  subject_id: string
+  source_message_id: string
+  participant_id: string
+  exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  concept_exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  basis: string
+  concept_read_status: 'UNKNOWN' | string
+  creates_exposed_event: boolean
+  read_receipt_claim: boolean
+  endorsement_claim: boolean
+  reply_message_id?: string
+  relation_id?: string
+}
+
+export type KnowledgeUptakeSummary = {
+  identity_reference: Record<string, unknown>
+  introduced_event_id: string
+  population_definition: string
+  observation_horizon: {
+    start_at: string | null
+    window_start_at: string | null
+    window_end_at: string | null
+    censor_at: string | null
+    observation_window_id: string | null
+    basis: string
+  }
+  prior_uptake_exclusion: string
+  prior_uptake_excluded_actor_count: number
+  introducing_actor_excluded: boolean
+  censoring: {
+    policy: string
+    unknown_prior_history_retained: boolean
+    post_censor_reuse_excluded: number
+  }
+  uptake_event: 'REUSED'
+  strata: Array<{
+    exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+    denominator: number
+    first_uptake: number
+    repeat_uptake: number
+    first_uptake_rate: number | null
+    rate_semantics: string
+  }>
+}
+
+export type KnowledgeTrace = {
+  identity_reference: Record<string, unknown>
+  events: KnowledgeEvent[]
+  opportunities_and_exposure: KnowledgeExposureEvidence[]
+  gaps: string[]
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type KnowledgeFlowArtifact = {
+  schema: 'hetaira.knowledge-flow.v1'
+  analysis_version: string
+  run: Run & { snapshot_id: string }
+  validity_report: ValidityReport
+  dependencies: {
+    segmentation_run_id: string
+    segmentation_fingerprint: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+    opportunity_set_id: string
+    opportunity_set_hash: string
+    outcome_run_id: string | null
+  }
+  event_types: KnowledgeEvent['event_type'][]
+  exposure_levels: Array<'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'>
+  events: KnowledgeEvent[]
+  exposure_evidence: KnowledgeExposureEvidence[]
+  traces: KnowledgeTrace[]
+  uptake_summaries: KnowledgeUptakeSummary[]
+  guardrails: string[]
+}
+
+export type TopicReliabilityReport = {
+  schema: string
+  status: 'available' | 'partial' | 'unavailable'
+  scientific_status: 'diagnostic_only'
+  scientific_reason: string
+  seed_stability: Record<string, {
+    status: string
+    successful_fits?: number
+    comparison_count?: number
+    mean_top_term_jaccard?: number
+    mean_document_assignment_agreement?: number
+    mean_adjusted_rand_index?: number
+  }>
+  bootstrap_stability: {
+    status: string
+    resampling_unit: string
+    unique_resampling_units?: number
+    methods?: Record<string, {
+      status: string
+      successful_draws?: number
+      requested_draws?: number
+      mean_top_term_jaccard?: number
+      mean_document_assignment_agreement?: number
+      mean_adjusted_rand_index?: number
+    }>
+    reason?: string
+  }
+  topic_count_sensitivity: { status: string; baseline_topic_count?: number }
+  preprocessing_sensitivity: { status: string }
+  method_disagreement: {
+    status: string
+    reason?: string
+    methods?: string[]
+    interpretation?: string
+    mean_top_term_jaccard?: number
+    document_assignment_agreement?: number
+    adjusted_rand_index?: number
+  }
+  coverage: {
+    requested_fits: number
+    successful_fits: number
+    failed_or_unavailable_fits: number
+  }
+  failures: Array<Record<string, unknown>>
+}
+
+export type ChangePointInferenceTest = {
+  member_id: string
+  label: string
+  metadata: Record<string, unknown>
+  status: string
+  reason?: string | null
+  decision: 'no_change' | 'change_candidate' | 'unavailable'
+  raw_p: number | null
+  adjusted_p: number | null
+  correction: string
+  decision_level?: number
+  observed?: {
+    month: string
+    score: number
+    absolute_mean_shift: number
+    standardized_mean_shift: number
+  }
+  location_uncertainty?: {
+    status: string
+    lower_month?: string
+    upper_month?: string
+    interpretation?: string
+  }
+  scientific_change_claim?: { status: string; reason: string }
+}
+
+export type LatentStateReliabilityModel = {
+  status: string
+  reason?: string | null
+  state_count: number
+  role: string
+  states_are_unlabeled?: boolean
+  initializations: Array<{
+    seed: number
+    status: string
+    converged: boolean
+    log_likelihood?: number
+  }>
+  occupancy?: Record<string, number>
+  transition_counts?: number[][]
+  posterior_probabilities?: Array<{
+    month: string
+    probabilities: Record<string, number>
+  }>
+  posterior_probability_semantics?: string
+  information_criteria?: {
+    status: string
+    parameter_count: number
+    aic: number | null
+    bic: number | null
+  }
+  held_out_likelihood?: {
+    status: string
+    reason?: string
+    fit_scope: string
+    mean_log_likelihood_per_time_point?: number
+  }
+  bootstrap_stability?: {
+    status: string
+    reason?: string
+    successful_draws?: number
+    requested_draws?: number
+    mean_aligned_assignment_agreement?: number
+    mean_adjusted_rand_index?: number
+  }
+}
+
+export type LatentStateReliabilityReport = {
+  schema: string
+  status: 'available' | 'partial' | 'unavailable'
+  reason?: string | null
+  scientific_status: 'diagnostic_only'
+  scientific_state_estimates: ScientificStateEstimateStatus
+  held_out_policy: {
+    status: string
+    reason?: string | null
+    training_fraction: number
+    minimum_training_time_points: number
+    minimum_held_out_time_points: number
+    future_rows_allowed_in_fit?: boolean
+  }
+  models: Record<string, LatentStateReliabilityModel>
+}
+
+export type ScientificStateEstimateStatus = {
+  status: string
+  reason: string | null
+  recovery_status?: string
+  reliability_status?: string
+  interpretation_scope?: string
+  model_selection_claim?: string
+  promotion_claim?: string
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string
   analysis_version: string
   corpus_id: string
   snapshot_id: string
+  segmentation_dependency?: {
+    run_id: string
+    fingerprint: string
+    algorithm: string
+    configuration: Record<string, unknown>
+    legacy_provenance: string
+    status: string
+  }
+  temporal_scope?: {
+    mode: 'RETROSPECTIVE_SNAPSHOT' | 'PREDICTIVE_AS_OF'
+    prediction_time: string | null
+    input_availability_status: string
+    max_input_available_at: string | null
+    support_start_at: string | null
+    support_end_at: string | null
+    message_count: number
+  }
   resolved_dependencies?: {
     representation: 'tfidf_context' | 'sentence_embedding'
     version?: string
@@ -288,7 +1108,115 @@ export type SemanticStateArtifact = {
   semantic_change: {
     status: string
     representation?: string
+    representation_role?: string
+    reason?: string
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    window_policy?: {
+      policy: string
+      version: string
+      timezone_policy: string
+      empty_month_policy: string
+    }
+    eligibility_policy?: {
+      status: string
+      required_contract: string
+      reason?: string | null
+      thresholds: Record<string, number | null>
+      recovery_report_id?: string
+      recovery_report_hash?: string
+      recovery_contract_report_id?: string
+      recovery_contract_hash?: string
+    }
+    occurrence_level_change?: {
+      status: string
+      required_contract: string
+      reason: string
+    }
+    boundary_family?: {
+      schema: string
+      version: string
+      content_hash: string
+      automatic_fallback: boolean
+      outcome_dependent_selection: string
+      members: Record<string, {
+        status: string
+        reason?: string | null
+        window_width_months?: number | null
+        target_occurrences_per_window?: number | null
+      }>
+    }
+    sensitivity_specifications?: Record<string, {
+      status: string
+      reason?: string | null
+      policy: string
+      role?: string
+      automatic_fallback?: boolean
+      scientific_status?: string
+      realized_boundary_manifest_hash?: string
+      rolling_width_months?: number | null
+      target_occurrences_per_window?: number
+      predictive_use?: string
+      window_inventory?: Array<Record<string, unknown>>
+      comparisons?: Array<Record<string, unknown>>
+    }>
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
+    }
     terms: Array<{ term: string; average_pairwise_cosine_distance: number }>
+    window_inventory?: Array<{
+      conversation_id: string
+      month: string
+      observed_message_count: number
+      distinct_participants: number
+      activity_status: string
+      coverage: { status: string; reason: string }
+    }>
+    comparisons?: Array<{
+      conversation_id: string
+      status: string
+      reason: string | null
+      scientific_status?: string
+      scientific_reason?: string | null
+      scientifically_eligible_term_count?: number
+      left: { month: string; observed_message_count: number; coverage: { status: string } }
+      right: { month: string; observed_message_count: number; coverage: { status: string } }
+      terms: Array<{
+        term: string
+        status: string
+        scientific_status?: string
+        average_pairwise_cosine_distance: number | null
+        support: {
+          left: { occurrences: number; distinct_messages: number; distinct_participants: number }
+          right: { occurrences: number; distinct_messages: number; distinct_participants: number }
+        }
+        scientific_eligibility: {
+          status: string
+          required_contract: string
+          failed_criteria?: string[]
+          windows?: {
+            left: { status: string; observed: Record<string, number>; failed_criteria: string[] }
+            right: { status: string; observed: Record<string, number>; failed_criteria: string[] }
+          }
+        }
+      }>
+      unavailable_terms?: Array<{
+        term: string
+        status: string
+        reason: string | null
+        scientific_status?: string
+        average_pairwise_cosine_distance: number | null
+        support: {
+          left: { occurrences: number; distinct_messages: number; distinct_participants: number }
+          right: { occurrences: number; distinct_messages: number; distinct_participants: number }
+        }
+        scientific_eligibility: { status: string; required_contract: string }
+      }>
+    }>
   }
   topic_challengers: {
     models: Record<string, {
@@ -302,35 +1230,106 @@ export type SemanticStateArtifact = {
       }>
     }>
     agreement: { adjusted_rand_index: number; interpretation: string } | null
+    reliability?: TopicReliabilityReport
   }
   change_points: {
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
+    }
+    calendar_timeline?: Array<{
+      month: string
+      status: string
+      message_activity: number | null
+    }>
+    search_aware_inference?: {
+      status: string
+      reason?: string | null
+      family_size: number
+      available_tests: number
+      unavailable_tests: number
+      correction_status: string
+      tests: ChangePointInferenceTest[]
+    }
     message_activity: Array<{ method: string; month: string; score: number }>
     topic_prevalence?: Record<string, Array<{
       topic_id: number
+      series?: Array<{ month: string; share: number | null; status: string }>
       candidates: Array<{ method: string; month: string; score: number }>
     }>>
   }
   conversation_states: {
     status: string
+    method?: string
+    inference_mode?: string
+    predictive_eligible?: boolean
     states_are_unlabeled?: boolean
     sequence?: Array<{ month: string; state: string }>
     transition_matrix?: number[][]
     state_means_standardized?: number[][]
     features?: string[]
     reason?: string
+    fit_eligibility?: FitEligibility
+    scientific_state_estimates?: ScientificStateEstimateStatus
+    reliability?: LatentStateReliabilityReport
+    as_of_state?: {
+      month: string
+      state: string
+      probabilities: Record<string, number>
+    }
   }
   guardrail: string
 }
 
 export type SemanticStateBuildRequest = {
   representation: 'tfidf' | 'sentence_embedding'
+  snapshot_id?: string
+  segmentation_run_id?: string
   feature_set_id?: string
+  feature_run_id?: string
+  prediction_time?: string
+  semantic_window_recovery_report_id?: string
+  latent_state_recovery_report_id?: string
+  window_sensitivity?: {
+    rolling_window_months?: number
+    occurrence_balanced_target_occurrences?: number
+  }
 }
 
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
-  hawkes: { status: string; method?: string; spectral_radius?: number; reason?: string }
+  snapshot_id?: string
+  segmentation_dependency?: {
+    run_id: string
+    fingerprint: string
+    algorithm: string
+    configuration: Record<string, unknown>
+    legacy_provenance: string
+    status: string
+  }
+  community_lineage_recovery_binding?: {
+    status: 'bound' | 'unavailable'
+    reason?: string | null
+    recovery_report_id?: string
+    recovery_contract_report_id?: string
+    production_parameters?: Record<string, unknown>
+  }
+  excitation_moment_baseline?: {
+    status: string
+    method?: string
+    spectral_radius?: number
+    spectral_radius_ge_one?: boolean
+    spectral_radius_interpretation?: string
+    reason?: string
+    fit_eligibility?: FitEligibility
+  }
+  hawkes?: { status: string; method?: string; spectral_radius?: number; reason?: string }
   multilayer_communities: {
     layers: Record<string, { status: string; communities: Array<{ community_id: number; participants: Array<{ id: string; name: string }> }> }>
     dynamic_interaction: Array<{
@@ -339,18 +1338,179 @@ export type NetworkSequenceArtifact = {
       communities?: Array<{ community_id: number; participants: Array<{ id: string; name: string }> }>
       reason?: string
     }>
+    community_lineage?: {
+      status: string
+      scientific_status: string
+      method?: string
+      identity_rule?: string
+      threshold_calibration?: {
+        status: string
+        reason?: string
+        overlap_metric?: string
+        minimum_overlap_fraction?: number
+        recovery_report_id?: string
+      }
+      resolution_sensitivity?: {
+        status: string
+        reason?: string
+        selected_resolution?: number
+        evaluated_resolutions?: number[]
+        recovery_report_id?: string
+      }
+      interpretation?: string
+      events: Array<{ type: string; [key: string]: unknown }>
+      transitions: Array<{
+        from_month: string
+        to_month: string
+        status: string
+        reason?: string
+        overlap_matrix?: number[][]
+        diagnostics?: {
+          shared_actor_count: number
+          variation_of_information: number | null
+          hungarian_overlap_fraction_of_shared_actors: number | null
+        }
+      }>
+    }
     knowledge_flow: { status: string; reason: string }
     stance?: { status: string; reason: string }
   }
   network_motifs: {
     status: string
+    reason?: string
+    method?: string
     permutations: number
-    motifs: Record<string, { observed: number; null_mean: number; null_sd: number }>
+    accepted_draws?: number
+    distinct_worlds?: number
+    duplicate_draws?: number
+    block_policy?: string
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      monte_carlo: {
+        execution_draws: number | null
+        minimum_attainable_p: number | null
+        target_min_attainable_p: number | null
+      }
+      correction: { method: string; rationale: string }
+    }
+    motifs: Record<string, {
+      status?: string
+      reason?: string | null
+      observed?: number
+      null_mean?: number
+      null_sd?: number
+      z_score?: number | null
+      standardized_score_status?: string
+      standardized_score_reason?: string | null
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      valid_null_draws?: number
+    }>
+  }
+  receiver_choice_gof?: {
+    status: string
+    reason?: string
+    method: string
+    accepted_draws?: number
+    distinct_worlds?: number
+    family_size: number
+    correction_status: string
+    scientific_status: string
+    interpretation?: string
+    metrics: Record<string, {
+      status: string
+      reason?: string | null
+      observed?: number
+      null_mean?: number
+      null_sd?: number
+      standardized_departure?: number | null
+      two_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      valid_null_draws?: number
+    }>
+    temporal_gof: {
+      status: string
+      reason: string
+      required_model?: string
+      current_excitation_baseline?: string
+    }
   }
   dialogue_sequences: {
     status: string
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: {
+        method: string
+        rationale: string
+        discovery_flag_policy?: string
+        promotion_flag_policy?: string
+      }
+    }
+    episode_eligibility?: {
+      eligible_complete_episode_count: number
+      development_episode_count: number
+      held_out_episode_count: number
+      descriptive_fallback_sequence_count: number
+      rule: string
+    }
+    correction_status?: string
+    held_out_tests?: Record<string, {
+      status: string
+      sequence: string[]
+      eligible_episode_count: number
+      support_episode_count: number
+      support: number | null
+      occurrence_count: number
+      prefix: string[]
+      next_act: string
+      prefix_opportunity_count: number
+      confidence: number | null
+      next_act_opportunity_count: number
+      next_act_count: number
+      next_act_base_rate: number | null
+      lift: number | null
+      expected_support_episode_count: number
+      null_sd: number
+      standardized_departure: number | null
+      one_sided_p: number
+      raw_p: number
+      adjusted_p: number
+      correction: string
+      valid_null_draws: number
+      markov_specification?: {
+        status: string
+        method: string
+        expected_support_episode_count?: number | null
+        standardized_departure?: number | null
+        interpretation: string
+      }
+    }>
+    primary_null?: { method: string; preserves: string[]; changes: string }
+    markov_specification?: { method: string; role: string; fit_population: string }
     transitions: Array<{ from: string; to: string; count: number }>
-    frequent_patterns: Array<{ sequence: string[]; count: number }>
+    frequent_patterns: Array<{
+      sequence: string[]
+      count: number
+      development_episode_support_count?: number
+      development_eligible_episode_count?: number
+      support?: number | null
+      selection_population?: string
+    }>
+    outcome_association?: { status: string; reason: string }
   }
   guardrail: string
 }
@@ -361,18 +1521,88 @@ export type StatisticalSynthesisArtifact = {
   null_models: {
     status: string
     null?: string
+    sampling?: string
+    block_policy?: string
+    accepted_draws?: number
+    attempted_proposals?: number
+    rejected_proposals?: number
+    distinct_worlds?: number
+    duplicate_draws?: number
+    exact_oracle?: Record<string, unknown>
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      selection_rule: string
+      statistic: string
+      direction: string
+      estimand: string
+      null_sampler_version: string
+      test_universe: Array<{
+        id: string
+        label: string
+        metadata: Record<string, unknown>
+      }>
+      monte_carlo: {
+        decision_level: number
+        requested_p_resolution: number
+        family_first_step_threshold: number | null
+        target_min_attainable_p: number | null
+        requested_draws: number
+        execution_draws: number | null
+        draw_cap: number
+        minimum_attainable_p: number | null
+        proposal_cap: number | null
+        seed_schedule: number[]
+        precision_status: string
+        precision_reason?: string | null
+      }
+      correction: {
+        method: string
+        rationale: string
+      }
+    }
     tests?: Array<{
       source_id: string
       target_id: string
-      observed: number
-      null_mean: number
-      null_sd: number
-      z_score: number | null
-      one_sided_p: number
+      family_member_id?: string
+      opportunity_exposure?: number
+      event_count?: number
+      observed?: number
+      null_mean?: number
+      null_sd?: number
+      z_score?: number | null
+      standardized_score_status?: string
+      standardized_score_reason?: string | null
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      status?: string
+      reason?: string | null
+      valid_null_draws?: number
     }>
     reason?: string
   }
-  hierarchical_reply_model: {
+  regularized_group_effects_reply_model?: {
+    status: string
+    method?: string
+    reason?: string
+    sample_size?: number
+    events?: number
+    non_events?: number
+    participants?: number
+    conversations?: number
+    fixed_effects?: Record<string, { log_odds: number; odds_ratio: number }>
+    participant_group_offsets?: Record<string, number>
+    conversation_group_offsets?: Record<string, number>
+    controls?: string[]
+    uncertainty?: Record<string, string>
+    fit_eligibility?: FitEligibility
+  }
+  hierarchical_reply_model?: {
     status: string
     reason?: string
     sample_size?: number
@@ -394,11 +1624,32 @@ export type ExperimentalDynamicsArtifact = {
     reason?: string | null
     representation?: string
     bias_warning?: string
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      monte_carlo: { execution_draws: number | null; minimum_attainable_p: number | null }
+      correction: { method: string; rationale: string }
+    }
     transfer_entropy?: Array<{
       source_id: string
       target_id: string
-      transfer_entropy_bits: number
-      one_sided_p: number
+      family_member_id?: string
+      complete_transitions?: number
+      status?: string
+      reason?: string | null
+      transfer_entropy_bits?: number
+      null_mean?: number
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      attempted_null_draws?: number
+      valid_null_draws?: number
+      random_seed?: number
     }>
     partial_information?: Array<{
       left_source_id: string
@@ -424,7 +1675,31 @@ export type ExperimentalDynamicsArtifact = {
 export type InteractionDynamicsArtifact = {
   run: { id: string; snapshot_id: string; status: string; progress: number; configuration: Record<string, unknown> }
   measurements: {
-    'directional-coordination@0.1.0': {
+    'retrospective-whole-snapshot-coordination@0.1.0'?: {
+      estimate: Array<{
+        initiator_id: string
+        responder_id: string
+        events: number
+        raw_reply_similarity: number
+        whole_snapshot_baseline_similarity: number
+        accommodation_delta: number
+        lower: null
+        upper: null
+        interval_status: 'unavailable'
+        interval_reason: string
+      }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      retrospective: true
+      uses_future_data_relative_to_event: true
+      baseline_scope: string
+      baseline_includes_evaluated_reply: true
+      baseline_may_include_post_event_messages: true
+    }
+    'directional-coordination@0.1.0'?: {
       estimate: Array<{ initiator_id: string; responder_id: string; events: number; accommodation_delta: number; lower: number; upper: number }>
       sample_size: number
       denominator: number
@@ -432,7 +1707,55 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
     }
-    'response-survival@0.1.0': {
+    'directional-coordination@0.2.0'?: {
+      estimate: Array<{ initiator_id: string; responder_id: string; events: number; accommodation_delta: number; lower: number; upper: number }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+    }
+    'directional-coordination@0.3.0'?: {
+      estimate: Array<{
+        initiator_id: string
+        responder_id: string
+        events: number
+        raw_reply_similarity: number
+        pre_event_baseline_similarity: number
+        accommodation_delta: number
+        matched_adjusted_delta: number | null
+        matched_events: number
+        matching_coverage: number
+        matched_control_status: 'available' | 'partial' | 'unavailable'
+        matched_control_unavailable_reasons: Record<string, number>
+        episode_cluster_count: number
+        conversation_cluster_count: number
+        lower: number | null
+        upper: number | null
+        interval_status: 'available' | 'unavailable'
+        interval_reason: string | null
+        interval_method: string
+      }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      matching: {
+        matched_events: number
+        eligible_events: number
+        coverage: number
+        time_policy: string
+        reply_policy: string
+        dialogue_act_dependency: Record<string, unknown>
+        topic_dependency: Record<string, unknown>
+        unavailable_control_reasons: Record<string, number>
+      }
+      cluster_design: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+      controls: string[]
+      configuration: Record<string, unknown>
+    }
+    'response-survival@0.1.0'?: {
       estimate: { median_minutes: number | null; survival_curve: Array<{ minutes: number; survival: number; at_risk: number; replies: number; censored: number }> }
       sample_size: number
       numerator: number
@@ -441,7 +1764,219 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
     }
-    'relational-event-choice@0.1.0': {
+    'response-survival@0.2.0'?: {
+      estimate: { median_minutes: number | null; survival_curve: Array<{ minutes: number; survival: number; at_risk: number; replies: number; censored: number }> }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+    }
+    'response-survival@0.3.0'?: {
+      estimate: {
+        median_minutes: number | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+    }
+    'response-survival@0.4.0'?: {
+      estimate: {
+        median_minutes: number | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+      populations: Record<string, {
+        status: 'available' | 'unavailable'
+        reason?: string
+        selector?: string | null
+        selector_version?: string | null
+        selected_count?: number
+        population_count?: number
+        exclusion_count?: number
+        denominator: number | null
+        numerator: number | null
+        missingness: Record<string, number>
+        estimate: Record<string, unknown> | null
+        uncertainty: Record<string, unknown>
+      }>
+    }
+    'response-survival@0.5.0'?: {
+      estimate: {
+        median_minutes: number | null
+        median_status: 'available' | 'unavailable'
+        median_reason: string | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+      populations: Record<string, {
+        status: 'available' | 'unavailable'
+        reason?: string
+        selector?: string | null
+        selector_version?: string | null
+        selected_count?: number
+        population_count?: number
+        exclusion_count?: number
+        denominator: number | null
+        numerator: number | null
+        missingness: Record<string, number>
+        estimate: Record<string, unknown> | null
+        uncertainty: Record<string, unknown>
+      }>
+    }
+    'response-survival@0.6.0'?: {
+      estimate: {
+        median_minutes: number | null
+        median_status: 'available' | 'unavailable'
+        median_reason: string | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: {
+        clustered_episode_or_conversation_bootstrap: {
+          status: 'available' | 'unavailable'
+          reason: string | null
+          method: 'episode_cluster_bootstrap_percentile'
+          confidence_level: number
+          cluster_design: {
+            segmentation_run_id: string
+            segmentation_fingerprint: string
+            unit: string
+            conversation_count: number
+            episode_cluster_count: number
+            clustered_sample_size: number
+            bootstrap_repetitions: number
+            seed: number
+            resampling_policy: string
+          }
+          missingness: {
+            eligible_observations_without_episode_membership: number
+          }
+          interpretation: string
+          available_curve_point_count?: number
+          unavailable_curve_point_count?: number
+          survival_curve: Array<{
+            minutes: number
+            lower: number | null
+            upper: number | null
+            interval_status: 'available' | 'unavailable'
+            interval_reason: string | null
+          }>
+          median: {
+            status: 'available' | 'unavailable'
+            reason: string | null
+            lower_minutes: number | null
+            upper_minutes: number | null
+            attained_draws?: number
+            unattained_draws?: number
+          }
+        }
+      }
+      populations: Record<string, {
+        status: 'available' | 'unavailable'
+        reason?: string
+        selector?: string | null
+        selector_version?: string | null
+        selected_count?: number
+        population_count?: number
+        exclusion_count?: number
+        denominator: number | null
+        numerator: number | null
+        missingness: Record<string, number>
+        estimate: Record<string, unknown> | null
+        uncertainty: Record<string, unknown>
+      }>
+    }
+    'relational-event-choice@0.1.0'?: {
       estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
       sample_size: number
       denominator: number
@@ -449,6 +1984,52 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
       causal_status: string
+    }
+    'relational-event-choice@0.2.0'?: {
+      estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      causal_status: string
+      opportunity: Record<string, unknown>
+    }
+    'relational-event-choice@0.3.0'?: {
+      status: string
+      method: string
+      estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      causal_status: string
+      opportunity: Record<string, unknown>
+      fit_eligibility: FitEligibility
+      measurement_sensitivity?: {
+        status: 'available' | 'unavailable'
+        reason?: string
+        results: Array<{
+          specification_id: string
+          status: 'available' | 'unavailable' | 'failed'
+          metrics: Record<string, number>
+          reason: string | null
+        }>
+        metric_comparisons?: Array<{
+          metric: string
+          baseline_value: number
+          minimum: number
+          maximum: number
+          max_absolute_delta_from_baseline: number
+          materiality_threshold: number | null
+          material_change: boolean | null
+          materiality_status: string
+        }>
+        materiality_thresholds: null | Record<string, number>
+        interpretation: 'sensitivity_across_alternatives_not_posterior'
+        pooling_policy: 'none'
+      }
     }
   }
   validity_reports: Record<string, ValidityReport>
@@ -635,6 +2216,18 @@ export type SemanticTheme = {
   representative_message_ids: string[]
 }
 
+export type DiscoveryOnlyHypothesisFamily = {
+  id: string
+  family_key: string
+  test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+  correction: {
+    method: string
+    rationale: string
+    discovery_flag_policy?: string
+    promotion_flag_policy?: string
+  }
+}
+
 export type ParticipantIdentityProfile = {
   participant_id: string
   corpus_id: string
@@ -771,6 +2364,10 @@ export type ObservatoryOverview = {
     temporal: {
       monthly_activity: Array<{ month: string; messages: number }>
       busiest_month: { month: string; messages: number } | null
+      hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      inference_status?: string
+      inference_reason?: string
+      descriptive_only?: boolean
       change_points: Array<{
         month: string
         previous_messages: number
@@ -849,6 +2446,13 @@ export type ObservatoryOverview = {
       separation_quality: 'high' | 'moderate' | 'low' | 'unavailable'
       quality_note: string
       explained_variance: number | null
+      term_hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      term_inference_status?: string
+      term_inference_reason?: string
+      change_hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      change_inference_status?: string
+      change_inference_reason?: string
+      descriptive_only?: boolean
       themes: SemanticTheme[]
       change_events: Array<SemanticThemeChange & {
         theme_id: number
@@ -864,4 +2468,150 @@ export type ObservatoryOverview = {
   measurement_result_ids: Record<string, string>
   epistemic_status: string
   generated_at: string
+}
+
+export type AnalysisPreflight = {
+  execution_class: 'STREAMING' | 'MATRIX' | 'SMALL-N RESEARCH'
+  allowed: boolean
+  refusal_reason: string | null
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  estimated_input: {
+    units: number
+    unit: string
+    messages: number | null
+    snapshot_messages: number
+    text_codepoints: number
+    text_bytes_upper_bound: number
+    basis: string
+  }
+  estimated_output: {
+    rows: number
+    rows_per_input_assumption: number
+    input_unit: string
+    rows_per_message_assumption: number | null
+    bytes: number
+    bytes_per_row_assumption: number
+    basis: string
+  }
+  peak_memory_strategy: string
+  configured_resource_caps: Record<string, number>
+  bounded_state: Record<string, number>
+  benchmark_status: string
+}
+
+export type RecoveryLabTemplate = {
+  id: string
+  engine: string
+  scenario_version: string
+  conditions: string[]
+  dgp_parameters: Record<string, unknown>
+  observation_process: Record<string, unknown>
+  estimator_configuration: Record<string, unknown>
+  truth: Record<string, unknown>
+  repetitions: number
+  development_seed_schedule: number[]
+  held_out_seed_schedule_hash: string
+  held_out_seed_values_exposed: false
+  template_manifest_hash?: string
+  engine_reference_grid?: string[]
+}
+
+export type RecoveryThresholdSpec = {
+  operator: '<=' | '>='
+  value: number
+}
+
+export type RecoveryReport = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  analysis_run_id: string
+  report_kind: 'simulation_result' | 'recovery_contract' | 'held_out_manifest_evaluation'
+  report_version: string
+  engine: string
+  manifest_role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
+  simulation_run_ids: string[]
+  source_report_ids: string[]
+  metrics: Record<string, unknown>
+  eligibility_observations: Record<string, unknown>
+  recovery_tolerances: Record<string, RecoveryThresholdSpec>
+  sample_eligibility_rules: Record<string, RecoveryThresholdSpec>
+  contract_evaluation: Record<string, unknown>
+  evidence_status: string
+  interpretation_scope: Record<string, unknown>
+  content_hash: string
+  scenarios: Array<{
+    id: string
+    scenario_key: string
+    scenario_version: string
+    engine: string
+    manifest_role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
+    conditions: string[]
+    dgp_parameters: Record<string, unknown>
+    observation_process: Record<string, unknown>
+    seed_schedule: number[]
+    seed_schedule_hash: string
+    repetitions: number
+    estimator_configuration: Record<string, unknown>
+    truth: Record<string, unknown>
+    content_hash: string
+    simulation_run_id: string
+    simulation_run_hash: string
+    computational_cost: Record<string, unknown>
+    result_summary: {
+      aggregate_metrics: Record<string, unknown>
+      scope: Record<string, unknown>
+      repetition_outcomes: Array<Record<string, unknown>>
+    }
+  }>
+  created_at: string
+}
+
+export type SpecificationFamily = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  population_manifest_id: string
+  source_family_id: string | null
+  family_key: string
+  family_version: string
+  manifest_role: 'DEVELOPMENT' | 'CHALLENGE' | 'FROZEN_EVALUATION'
+  estimand: string
+  budget: number
+  dimensions: Record<string, unknown>
+  members: Array<{
+    member_id: string
+    status: 'bound' | 'unavailable'
+    specification: Record<string, unknown>
+    effect_scale?: string | null
+    effect_group?: string
+    reason?: string | null
+    analysis_run_id?: string
+    run_identity_hash?: string
+    requested_run_identity_hash?: string
+    negative_control?: Record<string, unknown> | null
+  }>
+  selection_policy: Record<string, unknown>
+  dependence_policy: Record<string, unknown>
+  negative_control_policy: Record<string, unknown>
+  population_hash: string
+  content_hash: string
+  evaluation: null | {
+    id: string
+    analysis_run_id: string
+    evaluation_version: string
+    member_results: Array<Record<string, unknown>>
+    summary: {
+      family_member_denominator: number
+      status_counts: Record<string, number>
+      effect_range_and_sign: Record<string, unknown>
+      failed_member_ids: string[]
+      unavailable_member_ids: string[]
+      independent_replications_claimed: false
+      winner_selected: false
+      placebo_diagnostics: Array<Record<string, unknown>>
+    }
+    content_hash: string
+  }
 }

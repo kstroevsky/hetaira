@@ -18,8 +18,10 @@ from prometheus_observatory.models import (
     Corpus,
     Message,
     MessageRevision,
+    SegmentationMembership,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.segmentation import SnapshotSegmentationService
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -32,6 +34,8 @@ def annotation_set(
     double_annotation_fraction: float = 0,
     target_size: int = 2,
     judgment_protocol: str = "legacy_review",
+    split_policy_required: bool | None = False,
+    legacy_frozen_split_contract: bool | None = None,
 ):
     register_codebooks(session)
     corpus = Corpus(name="Gold pilot", language="ru", privacy_policy="LOCAL_ONLY")
@@ -42,6 +46,10 @@ def annotation_set(
     imported = ImportService(session).import_object(
         corpus, stored, FIXTURE.name, "application/json", "telegram"
     )
+    if legacy_frozen_split_contract is None:
+        legacy_frozen_split_contract = (
+            judgment_protocol == "blind_ab_final_v1" and split_policy_required is False
+        )
     created = AnnotationWorkbenchService(session).create_set(
         corpus_id=corpus.id,
         snapshot_id=imported.snapshot_id,
@@ -51,8 +59,71 @@ def annotation_set(
         codebook_version="0.1.0",
         double_annotation_fraction=double_annotation_fraction,
         judgment_protocol=judgment_protocol,
+        split_policy_required=split_policy_required,
+        _legacy_frozen_split_contract=legacy_frozen_split_contract,
     )
     return created
+
+
+def test_new_blind_reference_defaults_to_typed_split_policy(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="new-reference-default-split-policy",
+        target_size=2,
+        judgment_protocol="blind_ab_final_v1",
+        split_policy_required=None,
+        legacy_frozen_split_contract=False,
+    )
+
+    assert created.sampling_spec["split_policy_required"] is True
+    assert created.sampling_spec["split_policy_state"] == "required_unfrozen"
+    assert created.sampling_spec["split_strategy"] == "typed-policy-pending"
+    listed = AnnotationWorkbenchService(db_session).list_units(created.id)
+    assert {unit["split"] for unit in listed} == {"pending"}
+
+
+def test_new_legacy_review_set_pins_snapshot_segmentation(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="legacy-review-with-snapshot-segmentation",
+        target_size=2,
+    )
+    segmentation_run_id = created.sampling_spec["segmentation_run_id"]
+    assert created.sampling_spec["segmentation_fingerprint"]
+    units = AnnotationWorkbenchService(db_session).list_units(created.id)
+    assert units
+    for unit in units:
+        membership = db_session.scalar(
+            select(SegmentationMembership).where(
+                SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                SegmentationMembership.revision_id == unit["revision_id"],
+            )
+        )
+        assert membership is not None
+
+
+def test_new_blind_reference_rejects_explicit_legacy_split_contract(
+    db_session: Session, tmp_path: Path
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="new blind reference sets require a typed SplitUnitPolicy",
+    ):
+        annotation_set(
+            db_session,
+            tmp_path,
+            name="new-reference-legacy-split-rejected",
+            target_size=2,
+            judgment_protocol="blind_ab_final_v1",
+            split_policy_required=False,
+            legacy_frozen_split_contract=False,
+        )
 
 
 def test_blind_task_judgments_require_explicit_final_completion(
@@ -189,6 +260,93 @@ def test_reference_sampling_scans_snapshot_and_context_resolves_reply_target(
     )
     with pytest.raises(ValueError, match="slot B"):
         service.unit_context(reply_unit["id"], "B")
+
+
+def test_reference_sampling_pins_segmentation_across_later_segmentation_runs(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="reference-ru-segmentation-pinned-v1",
+        target_size=2,
+        judgment_protocol="blind_ab_final_v1",
+    )
+    service = AnnotationWorkbenchService(db_session)
+    pinned_run_id = created.sampling_spec["segmentation_run_id"]
+    before_units = service.list_units(created.id)
+    before_context = service.unit_context(before_units[0]["id"], "A")
+
+    later = SnapshotSegmentationService(db_session).build(created.snapshot_id, gap_hours=1)
+    assert later.id != pinned_run_id
+    db_session.commit()
+
+    replayed = service.create_set(
+        corpus_id=created.corpus_id,
+        snapshot_id=created.snapshot_id,
+        name=created.name,
+        target_size=2,
+        codebook_key=created.codebook_key,
+        codebook_version=created.codebook_version,
+        judgment_protocol="blind_ab_final_v1",
+    )
+    after_units = service.list_units(replayed.id)
+    after_context = service.unit_context(after_units[0]["id"], "A")
+
+    assert replayed.sampling_spec["segmentation_run_id"] == pinned_run_id
+    assert [(row["id"], row["split"]) for row in after_units] == [
+        (row["id"], row["split"]) for row in before_units
+    ]
+    assert after_context["episode_id"] == before_context["episode_id"]
+    assert [row["message_id"] for row in after_context["messages"]] == [
+        row["message_id"] for row in before_context["messages"]
+    ]
+
+
+def test_blind_queue_never_assigns_b_to_the_same_a_annotator(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="reference-ru-blind-queue-v1",
+        target_size=1,
+        double_annotation_fraction=1,
+        judgment_protocol="blind_ab_final_v1",
+    )
+    service = AnnotationWorkbenchService(db_session)
+    unit = service.list_units(created.id, limit=1)[0]
+    for task in created.sampling_spec["required_tasks"]:
+        service.submit_task_judgment(
+            unit["id"],
+            task,
+            "A",
+            status="ABSENT",
+            annotator="annotator-a",
+            annotations=[],
+        )
+
+    assert service.next_blind_reference_item(created.id, annotator="annotator-a") is None
+    blind_b = service.next_blind_reference_item(created.id, annotator="annotator-b")
+    assert blind_b is not None
+    assert blind_b["slot"] == "B"
+    assert blind_b["blind"] is True
+
+
+def test_canonical_reference_pilot_requires_all_80_eligible_anchors(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="small-source-set",
+        target_size=2,
+        judgment_protocol="blind_ab_final_v1",
+    )
+
+    with pytest.raises(ValueError, match="required 80, found 2"):
+        AnnotationWorkbenchService(db_session).create_reference_pilot(created.corpus_id)
+    db_session.rollback()
 
 
 def test_independent_judgments_require_distinct_humans_and_abstain_has_no_labels(

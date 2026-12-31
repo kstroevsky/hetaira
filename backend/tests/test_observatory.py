@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
+    AnalysisRun,
     AnalyticalArtifact,
     Corpus,
     DerivationEdge,
@@ -49,6 +50,15 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "data_quality",
     }
     assert first.payload["epistemic_status"] == "descriptive_provisional"
+    assert first.validity_report is not None
+    assert first.validity_report["scientific_validity"] == "provisional"
+    assert first.payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert first.payload["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
+    assert first.payload["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert first.payload["snapshot_fit_temporal_scope"]["predictive_eligible"] is False
+    assert first.payload["dimensions"]["network"]["temporal_scope"] == (
+        first.payload["snapshot_fit_temporal_scope"]
+    )
     assert first.payload["dimensions"]["health_primitives"]["aggregate_score"] is None
     displayed_names = {
         item["participant"]
@@ -60,8 +70,34 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "provisional_semantic_navigation",
         "insufficient_data",
     }
+    temporal_family = first.payload["dimensions"]["temporal"]["hypothesis_family"]
+    assert temporal_family["family_key"] == "observatory-activity-change-inference@1"
+    assert temporal_family["test_universe"] == []
+    assert temporal_family["correction"]["method"] == "none"
+    assert first.payload["dimensions"]["temporal"]["descriptive_only"] is True
+    assert first.payload["dimensions"]["temporal"]["inference_status"] == "unavailable"
+    semantic = first.payload["dimensions"]["semantic_themes"]
+    assert semantic["term_hypothesis_family"]["test_universe"] == []
+    assert semantic["change_hypothesis_family"]["test_universe"] == []
+    assert semantic["term_inference_status"] == "unavailable"
+    assert semantic["change_inference_status"] == "unavailable"
+    run = db_session.get(AnalysisRun, first.run_id)
+    assert run is not None
+    assert run.configuration["activity_change_hypothesis_family"]["id"] == temporal_family["id"]
+    assert run.configuration["semantic_term_hypothesis_family"]["id"] == (
+        semantic["term_hypothesis_family"]["id"]
+    )
+    assert run.configuration["semantic_change_hypothesis_family"]["id"] == (
+        semantic["change_hypothesis_family"]["id"]
+    )
     assert db_session.scalar(select(func.count()).select_from(AnalyticalArtifact)) == 1
     assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 10
+    measurements = list(
+        db_session.scalars(
+            select(MeasurementResult).where(MeasurementResult.run_id == first.run_id)
+        )
+    )
+    assert all(item.validity_report for item in measurements)
     assert db_session.scalar(select(func.count()).select_from(Finding)) >= 2
     assert db_session.scalar(select(func.count()).select_from(DerivationEdge)) >= 10
     forced = builder.build(corpus.id, force=True)

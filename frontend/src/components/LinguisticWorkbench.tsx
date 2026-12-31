@@ -1,9 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Braces, Play } from 'lucide-react'
+import { Braces, PauseCircle, Play, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 
-import { createLinguisticRun, fetchMessageLinguistics } from '../api/client'
+import {
+  cancelLinguisticRun,
+  createLinguisticRun,
+  fetchLinguisticRun,
+  fetchMessageLinguistics,
+  resumeLinguisticRun,
+} from '../api/client'
 import type { LinguisticAnnotation, MessageItem } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -22,10 +29,61 @@ type Token = {
   grammemes: string[]
   start_codepoint: number
   end_codepoint: number
+  pos_mapping?: string
+  language_route?: {
+    route: string
+    basis: string
+    morphology_supported: boolean
+    routing_uncertainty?: {
+      status: string
+      reason: string
+      validated_language_id: boolean
+    }
+  }
+  morphology?: {
+    status: string
+    policy_version: string
+    reason?: string
+    selection_rule: string | null
+    selected_index: number | null
+    score_semantics: string
+    alternatives: Array<{
+      index: number
+      lemma: string
+      opencorpora_pos: string | null
+      upos: string
+      grammemes: string[]
+      score: number
+      analyzer_methods: string[]
+    }>
+  }
+}
+
+type LanguageRouting = {
+  schema: string
+  policy_version: string
+  message_route: string
+  language_id_status: string
+  score_semantics: string
+  route_counts: Record<string, number>
+  spans: Array<{
+    start_codepoint: number
+    end_codepoint: number
+    text: string
+    route: string
+    basis: string
+    morphology_supported: boolean
+    routing_uncertainty?: {
+      status: string
+      reason: string
+      validated_language_id: boolean
+    }
+  }>
 }
 
 type LinguisticFeatures = {
   tokens: Token[]
+  language_routing?: LanguageRouting
   noun_phrases: Array<{ start_codepoint: number; end_codepoint: number; token_ids: number[] }>
   negation_scopes: Array<{
     marker_token_id: number
@@ -61,6 +119,7 @@ export function LinguisticWorkbench({
 }: LinguisticWorkbenchProps) {
   const client = useQueryClient()
   const [selectedMessageId, setSelectedMessageId] = useState(initialMessageId)
+  const [activeRunId, setActiveRunId] = useState('')
   const effectiveMessageId = selectedMessageId || initialMessageId || messages[0]?.id || ''
   const analysisQuery = useQuery({
     queryKey: ['message-linguistics', corpusId, effectiveMessageId],
@@ -68,12 +127,40 @@ export function LinguisticWorkbench({
     enabled: Boolean(effectiveMessageId),
     retry: false,
   })
+  const activeRunQuery = useQuery({
+    queryKey: ['linguistic-run', activeRunId],
+    queryFn: () => fetchLinguisticRun(activeRunId),
+    enabled: Boolean(activeRunId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status && ['completed', 'failed', 'cancelled'].includes(status) ? false : 500
+    },
+  })
+  const resumeRun = useMutation({
+    mutationFn: (runId: string) => resumeLinguisticRun(runId),
+    onSuccess: async (run) => {
+      client.setQueryData(['linguistic-run', run.id], run)
+      if (run.status === 'completed') {
+        await client.invalidateQueries({ queryKey: ['message-linguistics', corpusId] })
+        setActiveRunId('')
+      }
+    },
+  })
+  const cancelRun = useMutation({
+    mutationFn: (runId: string) => cancelLinguisticRun(runId),
+    onSuccess: (run) => client.setQueryData(['linguistic-run', run.id], run),
+  })
   const createRun = useMutation({
-    mutationFn: () => createLinguisticRun(corpusId),
-    onSuccess: () => client.invalidateQueries({ queryKey: ['message-linguistics', corpusId] }),
+    mutationFn: () => createLinguisticRun(corpusId, false),
+    onSuccess: (run) => {
+      setActiveRunId(run.id)
+      client.setQueryData(['linguistic-run', run.id], run)
+      resumeRun.mutate(run.id)
+    },
   })
 
   if (analysisQuery.error && !analysisQuery.data) {
+    const activeRun = activeRunQuery.data
     return (
       <main className="linguistic-empty" aria-label="Лингвистический анализ">
         <Braces aria-hidden="true" />
@@ -82,9 +169,36 @@ export function LinguisticWorkbench({
           Локальная базовая обработка добавит токены, леммы, части речи, морфологию,
           языковые маркеры и неопределённые кандидаты кореференции.
         </p>
-        <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
+        <AnalysisPreflight corpusId={corpusId} runType="linguistic-analysis" />
+        {activeRun ? (
+          <section className="graph-run-card" aria-label="Прогресс лингвистического анализа">
+            <strong>{activeRun.status}</strong>
+            <span>{Math.round(activeRun.progress * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => resumeRun.mutate(activeRun.id)}
+              disabled={activeRun.status === 'completed' || resumeRun.isPending}
+            >
+              <RotateCcw /> Продолжить
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelRun.mutate(activeRun.id)}
+              disabled={['completed', 'cancelled', 'failed'].includes(activeRun.status)}
+            >
+              <PauseCircle /> Остановить
+            </button>
+          </section>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => createRun.mutate()}
+          disabled={createRun.isPending || Boolean(activeRunId)}
+        >
           <Play /> {createRun.isPending ? 'Анализируем…' : 'Запустить анализ'}
         </button>
+        {resumeRun.error ? <p>{String(resumeRun.error)}</p> : null}
+        {cancelRun.error ? <p>{String(cancelRun.error)}</p> : null}
       </main>
     )
   }
@@ -95,6 +209,9 @@ export function LinguisticWorkbench({
   const analysis = analysisQuery.data
   const featureAnnotation = annotationByKind(analysis.annotations, 'linguistic_features')[0]
   const features = featureAnnotation?.value as LinguisticFeatures | undefined
+  const routingAnnotation = annotationByKind(analysis.annotations, 'language_routing')[0]
+  const routing = (routingAnnotation?.value as LanguageRouting | undefined)
+    ?? features?.language_routing
   const mentions = annotationByKind(analysis.annotations, 'entity_mention')
   const coreference = annotationByKind(analysis.annotations, 'coreference_candidates')
   const parser = annotationByKind(analysis.annotations, 'linguistic_parser_output')[0]
@@ -110,7 +227,7 @@ export function LinguisticWorkbench({
           <p>{analysis.guardrail}</p>
         </div>
         <div>
-          <strong>{analysis.run.status}</strong>
+          <strong>{analysis.run.status} · {Math.round(analysis.run.progress * 100)}%</strong>
           <small>локальный parser: {parserTask?.status ?? '—'}</small>
         </div>
       </header>
@@ -140,6 +257,33 @@ export function LinguisticWorkbench({
             <code>revision {analysis.revision_id}</code>
           </article>
 
+          {routing ? (
+            <section className="linguistic-panel">
+              <header>
+                <h2 className="method-heading">Языковая маршрутизация <MethodTip tip="languageRouting" /></h2>
+                <span>{routing.policy_version}</span>
+              </header>
+              <div className="language-routing-summary">
+                <div><span>Маршрут сообщения</span><strong>{routing.message_route}</strong></div>
+                <div><span>Статус language ID</span><strong>{routing.language_id_status}</strong></div>
+                <div><span>Семантика score</span><strong>{routing.score_semantics}</strong></div>
+              </div>
+              <div className="language-routing-spans">
+                {routing.spans.map((span) => (
+                  <article key={`${span.start_codepoint}:${span.end_codepoint}:${span.route}`}>
+                    <strong>{span.text}</strong>
+                    <code>{span.route}</code>
+                    <small>{span.basis}</small>
+                    {span.routing_uncertainty ? (
+                      <small>{span.routing_uncertainty.status} · {span.routing_uncertainty.reason}</small>
+                    ) : null}
+                    <i>{span.start_codepoint}:{span.end_codepoint}</i>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           <section className="linguistic-panel">
             <header><h2 className="method-heading">Токены и морфология <MethodTip tip="tokensMorphology" /></h2><span>pymorphy3 baseline</span></header>
             <div className="token-table" role="table" aria-label="Токены и морфология">
@@ -148,11 +292,31 @@ export function LinguisticWorkbench({
                   <strong>{token.text}</strong>
                   <span>{token.lemma}</span>
                   <code>{token.upos}</code>
-                  <small>{token.grammemes.join(' · ') || '—'}</small>
+                  <small>
+                    {token.language_route?.route ?? 'legacy'} · {token.grammemes.join(' · ') || '—'}
+                  </small>
                   <i>{token.start_codepoint}:{token.end_codepoint}</i>
                 </div>
               ))}
             </div>
+          </section>
+
+          <section className="linguistic-panel">
+            <header>
+              <h2 className="method-heading">Морфологическая неоднозначность <MethodTip tip="morphologyAlternatives" /></h2>
+              <span>pymorphy3 alternatives</span>
+            </header>
+            {features?.tokens.some((token) => (token.morphology?.alternatives.length ?? 0) > 1) ? (
+              features.tokens
+                .filter((token) => (token.morphology?.alternatives.length ?? 0) > 1)
+                .map((token) => (
+                  <details className="morphology-alternatives" key={token.id}>
+                    <summary>{token.text} · selected #{token.morphology?.selected_index ?? '—'}</summary>
+                    <small>{token.morphology?.score_semantics}</small>
+                    <pre>{JSON.stringify(token.morphology?.alternatives, null, 2)}</pre>
+                  </details>
+                ))
+            ) : <p className="linguistic-empty-row">Для сообщения нет токенов с несколькими морфологическими разборами.</p>}
           </section>
 
           <div className="linguistic-columns">

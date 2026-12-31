@@ -81,7 +81,11 @@ class TelegramParser:
         sent_at, local_timestamp, timezone_assumption, confidence = _date(
             raw.get("date"), raw.get("date_unixtime")
         )
-        edited_at = _date(raw.get("edited"))[0] if raw.get("edited") else None
+        edited_at = (
+            _date(raw.get("edited"), raw.get("edited_unixtime"))[0]
+            if raw.get("edited") or raw.get("edited_unixtime") is not None
+            else None
+        )
         return NormalizedMessage(
             external_id=external_id,
             sender_external_id=str(sender_external) if sender_external else None,

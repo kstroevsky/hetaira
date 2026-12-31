@@ -15,6 +15,7 @@ import {
 
 import { buildObservatory, fetchObservatory } from '../api/client'
 import type { ObservatoryOverview } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { MetricTip } from './MetricTip'
 import { ParticipantIdentityPopover } from './ParticipantIdentityPopover'
 import { SemanticThemeExplorer } from './SemanticThemeExplorer'
@@ -163,6 +164,7 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
           Расчёт создаст версионные L2-измерения активности, участия, ответов,
           сетевой структуры, функциональных профилей и лексической эволюции.
         </p>
+        <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
         <button
           type="button"
           onClick={() => buildMutation.mutate()}
@@ -221,6 +223,14 @@ function OverviewContent({
             <PanelTitle kicker="Движение" title="Активность во времени" tip="Количество сообщений по календарным месяцам. Маркеры изменения — необычно большие логарифмические скачки относительно медианного абсолютного отклонения; это не объяснение причины скачка." />
             <span>{dimensions.temporal.change_method}</span>
           </header>
+          {dimensions.temporal.hypothesis_family ? (
+            <small>
+              descriptive discovery only · family {dimensions.temporal.hypothesis_family.test_universe.length}
+              {' · '}{dimensions.temporal.hypothesis_family.correction.method}
+              {' · '}inference {dimensions.temporal.inference_status ?? 'unknown'}
+            </small>
+          ) : null}
+          {dimensions.temporal.inference_reason ? <small>{dimensions.temporal.inference_reason}</small> : null}
           <ActivityChart data={dimensions.temporal.monthly_activity} />
           <div className="change-points">
             {dimensions.temporal.change_points.slice(0, 4).map((point) => (

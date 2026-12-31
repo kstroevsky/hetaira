@@ -12,7 +12,12 @@ import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
 import { LinguisticWorkbench } from './components/LinguisticWorkbench'
 import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
+import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
 import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
+import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
+import { StanceTrajectoryWorkbench } from './components/StanceTrajectoryWorkbench'
+import { OutcomeWorkbench } from './components/OutcomeWorkbench'
+import { KnowledgeFlowWorkbench } from './components/KnowledgeFlowWorkbench'
 import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
@@ -94,6 +99,10 @@ function AppWorkspace() {
   }
   const microscope: Microscope = microscopeQuery.data ?? workspaceQuery.data.microscope
   const corpus = workspaceQuery.data.corpus
+  const openEvidence = (messageId: string) => {
+    setSelectedMessageId(messageId)
+    setActiveNav('Корпусы')
+  }
   return (
     <div className="app-shell">
       <Sidebar active={activeNav} onChange={setActiveNav} />
@@ -122,10 +131,7 @@ function AppWorkspace() {
         {activeNav === 'Обзор' ? (
           <ObservatoryOverview
             corpusId={corpus.id}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
-            }}
+            onOpenEvidence={openEvidence}
           />
         ) : activeNav === 'Разметка' ? (
           <AnnotationWorkbench
@@ -134,23 +140,25 @@ function AppWorkspace() {
         ) : activeNav === 'Граф диалога' ? (
           <ConversationGraphWorkbench
             corpusId={corpus.id}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
-            }}
+            onOpenEvidence={openEvidence}
           />
         ) : activeNav === 'Лингвистика' ? (
           <LinguisticWorkbench
             corpusId={corpus.id}
             messages={messages}
             initialMessageId={effectiveMessageId}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
-            }}
+            onOpenEvidence={openEvidence}
           />
         ) : activeNav === 'Аргументы' ? (
           <ReasoningGraphWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Идентичность' ? (
+          <SemanticIdentityWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Позиции' ? (
+          <StanceTrajectoryWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Исходы' ? (
+          <OutcomeWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Потоки знаний' ? (
+          <KnowledgeFlowWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
         ) : activeNav === 'Динамика' ? (
           <InteractionDynamicsWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Состояния' ? (
@@ -159,6 +167,8 @@ function AppWorkspace() {
           <NetworkSequenceWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Статистика' ? (
           <StatisticalSynthesisWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Надёжность' ? (
+          <RecoveryLabWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (

@@ -16,6 +16,7 @@ import {
   submitTaskJudgment,
 } from '../api/client'
 import type { JudgmentAnnotationDraft } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { AnnotationDesk } from './AnnotationDesk'
 import { MethodTip } from './MethodTip'
 type AnnotationWorkbenchProps = {
@@ -282,6 +283,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
           Создайте corpus-specific reference pilot из 80 anchor-сообщений. Эпизоды не
           пересекают train/development/test; 24 единицы получают слепые A/B-суждения.
         </p>
+        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
         <button type="button" onClick={() => createSet.mutate()} disabled={createSet.isPending}>
           {createSet.isPending ? 'Создаём…' : 'Создать reference pilot'}
         </button>
@@ -300,6 +302,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   return (
     <div className="annotation-workbench-shell">
       <div className="annotation-set-actions">
+        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
         <button type="button" onClick={() => createGraphSet.mutate()}>
           Создать reference для графа
         </button>

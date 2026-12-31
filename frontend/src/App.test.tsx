@@ -42,7 +42,16 @@ const observatory = {
   snapshot: { id: 'snapshot-12345678', manifest_hash: 'manifestabcdef123456', message_count: 1, created_at: '2025-01-01T00:00:00Z' },
   dimensions: {
     source: { sessions_8h: 1, participants: 1, unresolved_sender_messages: 3 },
-    temporal: { monthly_activity: [{ month: '2025-01', messages: 1 }], busiest_month: { month: '2025-01', messages: 1 }, change_points: [], change_method: 'test', partial_month_warning: true },
+    temporal: {
+      monthly_activity: [{ month: '2025-01', messages: 1 }], busiest_month: { month: '2025-01', messages: 1 },
+      change_points: [], change_method: 'test', partial_month_warning: true,
+      descriptive_only: true, inference_status: 'unavailable',
+      inference_reason: 'search_aware_no_change_null_not_implemented_until_LAB-04',
+      hypothesis_family: {
+        id: 'activity-family', family_key: 'observatory-activity-change-inference@1', test_universe: [],
+        correction: { method: 'none', rationale: 'discovery only', discovery_flag_policy: 'disabled', promotion_flag_policy: 'disabled' },
+      },
+    },
     participation: { normalized_entropy: 1, gini: 0, top_1_share: 1, top_10_share: 1, top_participants: [{ participant_id: 'p1', participant: 'Иван', messages: 1, share: 1 }], interpretation_guardrail: 'Не влияние.' },
     reply_structure: { resolved_reply_relations: 0, target_resolution_rate: 0, median_response_minutes: 0, p90_response_minutes: 0 },
     network: { participants: 1, directed_dyads: 0, interaction_communities: [], top_nodes: [], interpretation_guardrail: 'Не власть.' },
@@ -53,6 +62,16 @@ const observatory = {
       structural_episode_count: 4, window_message_limit: 40, episode_count: 8,
       cluster_count: 2, silhouette: 0.61, separation_quality: 'high',
       quality_note: 'Темы хорошо разделены.', explained_variance: 0.72,
+      descriptive_only: true,
+      term_inference_status: 'unavailable', change_inference_status: 'unavailable',
+      term_hypothesis_family: {
+        id: 'term-family', family_key: 'observatory-semantic-theme-term-inference@1', test_universe: [],
+        correction: { method: 'none', rationale: 'discovery only', discovery_flag_policy: 'disabled', promotion_flag_policy: 'disabled' },
+      },
+      change_hypothesis_family: {
+        id: 'change-family', family_key: 'observatory-semantic-theme-change-inference@1', test_universe: [],
+        correction: { method: 'none', rationale: 'discovery only', discovery_flag_policy: 'disabled', promotion_flag_policy: 'disabled' },
+      },
       themes: [
         {
           theme_id: 0, label: 'терапия · интеграция · поддержка',
@@ -143,6 +162,9 @@ describe('Prometheus workbench', () => {
     expect(screen.getByText(/не объединяются в вымышленного участника/)).toBeVisible()
     expect(screen.queryByText('Чаще в первой половине')).not.toBeInTheDocument()
     expect(screen.getByText('О чём говорили — и когда это менялось')).toBeInTheDocument()
+    expect(screen.getByText(/^descriptive discovery only · family 0 · none · inference unavailable$/)).toBeVisible()
+    expect(screen.getByText(/terms: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
+    expect(screen.getByText(/change points: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /рецептор · молекула/ }))
     expect(screen.getByRole('heading', { name: 'рецептор · молекула · исследование' })).toBeVisible()
     fireEvent.click(screen.getAllByLabelText('Идентичность участника: Иван')[0])

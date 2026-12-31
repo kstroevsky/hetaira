@@ -7,6 +7,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 backend/data/
+backend/backend/
+backend/uv.lock
 backend/.coverage
 frontend/node_modules/
 frontend/dist/

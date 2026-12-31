@@ -26,10 +26,131 @@ class MeasurementAnalysisPayloadResponse(BaseModel):
     validity_reports: dict[str, ValidityReport]
 
 
+class ExecutionNumericalComparison(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    baseline: float
+    candidate: float
+
+
+class ExecutionReplayComparisonCreate(BaseModel):
+    baseline_attempt_id: str = Field(min_length=1)
+    candidate_attempt_id: str = Field(min_length=1)
+    baseline_output_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    candidate_output_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    numerical_comparisons: dict[str, ExecutionNumericalComparison] = Field(default_factory=dict)
+
+
+class RecoveryThresholdSpec(BaseModel):
+    operator: Literal["<=", ">="]
+    value: float
+
+
+class RecoveryLabRunCreate(BaseModel):
+    template_id: str = Field(min_length=1)
+    manifest_role: Literal["DEVELOPMENT"] = "DEVELOPMENT"
+    snapshot_id: str | None = None
+
+
+class RecoveryContractCreate(BaseModel):
+    development_report_ids: list[str] = Field(min_length=1)
+    recovery_tolerances: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+    sample_eligibility_rules: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+    production_parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class RecoveryHeldOutManifestCreate(BaseModel):
+    recovery_contract_report_id: str = Field(min_length=1)
+
+
+class NetworkSequenceRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    community_lineage_recovery_report_id: str | None = None
+
+
+class RecoveryReportRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    corpus_id: str
+    snapshot_id: str
+    analysis_run_id: str
+    report_kind: str
+    report_version: str
+    engine: str
+    manifest_role: str
+    simulation_run_ids: list[str]
+    source_report_ids: list[str]
+    metrics: dict[str, Any]
+    eligibility_observations: dict[str, Any]
+    recovery_tolerances: dict[str, Any]
+    sample_eligibility_rules: dict[str, Any]
+    contract_evaluation: dict[str, Any]
+    evidence_status: str
+    interpretation_scope: dict[str, Any]
+    content_hash: str
+    scenarios: list[dict[str, Any]]
+    created_at: datetime
+
+
+class SpecificationFamilyFreezeCreate(BaseModel):
+    population_manifest_id: str = Field(min_length=1)
+    members: list[dict[str, Any]] = Field(min_length=1)
+
+
+class SpecificationMemberResultCreate(BaseModel):
+    member_id: str = Field(min_length=1)
+    status: Literal["available", "failed", "unavailable"]
+    effect_value: float | None = None
+    reason: str | None = None
+    control_outcome: Literal["passed", "failed", "unavailable"] | None = None
+
+
+class SpecificationEvaluationCreate(BaseModel):
+    member_results: list[SpecificationMemberResultCreate] = Field(min_length=1)
+
+
+class SpecificationFamilyRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    corpus_id: str
+    snapshot_id: str
+    population_manifest_id: str
+    source_family_id: str | None
+    family_key: str
+    family_version: str
+    manifest_role: str
+    estimand: str
+    budget: int
+    dimensions: dict[str, Any]
+    members: list[dict[str, Any]]
+    selection_policy: dict[str, Any]
+    dependence_policy: dict[str, Any]
+    negative_control_policy: dict[str, Any]
+    population_hash: str
+    content_hash: str
+    evaluation: dict[str, Any] | None
+
+
+class SemanticWindowSensitivityCreate(BaseModel):
+    rolling_window_months: int | None = Field(default=None, ge=2)
+    occurrence_balanced_target_occurrences: int | None = Field(default=None, ge=1)
+
+
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    prediction_time: datetime | None = None
+    semantic_window_recovery_report_id: str | None = None
+    latent_state_recovery_report_id: str | None = None
+    window_sensitivity: SemanticWindowSensitivityCreate = Field(
+        default_factory=SemanticWindowSensitivityCreate
+    )
     feature_set_id: str | None = None
+    feature_run_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
     producer_hash: str | None = None
@@ -37,8 +158,11 @@ class SemanticStateRunCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_representation_selector(self) -> SemanticStateRunCreate:
+        if self.prediction_time is not None and self.prediction_time.tzinfo is None:
+            raise ValueError("prediction_time must include an explicit timezone")
         selectors = (
             self.feature_set_id,
+            self.feature_run_id,
             self.producer,
             self.model_revision,
             self.producer_hash,
@@ -54,11 +178,234 @@ class SemanticStateRunCreate(BaseModel):
         return FeatureRequirement(
             feature_type="sentence_embedding",
             feature_set_id=self.feature_set_id,
+            feature_run_id=self.feature_run_id,
+            producer=self.producer,
+            model_revision=self.model_revision,
+            producer_hash=self.producer_hash,
+            configuration_hash=self.configuration_hash,
+            prediction_time=self.prediction_time,
+        )
+
+
+class SemanticIdentityRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    linguistic_run_id: str | None = None
+    feature_set_id: str | None = None
+    feature_run_id: str | None = None
+    producer: str | None = None
+    model_revision: str | None = None
+    producer_hash: str | None = None
+    configuration_hash: str | None = None
+
+    def feature_requirement(self) -> FeatureRequirement | None:
+        selectors = (
+            self.feature_set_id,
+            self.feature_run_id,
+            self.producer,
+            self.model_revision,
+            self.producer_hash,
+            self.configuration_hash,
+        )
+        if not any(selectors):
+            return None
+        return FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=self.feature_set_id,
+            feature_run_id=self.feature_run_id,
             producer=self.producer,
             model_revision=self.model_revision,
             producer_hash=self.producer_hash,
             configuration_hash=self.configuration_hash,
         )
+
+
+class SemanticIdentityReviewCreate(BaseModel):
+    reviewer: str = Field(min_length=1)
+    decision: Literal["CONFIRMED", "REJECTED", "DISPUTED", "ABSTAIN"]
+    relation_type: Literal[
+        "SEMANTICALLY_EQUIVALENT",
+        "REFINES",
+        "SPECIALIZES",
+        "REVISES",
+        "CONTRADICTS",
+        "RELATED",
+    ] | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_relation_decision(self) -> SemanticIdentityReviewCreate:
+        if self.decision == "CONFIRMED" and self.relation_type is None:
+            raise ValueError("confirmed semantic identity review requires a relation_type")
+        if self.decision != "CONFIRMED" and self.relation_type is not None:
+            raise ValueError("only confirmed semantic identity reviews can assign a relation_type")
+        return self
+
+
+class StanceTrajectoryRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+    time_support_seconds: int | None = Field(default=None, ge=0)
+    carry_forward_policy: Literal["NONE"] = "NONE"
+
+
+class OutcomeRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    foundation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+
+
+class KnowledgeFlowRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+    outcome_run_id: str | None = None
+
+
+class NegativeControlRunCreate(BaseModel):
+    baseline_run_id: str = Field(min_length=1)
+    population_manifest_id: str = Field(min_length=1)
+    control_type: Literal[
+        "temporal_reversal",
+        "dyad_shuffle",
+        "topic_shuffle",
+        "unrelated_concept_uptake",
+        "pseudo_reply_target",
+        "time_reversed_point_process",
+    ]
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class KnowledgeEventCreate(BaseModel):
+    run_id: str = Field(min_length=1)
+    event_type: Literal[
+        "INTRODUCED",
+        "EXPOSED",
+        "ACKNOWLEDGED",
+        "REUSED",
+        "ENDORSED",
+        "TRANSMITTED",
+        "INCORPORATED_INTO_DECISION",
+    ]
+    subject_scope: Literal["CONCEPT_MENTION", "PROPOSITION_MENTION"]
+    subject_id: str = Field(min_length=1)
+    reviewer: str = Field(min_length=1)
+    review_state: Literal["CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"] = "CONFIRMED"
+    actor_id: str | None = None
+    source_participant_id: str | None = None
+    recipient_id: str | None = None
+    source_revision_id: str | None = None
+    source_start_codepoint: int | None = Field(default=None, ge=0)
+    source_end_codepoint: int | None = Field(default=None, gt=0)
+    decision_outcome_object_id: str | None = None
+    event_at: datetime | None = None
+    exposure_level: Literal["OBSERVED", "LIKELY", "POTENTIAL", "UNKNOWN"] = "UNKNOWN"
+    exposure_basis: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    uncertainty: dict[str, Any] = Field(default_factory=dict)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_event_source(self) -> KnowledgeEventCreate:
+        if self.event_at is not None and self.event_at.tzinfo is None:
+            raise ValueError("event_at must include an explicit timezone")
+        offsets = (self.source_start_codepoint, self.source_end_codepoint)
+        if (offsets[0] is None) != (offsets[1] is None):
+            raise ValueError(
+                "source_start_codepoint and source_end_codepoint must be supplied together"
+            )
+        if offsets[0] is not None and offsets[1] is not None and offsets[1] <= offsets[0]:
+            raise ValueError("source_end_codepoint must be greater than source_start_codepoint")
+        if any(value is not None for value in offsets) and self.source_revision_id is None:
+            raise ValueError("source span offsets require source_revision_id")
+        return self
+
+
+class OutcomeParticipantCreate(BaseModel):
+    participant_id: str = Field(min_length=1)
+    role: str = Field(default="PARTICIPANT", min_length=1, max_length=48)
+
+
+class OutcomeObjectCreate(BaseModel):
+    run_id: str = Field(min_length=1)
+    object_type: Literal["QUESTION", "PROPOSAL", "DECISION", "COMMITMENT", "DISAGREEMENT"]
+    source_revision_id: str = Field(min_length=1)
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    initial_status: str = Field(min_length=1, max_length=40)
+    reviewer: str = Field(min_length=1)
+    proposition_id: str | None = None
+    participants: list[OutcomeParticipantCreate] = Field(default_factory=list)
+    occurred_at: datetime | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> OutcomeObjectCreate:
+        if self.end_codepoint <= self.start_codepoint:
+            raise ValueError("end_codepoint must be greater than start_codepoint")
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        return self
+
+
+class OutcomeEventCreate(BaseModel):
+    status: str = Field(min_length=1, max_length=40)
+    reviewer: str = Field(min_length=1)
+    review_state: Literal["CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"] = "CONFIRMED"
+    occurred_at: datetime | None = None
+    source_revision_id: str | None = None
+    proposition_id: str | None = None
+    actor_id: str | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_time_source(self) -> OutcomeEventCreate:
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        if self.occurred_at is None and self.source_revision_id is None:
+            raise ValueError("occurred_at or source_revision_id is required")
+        if self.source_revision_id is None and not self.evidence:
+            raise ValueError(
+                "outcome event requires a source revision or explicit evidence"
+            )
+        return self
+
+
+class EpisodeGoalCreate(BaseModel):
+    goal: Literal[
+        "brainstorming",
+        "decision",
+        "planning",
+        "technical_debugging",
+        "learning",
+        "social_bonding",
+        "support",
+        "negotiation",
+    ]
+    action: Literal["ADD", "END"]
+    basis: Literal["HUMAN_DECLARED", "PROVISIONALLY_INFERRED"]
+    reviewer: str | None = None
+    occurred_at: datetime | None = None
+    producer: str | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_episode_goal(self) -> EpisodeGoalCreate:
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        if self.basis == "HUMAN_DECLARED" and not (self.reviewer or "").strip():
+            raise ValueError("human-declared episode goal requires a reviewer")
+        if self.basis == "PROVISIONALLY_INFERRED":
+            if not (self.producer or "").strip():
+                raise ValueError("provisionally inferred episode goal requires a producer")
+            if not self.evidence:
+                raise ValueError("provisionally inferred episode goal requires evidence")
+        return self
 
 
 class SegmentationRunCreate(BaseModel):
@@ -77,6 +424,159 @@ class SegmentationRunRead(BaseModel):
     session_count: int
     episode_count: int
     membership_count: int
+
+
+class PopulationManifestCreate(BaseModel):
+    snapshot_id: str | None = None
+    selector: Literal["snapshot_messages"] = "snapshot_messages"
+    resolved_dependency_runs: dict[str, str] = Field(default_factory=dict)
+
+
+class PopulationManifestRead(BaseModel):
+    id: str
+    snapshot_id: str
+    selector: str
+    selector_version: str
+    resolved_dependency_runs: dict[str, str]
+    membership_object_hash: str
+    exclusion_object_hash: str | None
+    population_hash: str
+    population_count: int
+    exclusion_count: int
+    source_lineage: dict[str, Any]
+    status: str
+    content_hash: str
+
+
+class PopulationPageRead(BaseModel):
+    items: list[dict[str, Any]]
+    next_cursor: int | None
+
+
+class ReferenceAcquisitionSignal(BaseModel):
+    unit_id: str
+    lexical_encoder_disagreement: float | None = Field(default=None, ge=0, le=1)
+    discourse_disagreement: float | None = Field(default=None, ge=0, le=1)
+    nli_argument_disagreement: float | None = Field(default=None, ge=0, le=1)
+    rarity: float | None = Field(default=None, ge=0, le=1)
+    uncertainty: float | None = Field(default=None, ge=0, le=1)
+
+
+class ReferenceAcquisitionCreate(BaseModel):
+    manifest_role: Literal["DEVELOPMENT", "CHALLENGE"]
+    target_size: int = Field(ge=1)
+    seed: str = Field(min_length=1, max_length=240)
+    signal_provenance: dict[str, str] = Field(default_factory=dict)
+    signals: list[ReferenceAcquisitionSignal] = Field(min_length=1)
+
+
+class ReferenceDomainCoverage(BaseModel):
+    domains: list[Literal["technical", "social", "unknown"]] = Field(min_length=1)
+    conversation_scales: list[
+        Literal["dyadic", "large_group", "high_volume", "unknown"]
+    ] = Field(min_length=1)
+    platforms: list[Literal["telegram", "whatsapp", "other", "unknown"]] = Field(
+        min_length=1
+    )
+    code_switched_russian: Literal["PRESENT", "ABSENT", "UNKNOWN"]
+
+
+class ReferenceDomainHoldoutCreate(BaseModel):
+    snapshot_id: str | None = None
+    independence_status: Literal["INDEPENDENT_EXTERNAL", "SAME_SOURCE", "UNKNOWN"]
+    coverage: ReferenceDomainCoverage
+
+
+class ReferenceDomainHoldoutRead(BaseModel):
+    manifest: PopulationManifestRead
+    verification: dict[str, Any]
+
+
+class PublicBenchmarkSanityCheckCreate(BaseModel):
+    dataset_key: str = Field(min_length=1, max_length=240)
+    dataset_version: str = Field(min_length=1, max_length=120)
+    benchmark_kind: Literal["discourse", "disentanglement"]
+    source_access: Literal["PUBLIC_DOWNLOAD", "LOCAL_PUBLIC_COPY"]
+    contains_private_corpus_content: bool = False
+
+
+class ObservationProfilesCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class ObservationWindowRead(BaseModel):
+    id: str
+    snapshot_id: str
+    conversation_id: str
+    profile_version: str
+    source_snapshot_id: str | None
+    source_import_run_id: str | None
+    source_artifact_id: str | None
+    observed_start_at: datetime | None
+    observed_end_at: datetime | None
+    export_cutoff_at: datetime | None
+    export_cutoff_status: str
+    starts_mid_conversation: bool | None
+    starts_mid_conversation_status: str
+    end_at_cutoff: bool | None
+    end_at_cutoff_status: str
+    censor_at: datetime | None
+    censor_basis: str
+    prior_history_status: str
+    source_lineage: dict[str, Any]
+    content_hash: str
+
+
+class SourceCompletenessProfileRead(BaseModel):
+    id: str
+    observation_window_id: str
+    snapshot_id: str
+    conversation_id: str
+    profile_version: str
+    missing_reply_targets: dict[str, Any]
+    tombstone_evidence: dict[str, Any]
+    unknown_senders: dict[str, Any]
+    join_leave_event_coverage: dict[str, Any]
+    reaction_coverage: dict[str, Any]
+    edit_coverage: dict[str, Any]
+    timestamp_confidence: dict[str, Any]
+    source_warnings: list[str]
+    content_hash: str
+
+
+class ObservationArtifactsRead(BaseModel):
+    window: ObservationWindowRead
+    profile: SourceCompletenessProfileRead
+
+
+class OpportunitySetCreate(BaseModel):
+    snapshot_id: str | None = None
+    recent_activity_seconds: int | None = Field(default=None, ge=1)
+
+
+class OpportunitySetRead(BaseModel):
+    id: str
+    snapshot_id: str
+    estimand: str
+    policy: str
+    policy_version: str
+    configuration: dict[str, Any]
+    observation_profile_ids: dict[str, str]
+    observation_profile_hashes: dict[str, str]
+    observation_coverage: dict[str, Any]
+    risk_set_count: int
+    resolved_sender_event_count: int
+    response_opportunity_count: int
+    choice_informative_count: int
+    observed_receiver_mismatch_count: int
+    excluded_observed_event_count: int
+    status: str
+    content_hash: str
+
+
+class RiskSetPageRead(BaseModel):
+    items: list[dict[str, Any]]
+    next_cursor: int | None
 
 
 class CorpusCreate(BaseModel):
@@ -162,6 +662,143 @@ class AnnotationSetRead(ORMModel):
     manifest_hash: str | None
     frozen_at: datetime | None
     created_at: datetime
+
+
+class SplitUnitPolicySpecCreate(BaseModel):
+    task: str = Field(min_length=1, max_length=80)
+    generalization_target: str = Field(min_length=1)
+    independence_unit: str = Field(min_length=1, max_length=80)
+    grouping_keys: list[str] = Field(min_length=1)
+    unit_groups: dict[str, dict[str, list[str]]]
+    source_versions: dict[str, Any] = Field(min_length=1)
+    identity_versions: dict[str, Any] = Field(default_factory=dict)
+    claim_scope: str = Field(min_length=1, max_length=120)
+    unit_split_assignments: dict[
+        str, Literal["train", "development", "test"]
+    ] | None = None
+
+
+class SplitUnitPolicyFreezeCreate(BaseModel):
+    policies: list[SplitUnitPolicySpecCreate] = Field(min_length=1)
+
+
+class SplitUnitPolicyRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    task: str
+    policy_version: str
+    generalization_target: str
+    independence_unit: str
+    grouping_keys: list[str]
+    connected_groups: list[dict[str, Any]]
+    group_to_split: dict[str, str]
+    source_versions: dict[str, Any]
+    identity_versions: dict[str, Any]
+    claim_scope: str
+    limitation: str | None
+    manifest_hash: str
+    frozen_at: datetime
+
+
+class ReferenceDriftProtocolCreate(BaseModel):
+    original_slot: Literal["A", "B", "FINAL"]
+    sample_size: int = Field(ge=1)
+    seed: str = Field(min_length=1, max_length=240)
+    washout_period_seconds: int = Field(gt=0)
+    cadence_seconds: int = Field(gt=0)
+    first_repeat_after: datetime
+    repeated_codebook_key: str | None = None
+    repeated_codebook_version: str | None = None
+
+
+class ReferenceDriftProtocolRead(BaseModel):
+    id: str
+    source_annotation_set_id: str
+    original_codebook: str
+    repeated_codebook: str
+    washout_period_seconds: int
+    cadence_seconds: int
+    first_repeat_after: datetime
+    sentinel_unit_count: int
+    manifest_hash: str
+    frozen_at: datetime
+
+
+class ReferenceDriftCheckFinalize(BaseModel):
+    disagreement_reason: str | None = None
+
+
+class ChronologicalSliceCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    start_at: datetime
+    end_at: datetime
+
+
+class ChronologicalEvaluationManifestCreate(BaseModel):
+    split_policy_ids: list[str] = Field(min_length=1)
+    slices: list[ChronologicalSliceCreate] = Field(min_length=1)
+    minimum_support: dict[str, Any] = Field(min_length=1)
+    evaluation_splits: list[Literal["train", "development", "test"]] = Field(min_length=1)
+    uncertainty_procedure: dict[str, Any] = Field(min_length=1)
+    whole_corpus_holdout_manifest_id: str | None = None
+    operating_policy: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChronologicalEvaluationManifestRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    analysis_run_id: str
+    evaluation_version: str
+    split_policy_ids: list[str]
+    producer_identity: dict[str, Any]
+    producer_hash: str
+    codebook_identity: dict[str, Any]
+    slice_spec: list[dict[str, Any]]
+    minimum_support: dict[str, Any]
+    operating_policy: dict[str, Any]
+    manifest_hash: str
+    frozen_at: datetime
+
+
+class ReferenceRetrievalEvidenceCreate(BaseModel):
+    source_reference: str = Field(min_length=1, max_length=500)
+    evidence_hash: str = Field(min_length=64, max_length=64)
+    query_population_hash: str = Field(min_length=64, max_length=64)
+    query_count: int = Field(ge=0)
+    all_queries_russian: bool
+    recall_at_20: float = Field(ge=0, le=1)
+
+
+class ReferencePromotionManifestCreate(BaseModel):
+    split_policy_ids: list[str] = Field(min_length=1)
+    trained_annotator_identity: str = Field(min_length=1, max_length=240)
+    trained_annotator_slot: Literal["A", "B"] = "A"
+    uncertainty_procedure: dict[str, Any] = Field(min_length=1)
+    model_kind: Literal["DETERMINISTIC", "PROBABILISTIC"]
+    promotion_scope: Literal["PRIMITIVE_TASKS", "SYNTHESIS"] = "PRIMITIVE_TASKS"
+    operating_policy: dict[str, Any] = Field(default_factory=dict)
+    retrieval_evidence: ReferenceRetrievalEvidenceCreate | None = None
+
+
+class ReferencePromotionManifestRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    analysis_run_id: str
+    evaluation_version: str
+    split_policy_ids: list[str]
+    development_population_hash: str
+    heldout_population_hash: str
+    producer_identity: dict[str, Any]
+    producer_hash: str
+    codebook_identity: dict[str, Any]
+    comparison_protocol: dict[str, Any]
+    uncertainty_procedure: dict[str, Any]
+    trained_annotator_baseline: dict[str, Any]
+    reference_independence: dict[str, Any]
+    operating_policy: dict[str, Any]
+    retrieval_evidence: dict[str, Any] | None
+    manifest_hash: str
+    frozen_at: datetime
 
 
 class EvidenceSpanCreate(BaseModel):

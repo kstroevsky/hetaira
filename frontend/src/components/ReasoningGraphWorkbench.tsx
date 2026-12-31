@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { GitMerge, Play } from 'lucide-react'
 
 import { createReasoningRun, fetchReasoningGraph } from '../api/client'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -22,6 +23,7 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
         <GitMerge />
         <h1>Граф аргументации ещё не рассчитан</h1>
         <p>Компоненты и связи будут построены из версионированных пропозиций и графа ответа.</p>
+        <AnalysisPreflight corpusId={corpusId} runType="reasoning-graph" />
         <button type="button" onClick={() => create.mutate()} disabled={create.isPending}>
           <Play /> {create.isPending ? 'Анализируем…' : 'Построить reasoning graph'}
         </button>

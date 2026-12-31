@@ -3,22 +3,32 @@ import type {
   AnnotationSetStatistics,
   AnnotationUnit,
   AnnotationUnitContext,
+  AnalysisPreflight,
   Corpus,
   ConversationGraph,
   ConversationGraphRun,
   ConversationGraphEvaluation,
   LinguisticAnalysis,
   ReasoningGraph,
+  SemanticIdentityArtifact,
+  SemanticIdentityRelationType,
+  StanceTrajectoryArtifact,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
+  OutcomeArtifact,
   StatisticalSynthesisArtifact,
   ExperimentalDynamicsArtifact,
   InteractionDynamicsArtifact,
+  KnowledgeFlowArtifact,
   Microscope,
   ObservatoryOverview,
   EpisodeMicroscope,
   ParticipantIdentityProfile,
+  RecoveryLabTemplate,
+  RecoveryReport,
+  RecoveryThresholdSpec,
+  SpecificationFamily,
   Workspace,
 } from './types'
 
@@ -38,6 +48,78 @@ export function fetchCorpora(): Promise<Corpus[]> {
 export function fetchWorkspace(corpusId?: string): Promise<Workspace> {
   const suffix = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : ''
   return request(`/api/workspace${suffix}`)
+}
+
+export function fetchAnalysisPreflight(
+  corpusId: string,
+  runType: string,
+  includeEncoder?: boolean,
+  selectedMessages?: number,
+): Promise<AnalysisPreflight> {
+  const query = new URLSearchParams()
+  if (includeEncoder !== undefined) query.set('include_encoder', String(includeEncoder))
+  if (selectedMessages !== undefined) query.set('selected_messages', String(selectedMessages))
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
+}
+
+export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
+  return request('/api/recovery-lab/templates')
+}
+
+export function fetchRecoveryLabPreflights(
+  corpusId: string,
+): Promise<Record<string, AnalysisPreflight>> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/preflights`)
+}
+
+export function fetchRecoveryReports(corpusId: string): Promise<RecoveryReport[]> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/reports`)
+}
+
+export function fetchSpecificationFamilies(corpusId: string): Promise<SpecificationFamily[]> {
+  return request(`/api/corpora/${corpusId}/specification-families`)
+}
+
+export function runRecoveryLabTemplate(
+  corpusId: string,
+  payload: {
+    template_id: string
+    manifest_role?: 'DEVELOPMENT'
+  },
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function freezeRecoveryContract(
+  corpusId: string,
+  payload: {
+    development_report_ids: string[]
+    recovery_tolerances: Record<string, RecoveryThresholdSpec>
+    sample_eligibility_rules: Record<string, RecoveryThresholdSpec>
+    production_parameters?: Record<string, unknown>
+  },
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/contracts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function evaluateRecoveryHeldOutManifest(
+  corpusId: string,
+  recoveryContractReportId: string,
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/held-out-manifests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recovery_contract_report_id: recoveryContractReportId }),
+  })
 }
 
 export function fetchMicroscope(messageId: string): Promise<Microscope> {
@@ -164,17 +246,22 @@ export function fetchEpisodeMicroscope(
 export function createConversationGraphRun(
   corpusId: string,
   includeEncoder = true,
+  execute = true,
 ): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/conversation-graph-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       include_encoder: includeEncoder,
-      execute: true,
+      execute,
       candidate_limit: 40,
       result_limit: 5,
     }),
   })
+}
+
+export function fetchConversationGraphRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/conversation-graph-runs/${runId}`)
 }
 
 export function fetchConversationGraph(
@@ -201,8 +288,9 @@ export function createConversationGraphReference(corpusId: string): Promise<Anno
 export function fetchConversationGraphEvaluation(
   annotationSetId: string,
   runId: string,
+  split: 'train' | 'development' | 'test' = 'development',
 ): Promise<ConversationGraphEvaluation> {
-  const query = new URLSearchParams({ run_id: runId })
+  const query = new URLSearchParams({ run_id: runId, split })
   return request(`/api/annotation-sets/${annotationSetId}/conversation-graph-evaluation?${query}`)
 }
 
@@ -228,12 +316,27 @@ export function fetchConversationMessages(
   )
 }
 
-export function createLinguisticRun(corpusId: string): Promise<ConversationGraphRun> {
+export function createLinguisticRun(
+  corpusId: string,
+  execute = true,
+): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/linguistic-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ include_local_parser: true, execute: true }),
+    body: JSON.stringify({ include_local_parser: true, execute }),
   })
+}
+
+export function fetchLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}`)
+}
+
+export function cancelLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}/cancel`, { method: 'POST' })
+}
+
+export function resumeLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}/resume`, { method: 'POST' })
 }
 
 export function fetchMessageLinguistics(
@@ -255,6 +358,187 @@ export function fetchReasoningGraph(corpusId: string): Promise<ReasoningGraph> {
   return request(`/api/corpora/${corpusId}/reasoning-graph`)
 }
 
+export function createSemanticIdentityRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    foundation_run_id?: string
+    linguistic_run_id?: string
+    feature_set_id?: string
+    feature_run_id?: string
+    producer?: string
+    model_revision?: string
+    producer_hash?: string
+    configuration_hash?: string
+  } = {},
+): Promise<SemanticIdentityArtifact> {
+  return request(`/api/corpora/${corpusId}/semantic-identity-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchSemanticIdentity(corpusId: string): Promise<SemanticIdentityArtifact> {
+  return request(`/api/corpora/${corpusId}/semantic-identity`)
+}
+
+export function reviewSemanticIdentityCandidate(
+  candidateId: string,
+  payload: {
+    reviewer: string
+    decision: 'CONFIRMED' | 'REJECTED' | 'DISPUTED' | 'ABSTAIN'
+    relation_type?: SemanticIdentityRelationType
+    evidence?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/semantic-identity/candidates/${candidateId}/reviews`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function createStanceTrajectoryRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    foundation_run_id?: string
+    semantic_identity_run_id?: string
+    time_support_seconds?: number
+    carry_forward_policy?: 'NONE'
+  } = {},
+): Promise<StanceTrajectoryArtifact> {
+  return request(`/api/corpora/${corpusId}/stance-trajectory-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchStanceTrajectories(corpusId: string): Promise<StanceTrajectoryArtifact> {
+  return request(`/api/corpora/${corpusId}/stance-trajectories`)
+}
+
+export function createOutcomeRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    foundation_run_id?: string
+    semantic_identity_run_id?: string
+  } = {},
+): Promise<OutcomeArtifact> {
+  return request(`/api/corpora/${corpusId}/outcome-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchOutcomes(corpusId: string): Promise<OutcomeArtifact> {
+  return request(`/api/corpora/${corpusId}/outcomes`)
+}
+
+export function createKnowledgeFlowRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    semantic_identity_run_id?: string
+    outcome_run_id?: string
+  } = {},
+): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-flow-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchKnowledgeFlow(corpusId: string): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-flow`)
+}
+
+export function createKnowledgeEvent(
+  corpusId: string,
+  payload: {
+    run_id: string
+    event_type:
+      | 'INTRODUCED'
+      | 'EXPOSED'
+      | 'ACKNOWLEDGED'
+      | 'REUSED'
+      | 'ENDORSED'
+      | 'TRANSMITTED'
+      | 'INCORPORATED_INTO_DECISION'
+    subject_scope: 'CONCEPT_MENTION' | 'PROPOSITION_MENTION'
+    subject_id: string
+    reviewer: string
+    review_state?: 'CONFIRMED' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN'
+    actor_id?: string
+    source_participant_id?: string
+    recipient_id?: string
+    source_revision_id?: string
+    source_start_codepoint?: number
+    source_end_codepoint?: number
+    decision_outcome_object_id?: string
+    event_at?: string
+    exposure_level?: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+    exposure_basis?: Record<string, unknown>
+    evidence?: Array<Record<string, unknown>>
+    uncertainty?: Record<string, unknown>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function appendOutcomeEvent(
+  outcomeObjectId: string,
+  payload: {
+    status: string
+    reviewer: string
+    review_state?: 'CONFIRMED' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN'
+    occurred_at?: string
+    source_revision_id?: string
+    proposition_id?: string
+    actor_id?: string
+    evidence?: Array<Record<string, unknown>>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/outcomes/${outcomeObjectId}/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function appendEpisodeGoal(
+  episodeId: string,
+  payload: {
+    goal: string
+    action: 'ADD' | 'END'
+    basis: 'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'
+    reviewer?: string
+    occurred_at?: string
+    producer?: string
+    evidence?: Array<Record<string, unknown>>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/episodes/${episodeId}/goals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
 export function fetchSemanticState(corpusId: string): Promise<SemanticStateArtifact> {
   return request(`/api/corpora/${corpusId}/semantic-state`)
 }
@@ -274,8 +558,23 @@ export function fetchNetworkSequence(corpusId: string): Promise<NetworkSequenceA
   return request(`/api/corpora/${corpusId}/network-sequence`)
 }
 
-export function buildNetworkSequence(corpusId: string): Promise<NetworkSequenceArtifact> {
-  return request(`/api/corpora/${corpusId}/network-sequence`, { method: 'POST' })
+export function buildNetworkSequence(
+  corpusId: string,
+  payload?: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    community_lineage_recovery_report_id?: string
+  },
+): Promise<NetworkSequenceArtifact> {
+  return request(`/api/corpora/${corpusId}/network-sequence`, {
+    method: 'POST',
+    ...(payload
+      ? {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      : {}),
+  })
 }
 
 export function fetchStatisticalSynthesis(corpusId: string): Promise<StatisticalSynthesisArtifact> {

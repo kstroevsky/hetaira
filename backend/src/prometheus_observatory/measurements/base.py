@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..models import DerivationEdge, MeasurementDefinition, MeasurementResult
+from ..validity import provisional_validity_report
 
 
 class MeasurementPayload(BaseModel):
@@ -100,6 +101,12 @@ class MeasurementRegistry:
                 "unit_of_analysis": plugin.unit_of_analysis,
             },
             provenance={"snapshot_id": context.snapshot_id, "run_id": context.run_id},
+            validity_report=provisional_validity_report(
+                run_id=context.run_id,
+                execution_status="running",
+                sample_size=payload.sample_size,
+                uncertainty_available=payload.uncertainty.get("status") == "available",
+            ),
         )
         context.session.add(result)
         context.session.flush()

@@ -3,7 +3,7 @@
   "phase": "GRAPH_PRECISION_AND_COMPLETE_UI_COVERAGE",
   "source_sha256": "8fb13ae85939bafea092b90c8a19242f4d383731c35f1faf10fe428532db0c60",
   "roadmap_sha256": "fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c",
-  "ledger_sha256": "60103b9be2f64e3840aac5014470aa5b8d6cb64611b04f8ecef0ea39ebcc1f52",
+  "ledger_sha256": "017a9388a64e0d09cfb81fe62f92542142e634849969b5c0705c495b2e5c7d68",
   "source_area_coverage": "22/22",
   "requirements": {
     "active": 22,
