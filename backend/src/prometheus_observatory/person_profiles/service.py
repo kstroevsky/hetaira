@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from ..excluded_people import excluded_participants
 from ..models import (
+    Conversation,
     CorpusSnapshot,
+    Message,
     Participant,
     PersonCorrection,
     PersonFinding,
@@ -20,6 +22,7 @@ from ..models import (
     PersonProfileRun,
     PersonProfileSettings,
     PortraitTrial,
+    SnapshotMessageRevision,
     new_id,
     now_utc,
 )
@@ -45,11 +48,37 @@ class ProfileConflictError(RuntimeError):
         self.message = message
 
 
+def _identity_digest(session: Session, corpus_id: str, snapshot_id: str) -> str:
+    excluded = sorted(excluded_participants(session, corpus_id))
+    rows = session.execute(
+        select(Message.id, SnapshotMessageRevision.revision_id, Message.sender_id)
+        .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .where(
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            CorpusSnapshot.corpus_id == corpus_id,
+            Conversation.corpus_id == corpus_id,
+        )
+        .order_by(Message.id, SnapshotMessageRevision.revision_id)
+    ).all()
+    payload = {
+        "excluded": excluded,
+        "senders": [
+            [str(message_id), str(revision_id), None if sender_id is None else str(sender_id)]
+            for message_id, revision_id, sender_id in rows
+        ],
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _config_hash(
     corpus_id: str,
     snapshot_id: str,
     settings_blob: list[dict[str, Any]],
     owner_participant_id: str | None = None,
+    identity_digest: str | None = None,
 ) -> str:
     payload = {
         "corpus_id": corpus_id,
@@ -57,6 +86,7 @@ def _config_hash(
         "rules_version": RULES_VERSION,
         "settings": settings_blob,
         "owner_participant_id": owner_participant_id,
+        "identity_digest": identity_digest,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -216,7 +246,13 @@ def _latest_run(
     return session.execute(stmt).scalars().first()
 
 
-def _matching_fact_count(session: Session, corpus_id: str, snapshot_id: str) -> int:
+def _matching_fact_count(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    identity_digest: str | None = None,
+) -> int:
     versions = session.execute(
         select(PersonMessageFact.rules_version)
         .where(
@@ -227,6 +263,13 @@ def _matching_fact_count(session: Session, corpus_id: str, snapshot_id: str) -> 
     ).all()
     if len(versions) != 1 or versions[0][0] != RULES_VERSION:
         return 0
+    previous = _latest_run(session, corpus_id, snapshot_id, status="done")
+    stored = None
+    if previous is not None and isinstance(previous.summary, dict):
+        stored = previous.summary.get("identity_digest")
+    current = identity_digest or _identity_digest(session, corpus_id, snapshot_id)
+    if stored != current:
+        return 0
     count = session.execute(
         select(func.count())
         .select_from(PersonMessageFact)
@@ -235,6 +278,29 @@ def _matching_fact_count(session: Session, corpus_id: str, snapshot_id: str) -> 
             PersonMessageFact.snapshot_id == snapshot_id,
         )
     ).scalar_one()
+    fact_pairs = {
+        (str(message_id), str(revision_id))
+        for message_id, revision_id in session.execute(
+            select(PersonMessageFact.message_id, PersonMessageFact.revision_id).where(
+                PersonMessageFact.corpus_id == corpus_id,
+                PersonMessageFact.snapshot_id == snapshot_id,
+            )
+        )
+    }
+    live_pairs = {
+        (str(message_id), str(revision_id))
+        for message_id, revision_id, _sender_id in session.execute(
+            select(Message.id, SnapshotMessageRevision.revision_id, Message.sender_id)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot_id,
+                Conversation.corpus_id == corpus_id,
+            )
+        )
+    }
+    if fact_pairs != live_pairs:
+        return 0
     return int(count or 0)
 
 
@@ -338,8 +404,9 @@ def run_profile_f1(
     if running is not None:
         raise ProfileConflictError("profile_run_running", "profile run already running")
     settings_blob = _settings_blob(session, corpus_id)
+    identity_digest = _identity_digest(session, corpus_id, snapshot_id)
     config_hash = _config_hash(
-        corpus_id, snapshot_id, settings_blob, owner_participant_id
+        corpus_id, snapshot_id, settings_blob, owner_participant_id, identity_digest
     )
     existing = _latest_run(session, corpus_id, snapshot_id, status="done")
     if existing is not None and existing.config_hash == config_hash:
@@ -363,7 +430,9 @@ def run_profile_f1(
     try:
         with session.begin_nested():
             scan = scan_snapshot(session, corpus_id, snapshot_id)
-            reused = _matching_fact_count(session, corpus_id, snapshot_id)
+            reused = _matching_fact_count(
+                session, corpus_id, snapshot_id, identity_digest=identity_digest
+            )
             fact_count = reused if reused else replace_message_facts(session, scan)
             measures, findings = compute_habit_rows(session, scan, run_id=run.id)
             for row in measures:
@@ -402,6 +471,7 @@ def run_profile_f1(
                 "fact_tracks_off": scan.fact_tracks_off,
                 "rules_version": RULES_VERSION,
                 "portrait_trials_reserved": reserved,
+                "identity_digest": identity_digest,
             }
             session.flush()
         return _run_payload(run)
@@ -570,9 +640,13 @@ def get_person_profile(
         _require_participant(session, corpus_id, compare_with)
         requested.append(compare_with)
         compare_off = bool(get_profile_settings(session, corpus_id, compare_with)["profile_off"])
+        compare_excluded = compare_with in excluded_participants(session, corpus_id)
+        if compare_excluded:
+            compare_off = True
     if len(requested) > 2:
         raise ValueError("default_routes_return_at_most_two_people")
     settings = get_profile_settings(session, corpus_id, participant_id)
+    excluded = excluded_participants(session, corpus_id)
     run = _latest_run(session, corpus_id, snapshot_id, status="done")
     if run is None:
         raise ProfileNotFoundError("profile_run_not_found")
@@ -582,6 +656,23 @@ def get_person_profile(
             PersonMessageFact.snapshot_id == snapshot_id,
         )
     ).all()
+    if participant_id in excluded:
+        payload = {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "participant_id": participant_id,
+            "run_id": run.id,
+            "profile_off": False,
+            "measures": [],
+            "findings": [],
+            "facts": len(fact_count),
+            "reason": "excluded",
+        }
+        if compare_with is not None:
+            payload["compare_with"] = compare_with
+            payload["compare_profile_off"] = compare_off
+            payload["compare_excluded"] = compare_with in excluded
+        return payload
     if settings["profile_off"]:
         return {
             "corpus_id": corpus_id,
@@ -687,6 +778,7 @@ def get_person_profile(
         payload["compare_with"] = compare_with
         payload["compare_profile_off"] = compare_off
         payload["compare_reserved"] = compare_reserved
+        payload["compare_excluded"] = compare_with in excluded
     return payload
 
 

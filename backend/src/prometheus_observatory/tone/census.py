@@ -23,6 +23,7 @@ from ..models import (
     GoldTaskJudgment,
     Message,
     MessageRevision,
+    Participant,
     SnapshotMessageRevision,
     new_id,
 )
@@ -79,7 +80,7 @@ def population_rows(
         select(
             Message.id,
             MessageRevision.id,
-            Message.sender_id,
+            Participant.id,
             Message.message_type,
             Message.external_id,
             MessageRevision.text,
@@ -93,6 +94,10 @@ def population_rows(
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .outerjoin(
             SnapshotToneFact,
             (SnapshotToneFact.snapshot_id == snapshot_id)

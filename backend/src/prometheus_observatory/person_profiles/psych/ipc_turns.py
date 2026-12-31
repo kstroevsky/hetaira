@@ -114,8 +114,8 @@ def complementarity_matrix(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     n = 0
     for row in rows:
-        theta = math.atan2(float(row["agency"]), float(row["communion"]))
-        next_theta = math.atan2(float(row["next_agency"]), float(row["next_communion"]))
+        theta = math.atan2(float(row["communion"]), float(row["agency"]))
+        next_theta = math.atan2(float(row["next_communion"]), float(row["next_agency"]))
         src = octant_of(theta)
         dst = octant_of(next_theta)
         counts[src][dst] += 1

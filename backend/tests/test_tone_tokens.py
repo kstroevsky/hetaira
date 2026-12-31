@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unicodedata
 
+from prometheus_observatory.tone.cues import detect_cues
+from prometheus_observatory.tone.stance import _weak_polarity
 from prometheus_observatory.tone.tokens import nfc, split_tokens, utf16_offset
 
 
@@ -62,3 +64,29 @@ def test_codeswitch_and_custom_emoji_and_utf16() -> None:
     assert utf16_offset(text, 2) == 2
     assert utf16_offset(text, 3) == 4
     assert unicodedata.normalize("NFC", text) == text
+
+
+def test_russian_negation_suppresses_positive_act_cues() -> None:
+    assert "thanks" in detect_cues("Спасибо за помощь.").names
+    assert "thanks" not in detect_cues("Не спасибо.").names
+    assert "thanks" not in detect_cues("Нет спасибо.").names
+    assert "support" in detect_cues("Я поддерживаю это решение.").names
+    assert "support" not in detect_cues("Не поддерживаю это решение.").names
+    assert "sorry" in detect_cues("Извини за опоздание.").names
+    assert "sorry" not in detect_cues("Не извини.").names
+    assert _weak_polarity("Не поддерживаю этот срок.") != "weak_pos"
+    assert _weak_polarity("Я согласен с этим.") == "weak_pos"
+    assert _weak_polarity("Не согласен с этим.") != "weak_pos"
+
+
+def test_russian_act_negation_respects_clause_breaks_and_ne_tolko() -> None:
+    assert "thanks" in detect_cues("не только, спасибо").names
+    assert _weak_polarity("Не только согласен.") == "weak_pos"
+    mixed = detect_cues("Не поддерживаю, спасибо что сказал.").names
+    assert "support" not in mixed
+    assert "thanks" in mixed
+    assert "thanks" not in detect_cues("Не спасибо.").names
+    assert "support" not in detect_cues("Не поддерживаю.").names
+    assert "sorry" not in detect_cues("Не извини.").names
+    assert "support" not in detect_cues("Совсем не поддерживаю.").names
+    assert _weak_polarity("Не поддерживаю.") != "weak_pos"

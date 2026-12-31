@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
+from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
 from prometheus_observatory.models_profiles import PersonProfileSettings
 from prometheus_observatory.tone.facts import build_tone_facts
 from prometheus_observatory.tone.signs import (
@@ -251,3 +252,28 @@ def test_form04_expected_share_nonzero_and_matching_jokes_are_not_otherwise(
     assert all(
         sum(item["chat_share"].values()) == pytest.approx(1.0) for item in result["items"]
     )
+
+
+def test_excluded_participant_signs_are_suppressed(db_session: Session) -> None:
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    person = archive.participants["Аня"]
+    db_session.add(
+        ParticipantIdentity(
+            id=new_id(),
+            participant_id=person.id,
+            corpus_id=archive.corpus.id,
+            platform="telegram",
+            source_namespace="invented",
+            external_id="anya-signs",
+            display_name="Аня",
+        )
+    )
+    db_session.add(ExcludedPerson(external_id="anya-signs", checked_corpus_ids=[]))
+    db_session.commit()
+    blocked = person_expression(
+        db_session, archive.corpus.id, archive.snapshot.id, person.id
+    )
+    acts = person_acts(db_session, archive.corpus.id, archive.snapshot.id, person.id)
+    assert blocked["reason"] == "profile_off"
+    assert acts["reason"] == "profile_off"

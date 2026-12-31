@@ -20,6 +20,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
+from prometheus_observatory.excluded_people import excluded_participants
 from prometheus_observatory.models import (
     Annotation,
     AnnotationSet,
@@ -282,6 +283,8 @@ def _require_participant(session: Session, corpus_id: str, participant_id: str) 
 
 
 def _profile_off(session: Session, corpus_id: str, participant_id: str) -> bool:
+    if participant_id in excluded_participants(session, corpus_id):
+        return True
     row = session.scalar(
         select(PersonProfileSettings).where(
             PersonProfileSettings.corpus_id == corpus_id,

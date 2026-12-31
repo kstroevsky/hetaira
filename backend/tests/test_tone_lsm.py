@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
+from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
 from prometheus_observatory.models_profiles import PersonProfileSettings
 from prometheus_observatory.tone.facts import build_tone_facts
 from prometheus_observatory.tone.lsm import (
@@ -120,3 +121,34 @@ def test_lsm_as_utc_on_snapshot_rows(db_session: Session) -> None:
     rows = _rows(db_session, archive.corpus.id, archive.snapshot.id)
     assert rows
     assert all(row["sent_at"].tzinfo is not None for row in rows)
+
+
+def test_lsm_hides_dyads_when_not_shown_and_excludes_people(db_session: Session) -> None:
+    archive = build_tone_archive(db_session, chat_id="chat-lsm-hidden")
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    hidden = linguistic_style_matching(
+        db_session, archive.corpus.id, archive.snapshot.id, seed=7
+    )
+    if hidden["shown"] is False:
+        assert hidden.get("dyads") == []
+    vera = archive.participants["Вера"]
+    db_session.add(
+        ParticipantIdentity(
+            id=new_id(),
+            participant_id=vera.id,
+            corpus_id=archive.corpus.id,
+            platform="telegram",
+            source_namespace="invented",
+            external_id="vera-lsm",
+            display_name="Вера",
+        )
+    )
+    db_session.add(ExcludedPerson(external_id="vera-lsm", checked_corpus_ids=[]))
+    db_session.commit()
+    blocked = linguistic_style_matching(
+        db_session, archive.corpus.id, archive.snapshot.id, seed=7
+    )
+    assert blocked["profile_off_excluded"] is True
+    if blocked["shown"] is False:
+        assert blocked.get("dyads") == []

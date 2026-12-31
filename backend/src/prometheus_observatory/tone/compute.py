@@ -347,10 +347,15 @@ def advance_watermark(
 
 def _snapshot_membership(
     session: Session, corpus_id: str, snapshot_id: str
-) -> list[tuple[str, str, datetime]]:
+) -> list[tuple[str, str, datetime, str | None]]:
     _require_snapshot(session, corpus_id, snapshot_id)
     rows = session.execute(
-        select(Message.id, SnapshotMessageRevision.revision_id, Message.resolved_timestamp)
+        select(
+            Message.id,
+            SnapshotMessageRevision.revision_id,
+            Message.resolved_timestamp,
+            Message.sender_id,
+        )
         .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
@@ -363,10 +368,36 @@ def _snapshot_membership(
         )
         .order_by(Message.resolved_timestamp, Message.id)
     ).all()
-    membership: list[tuple[str, str, datetime]] = []
-    for message_id, revision_id, sent_at in rows:
-        membership.append((str(message_id), str(revision_id), _as_utc(sent_at)))
+    membership: list[tuple[str, str, datetime, str | None]] = []
+    for message_id, revision_id, sent_at, sender_id in rows:
+        membership.append(
+            (
+                str(message_id),
+                str(revision_id),
+                _as_utc(sent_at),
+                None if sender_id is None else str(sender_id),
+            )
+        )
     return membership
+
+
+def _sender_digest(
+    membership: Sequence[tuple[str, str, datetime, str | None]],
+) -> str:
+    payload = [
+        (message_id, revision_id, sender_id)
+        for message_id, revision_id, _sent_at, sender_id in membership
+    ]
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _rows_quietest_hour(rows: Sequence[Any]) -> int:
+    hour_counts = [0] * 24
+    for row in rows:
+        if row.sender_id is not None:
+            hour_counts[row.sent_at.astimezone(UTC).hour] += 1
+    return quietest_hour(hour_counts)
 
 
 def _fact_pairs(
@@ -384,24 +415,36 @@ def _fact_pairs(
 
 
 def incremental_tone_delta(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    membership: list[tuple[str, str, datetime, str | None]] | None = None,
+    previous_digest: str | None = None,
 ) -> dict[str, Any]:
     """Return unchanged vs new/revised ``(message_id, revision_id)`` pairs."""
-    membership = _snapshot_membership(session, corpus_id, snapshot_id)
+    rows = membership if membership is not None else _snapshot_membership(
+        session, corpus_id, snapshot_id
+    )
     existing = _fact_pairs(session, corpus_id, snapshot_id)
+    digest = _sender_digest(rows)
+    sender_changed = previous_digest is not None and previous_digest != digest
     unchanged: list[tuple[str, str]] = []
     pending: list[tuple[str, str]] = []
-    for message_id, revision_id, _sent_at in membership:
+    for message_id, revision_id, _sent_at, _sender_id in rows:
         pair = (message_id, revision_id)
-        if pair in existing:
+        if pair in existing and not sender_changed:
             unchanged.append(pair)
         else:
             pending.append(pair)
+    last = None if not rows else (rows[-1][0], rows[-1][1], rows[-1][2])
     return {
-        "membership": len(membership),
+        "membership": len(rows),
         "unchanged": unchanged,
         "pending": pending,
-        "last": membership[-1] if membership else None,
+        "last": last,
+        "sender_digest": digest,
+        "sender_changed": sender_changed,
     }
 
 
@@ -770,12 +813,24 @@ def _load_copy_forward_rows(
 
 
 def _incremental_reuse_or_rebuild(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    membership: list[tuple[str, str, datetime, str | None]] | None = None,
+    force_rebuild: bool = False,
 ) -> tuple[int, int, str | None]:
-    membership = _snapshot_membership(session, corpus_id, snapshot_id)
-    current_pairs = {(message_id, revision_id) for message_id, revision_id, _ in membership}
+    rows_membership = membership if membership is not None else _snapshot_membership(
+        session, corpus_id, snapshot_id
+    )
+    current_pairs = {
+        (message_id, revision_id) for message_id, revision_id, _, _ in rows_membership
+    }
     current_facts = _fact_pairs(session, corpus_id, snapshot_id)
     donor_id: str | None = None
+    if force_rebuild:
+        written = build_tone_facts(session, corpus_id, snapshot_id)
+        return written, 0, None
     if current_facts:
         reusable_pairs = current_facts & current_pairs
         pending_ids = {
@@ -797,6 +852,12 @@ def _incremental_reuse_or_rebuild(
         }
         reusable_pairs = donor_pairs & current_pairs
     rows = _load_rows(session, corpus_id, snapshot_id)
+    current_h0 = _rows_quietest_hour(rows)
+    if donor_id is not None and donor_id != snapshot_id:
+        donor_h0 = _rows_quietest_hour(_load_rows(session, corpus_id, donor_id))
+        if donor_h0 != current_h0:
+            written = build_tone_facts(session, corpus_id, snapshot_id)
+            return written, 0, None
     talk_of, talk_members = _talk_index(rows)
     donor_talk_of = {
         str(message_id): str(talk_id)
@@ -861,11 +922,25 @@ def build_tone_facts_incremental(
         previous = get_watermark(
             session, corpus_id, snapshot_id, "tone_facts", RULES_VERSION_TONE_FACTS
         )
-        delta = incremental_tone_delta(session, corpus_id, snapshot_id)
+        previous_digest = None
+        if previous is not None and isinstance(previous.checkpoint, dict):
+            stored = previous.checkpoint.get("sender_digest")
+            previous_digest = str(stored) if stored else None
+        delta = incremental_tone_delta(
+            session,
+            corpus_id,
+            snapshot_id,
+            membership=membership,
+            previous_digest=previous_digest,
+        )
+        digest_stale = previous is not None and previous.status == "done" and (
+            previous_digest is None or previous_digest != delta["sender_digest"]
+        )
         if (
             previous is not None
             and previous.status == "done"
             and not delta["pending"]
+            and not digest_stale
             and plan["status"] == "done"
         ):
             return {
@@ -880,6 +955,7 @@ def build_tone_facts_incremental(
             plan["status"] in {"partial", "bounded"}
             and previous is not None
             and previous.status == "done"
+            and not digest_stale
         ):
             kept = advance_watermark(
                 session,
@@ -890,7 +966,11 @@ def build_tone_facts_incremental(
                 last_message_id=previous.last_message_id,
                 last_sent_at=previous.last_sent_at,
                 status=plan["status"],
-                checkpoint={"kept_done": True, "membership": len(membership)},
+                checkpoint={
+                    "kept_done": True,
+                    "membership": len(membership),
+                    "sender_digest": delta["sender_digest"],
+                },
                 hardware_tier=budget.hardware_tier,
             )
             return {
@@ -903,7 +983,11 @@ def build_tone_facts_incremental(
                 "watermark_id": kept.id,
             }
         written, reused, donor_id = _incremental_reuse_or_rebuild(
-            session, corpus_id, snapshot_id
+            session,
+            corpus_id,
+            snapshot_id,
+            membership=membership,
+            force_rebuild=bool(delta["sender_changed"] or digest_stale),
         )
         last = delta["last"]
         status = "done" if plan["status"] == "done" else plan["status"]
@@ -925,6 +1009,7 @@ def build_tone_facts_incremental(
                 "cue_version": CUE_VERSION,
                 "sign_version": SIGN_VERSION,
                 "codebook_version": CODEBOOK_VERSION,
+                "sender_digest": delta["sender_digest"],
             },
             hardware_tier=budget.hardware_tier,
         )

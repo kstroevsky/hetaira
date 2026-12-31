@@ -9,10 +9,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..models import CorpusSnapshot, Participant
-from .cues import detect_cues
+from ..models_profiles import PersonProfileSettings
+from .cues import detect_cues, left_act_negated
+from .tokens import nfc, split_tokens, word_tokens
 from .voice import load_rows, owner_readings
 
 HARD_POS = frozenset({"хорошо"})
@@ -29,6 +33,19 @@ def _snapshot_ok(session: Session, corpus_id: str, snapshot_id: str) -> bool:
 def _person_ok(session: Session, corpus_id: str, participant_id: str) -> bool:
     person = session.get(Participant, participant_id)
     return person is not None and person.corpus_id == corpus_id
+
+
+def _hidden_ids(session: Session, corpus_id: str) -> set[str]:
+    off_ids = {
+        str(item)
+        for item in session.scalars(
+            select(PersonProfileSettings.participant_id).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.profile_off.is_(True),
+            )
+        )
+    }
+    return off_ids | set(excluded_participants(session, corpus_id))
 
 
 def _q3_label(value: dict[str, Any]) -> str:
@@ -48,10 +65,19 @@ def _has_target_span(value: dict[str, Any]) -> bool:
 
 def _weak_polarity(own: str) -> str | None:
     names = detect_cues(own).names
-    folded = own.casefold()
     if names & {"sharp_you", "sharp_deny", "argue"}:
         return "weak_neg"
-    if any(token in folded for token in _AGREE) or "soften" in names:
+    source = nfc(own)
+    words = word_tokens(split_tokens(source))
+    agree_hit = False
+    for index, token in enumerate(words):
+        if token.text.casefold() not in _AGREE:
+            continue
+        if left_act_negated(source, words, index):
+            continue
+        agree_hit = True
+        break
+    if agree_hit or "soften" in names or "support" in names:
         return "weak_pos"
     return None
 
@@ -74,6 +100,9 @@ def pair_signs(
     if not _snapshot_ok(session, corpus_id, snapshot_id):
         return empty
     if not _person_ok(session, corpus_id, src_id) or not _person_ok(session, corpus_id, dst_id):
+        return empty
+    hidden = _hidden_ids(session, corpus_id)
+    if src_id in hidden or dst_id in hidden:
         return empty
     if src_id == dst_id:
         return {**empty, "state": "ok"}

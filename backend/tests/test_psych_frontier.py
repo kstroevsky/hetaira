@@ -981,3 +981,22 @@ def test_null_archive_day_states_skip_unresolved(tmp_path: Path) -> None:
     observed = [row for row in rows if not row["missing"]]
     assert observed
     assert all(row["n"] > 0 for row in observed)
+
+
+def test_ipc_turn_matrix_uses_communion_agency_atan2() -> None:
+    from prometheus_observatory.person_profiles.psych.ipc import octant_of
+    from prometheus_observatory.person_profiles.psych.ipc_turns import complementarity_matrix
+
+    payload = complementarity_matrix(
+        [
+            {
+                "agency": 1.0,
+                "communion": 0.0,
+                "next_agency": 0.0,
+                "next_communion": 1.0,
+            }
+        ]
+    )
+    assert octant_of(0.0) == "PA"
+    assert payload["matrix"]["PA"]["DE"] == 1
+    assert payload["n"] == 1

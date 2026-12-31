@@ -539,13 +539,15 @@ def compute_dyad_findings(
     run_id: str,
     day_floor: int = P14_DAY_FLOOR,
     n_perm: int = PERM_FIRST,
+    source_findings: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """P-14 pair rows using the P-12 writes-to-j test and a separate BH 10% FDR."""
     off_ids = _profile_off_ids(session, scan.corpus_id)
     excluded = excluded_participants(session, scan.corpus_id)
-    pair_rows = [
-        row
-        for row in compute_if_then_findings(
+    computed = (
+        source_findings
+        if source_findings is not None
+        else compute_if_then_findings(
             session,
             scan,
             run_id=run_id,
@@ -553,6 +555,10 @@ def compute_dyad_findings(
             min_days_out=day_floor,
             n_perm=n_perm,
         )
+    )
+    pair_rows = [
+        row
+        for row in computed
         if str(row["payload"].get("situation") or "").startswith("pair:")
     ]
     # Re-apply BH only on pair tests, independently of the if-then family.

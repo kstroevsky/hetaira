@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
@@ -667,3 +667,102 @@ def test_tone_artifact_run_persists_and_replay_recomputes(db_session: Session) -
     )
     assert missing_artifact is not None
     assert missing_artifact.payload["status"] == "unavailable"
+
+
+def test_sender_rewrite_invalidates_incremental_tone_facts(db_session: Session) -> None:
+    archive = build_tone_archive(db_session)
+    first = build_tone_facts_incremental(
+        db_session, archive.corpus.id, archive.snapshot.id, hardware_tier="cpu_only"
+    )
+    db_session.commit()
+    assert first["status"] == "done"
+    db_session.execute(
+        update(Message)
+        .where(Message.id == archive.messages["1"].id)
+        .values(sender_id=archive.participants["Борис"].id)
+    )
+    db_session.commit()
+    db_session.expire_all()
+    second = build_tone_facts_incremental(
+        db_session, archive.corpus.id, archive.snapshot.id, hardware_tier="cpu_only"
+    )
+    db_session.commit()
+    assert second["written"] > 0
+    watermark = get_watermark(
+        db_session,
+        archive.corpus.id,
+        archive.snapshot.id,
+        "tone_facts",
+        RULES_VERSION_TONE_FACTS,
+    )
+    assert watermark is not None
+    assert watermark.checkpoint is not None
+    assert watermark.checkpoint.get("sender_digest")
+
+
+def test_prefix_copy_rebuilds_when_quietest_hour_changes(db_session: Session) -> None:
+    archive = build_tone_archive(db_session)
+    first = build_tone_facts_incremental(
+        db_session, archive.corpus.id, archive.snapshot.id, hardware_tier="cpu_only"
+    )
+    db_session.commit()
+    assert first["status"] == "done"
+    later = CorpusSnapshot(
+        corpus_id=archive.corpus.id,
+        source_hash="e" * 64,
+        parent_snapshot_id=archive.snapshot.id,
+        manifest_hash="f" * 64,
+        message_count=archive.snapshot.message_count + 1,
+        label="tone-h0-shift",
+    )
+    db_session.add(later)
+    db_session.flush()
+    for membership in db_session.scalars(
+        select(SnapshotMessageRevision).where(
+            SnapshotMessageRevision.snapshot_id == archive.snapshot.id
+        )
+    ):
+        db_session.add(
+            SnapshotMessageRevision(
+                snapshot_id=later.id,
+                message_id=membership.message_id,
+                revision_id=membership.revision_id,
+            )
+        )
+    sent_at = datetime(2024, 3, 2, 0, 15, tzinfo=UTC)
+    message = Message(
+        id=new_id(),
+        conversation_id=archive.conversation.id,
+        external_id="11",
+        sender_id=archive.participants["Вера"].id,
+        sent_at=sent_at,
+        source_local_timestamp=sent_at.strftime("%Y-%m-%dT%H:%M:%S"),
+        resolved_timestamp=sent_at,
+        reply_to_external_id="10",
+        message_type="message",
+        raw_metadata={},
+    )
+    revision = MessageRevision(
+        message_id=message.id,
+        text="Ночная проверка стенда.",
+        text_hash=text_hash("Ночная проверка стенда."),
+        language="ru",
+    )
+    db_session.add_all([message, revision])
+    db_session.flush()
+    db_session.add(
+        SnapshotMessageRevision(
+            snapshot_id=later.id,
+            message_id=message.id,
+            revision_id=revision.id,
+        )
+    )
+    db_session.commit()
+    second = build_tone_facts_incremental(
+        db_session, archive.corpus.id, later.id, hardware_tier="cpu_only"
+    )
+    db_session.commit()
+    assert second["status"] == "done"
+    assert second["donor_snapshot_id"] is None
+    assert second["reused"] == 0
+    assert second["written"] == later.message_count

@@ -9,7 +9,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Conversation, CorpusSnapshot, Message, MessageRevision, SnapshotMessageRevision
+from ..models import (
+    Conversation,
+    CorpusSnapshot,
+    Message,
+    MessageRevision,
+    Participant,
+    SnapshotMessageRevision,
+)
 from ..models_tone import SnapshotToneFact
 from ..shared_rules.own_words import own_text
 from ..snapshot_facts import OWN_WORDS_COLUMNS, _as_utc
@@ -29,7 +36,7 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
     statement = (
         select(
             Message.id,
-            Message.sender_id,
+            Participant.id,
             Message.sent_at,
             Message.raw_metadata,
             MessageRevision.text,
@@ -44,6 +51,10 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .outerjoin(
             SnapshotToneFact,
             (SnapshotToneFact.message_id == Message.id)

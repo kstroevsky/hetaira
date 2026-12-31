@@ -8,6 +8,7 @@ import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from ...excluded_people import excluded_participants
 from ...models import (
     Participant,
     PersonConsent,
@@ -35,9 +36,24 @@ PUBLISHED_ALPHA = {
 Z_BAND = 1.645
 
 # IPIP-50 Factor Markers: + keyed unless listed reverse. Order E, A, C, ES, I cycling.
+# Official reverse keys: E 6/16/26/36/46; A 2/12/22/32; C 8/18/28/38;
+# ES 4/14/24/29/34/39/44/49; I 10/20/30.
 IPIP_REVERSE = frozenset(
-    {6, 16, 26, 36, 46, 2, 12, 22, 32, 42, 8, 18, 28, 38, 48, 4, 14, 24, 34, 44, 10, 20, 30, 45}
+    {
+        6, 16, 26, 36, 46,
+        2, 12, 22, 32,
+        8, 18, 28, 38,
+        4, 14, 24, 29, 34, 39, 44, 49,
+        10, 20, 30,
+    }
 )
+LIKERT_HIGH = {
+    "bfi2_ru": 5,
+    "hexaco_ru": 5,
+    "pvq_ru": 6,
+    "pvqrr_ru": 6,
+    "ipip50_ru": 5,
+}
 IPIP_SCALES = {
     "extraversion": tuple(range(1, 51, 5)),
     "agreeableness": tuple(range(2, 51, 5)),
@@ -310,6 +326,7 @@ def _hexaco_length(answers: list[Any] | dict[str, Any]) -> int:
 
 def _as_answers(instrument: str, answers: list[Any] | dict[str, Any]) -> list[int]:
     expected = _hexaco_length(answers) if instrument == "hexaco_ru" else ITEM_COUNTS[instrument]
+    high = LIKERT_HIGH[instrument]
     if isinstance(answers, dict):
         values = [answers.get(str(i), answers.get(i)) for i in range(1, expected + 1)]
     else:
@@ -318,7 +335,7 @@ def _as_answers(instrument: str, answers: list[Any] | dict[str, Any]) -> list[in
         raise ConsentError("answer_count_mismatch")
     parsed: list[int] = []
     for value in values:
-        if not isinstance(value, int) or value < 1 or value > 6:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > high:
             raise ConsentError("answer_out_of_range")
         parsed.append(value)
     return parsed
@@ -333,7 +350,9 @@ def _score_keyed(
         value = (high + 1 - raw) if item in reverse else raw
         scored.append(float(value))
     arr = np.asarray(scored, dtype=float)
-    return float(np.sum(arr)), float(np.std(arr, ddof=1) if arr.size > 1 else 0.0)
+    mean = float(np.mean(arr)) if arr.size else 0.0
+    sd = float(np.std(arr, ddof=1) if arr.size > 1 else 0.0)
+    return mean, sd
 
 
 def _bands(score: float, sd: float, alpha: float) -> dict[str, float]:
@@ -350,10 +369,11 @@ def score_instrument(instrument: str, answers: list[Any] | dict[str, Any]) -> di
     if instrument not in INSTRUMENTS:
         raise ConsentError("unknown_instrument")
     parsed = _as_answers(instrument, answers)
-    high = 5 if instrument != "pvq_ru" and instrument != "pvqrr_ru" else 6
+    high = LIKERT_HIGH[instrument]
     alpha = PUBLISHED_ALPHA[instrument]
     scores: dict[str, float] = {}
     bands: dict[str, dict[str, float]] = {}
+    raw_means: dict[str, float] | None = None
     if instrument == "ipip50_ru":
         for name, items in IPIP_SCALES.items():
             score, sd = _score_keyed(parsed, items, IPIP_REVERSE, 5)
@@ -375,23 +395,27 @@ def score_instrument(instrument: str, answers: list[Any] | dict[str, Any]) -> di
             score, sd = _score_keyed(parsed, items, reverse, 5)
             scores[name] = score
             bands[name] = _bands(score, sd if sd > 0 else 1.0, alpha)
-    elif instrument == "pvq_ru":
-        for name, items in PVQ_SCALES.items():
-            score, sd = _score_keyed(parsed, items, frozenset(), high)
-            scores[name] = score
-            bands[name] = _bands(score, sd if sd > 0 else 1.0, alpha)
     else:
-        for name, items in PVQRR_SCALES.items():
-            score, sd = _score_keyed(parsed, items, frozenset(), high)
-            scores[name] = score
-            bands[name] = _bands(score, sd if sd > 0 else 1.0, alpha)
-    return {
+        scales = PVQ_SCALES if instrument == "pvq_ru" else PVQRR_SCALES
+        raw_means = {}
+        mrat = float(np.mean(np.asarray(parsed, dtype=float)))
+        for name, items in scales.items():
+            raw_mean, sd = _score_keyed(parsed, items, frozenset(), high)
+            raw_means[name] = raw_mean
+            centered = raw_mean - mrat
+            scores[name] = centered
+            bands[name] = _bands(centered, sd if sd > 0 else 1.0, alpha)
+    payload: dict[str, Any] = {
         "instrument": instrument,
         "scores": scores,
         "bands": bands,
         "alpha_used": alpha,
         "answers": parsed,
     }
+    if raw_means is not None:
+        payload["raw_means"] = raw_means
+        payload["mrat"] = float(np.mean(np.asarray(parsed, dtype=float)))
+    return payload
 
 
 def score_questionnaire(
@@ -403,6 +427,8 @@ def score_questionnaire(
     answers: list[Any] | dict[str, Any],
 ) -> dict[str, Any]:
     _require_participant(session, corpus_id, participant_id)
+    if participant_id in excluded_participants(session, corpus_id):
+        raise ConsentError("participant_excluded")
     consent = session.get(PersonConsent, consent_id)
     if (
         consent is None
@@ -468,6 +494,11 @@ def score_questionnaire(
         "scores": scored["scores"],
         "bands": scored["bands"],
         "alpha_used": scored["alpha_used"],
+        **(
+            {"raw_means": scored["raw_means"], "mrat": scored["mrat"]}
+            if "raw_means" in scored
+            else {}
+        ),
     }
 
 

@@ -15,6 +15,7 @@ from prometheus_observatory.models import (
     Base,
     Corpus,
     CorpusVisibilityPolicy,
+    ExcludedPerson,
     Participant,
     ParticipantIdentity,
     PersonMeasure,
@@ -945,3 +946,59 @@ def test_failed_rerun_keeps_previous_done_run(tmp_path: Path) -> None:
         )
     ).scalars().all()
     assert failed
+
+
+def test_excluded_person_profile_is_suppressed(tmp_path: Path) -> None:
+    session = _session()
+    corpus = Corpus(name="Искл", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _people_archive(days=4))
+    person = session.execute(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    ).scalar_one()
+    identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == person.id,
+        )
+    ).scalar_one()
+    run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    session.add(ExcludedPerson(external_id=identity.external_id, checked_corpus_ids=[]))
+    session.commit()
+    profile = get_person_profile(session, corpus.id, snapshot_id, person.id)
+    assert profile["reason"] == "excluded"
+    assert profile["measures"] == []
+    assert profile["findings"] == []
+
+
+def test_sender_rewrite_invalidates_profile_run_cache(tmp_path: Path) -> None:
+    session = _session()
+    corpus = Corpus(name="Кэш", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _people_archive(days=4))
+    first = run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    again = run_profile_f1(session, corpus.id, snapshot_id)
+    assert again["id"] == first["id"]
+    anna = session.execute(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    ).scalar_one()
+    identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == anna.id,
+        )
+    ).scalar_one()
+    session.add(ExcludedPerson(external_id=identity.external_id, checked_corpus_ids=[]))
+    session.commit()
+    rebuilt = run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    assert rebuilt["id"] != first["id"]
+    assert rebuilt["config_hash"] != first["config_hash"]

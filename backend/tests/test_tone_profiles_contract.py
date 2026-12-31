@@ -11,6 +11,7 @@ from tone_archive import build_tone_archive
 
 from prometheus_observatory.epistemic import EpistemicScopeError, challenge_packet
 from prometheus_observatory.models import (
+    ExcludedPerson,
     MultiplexPairEdge,
     MultiplexRoleSignature,
     ParticipantIdentity,
@@ -508,3 +509,29 @@ def test_cross_corpus_foreign_ids_are_typed_or_empty(db_session: Session) -> Non
         challenge_packet(db_session, right.corpus.id, right.snapshot.id, finding.id)
     with pytest.raises(EpistemicScopeError):
         challenge_packet(db_session, left.corpus.id, left.snapshot.id, new_id())
+
+
+def test_excluded_pair_signs_are_unavailable(db_session: Session) -> None:
+    archive = build_tone_archive(db_session)
+    anya = archive.participants["Аня"]
+    boris = archive.participants["Борис"]
+    db_session.add(
+        ParticipantIdentity(
+            id=new_id(),
+            participant_id=anya.id,
+            corpus_id=archive.corpus.id,
+            platform="telegram",
+            source_namespace="invented",
+            external_id="anya-stance",
+            display_name="Аня",
+        )
+    )
+    db_session.add(
+        ExcludedPerson(external_id="anya-stance", checked_corpus_ids=[])
+    )
+    db_session.commit()
+    signs = pair_signs(
+        db_session, archive.corpus.id, archive.snapshot.id, anya.id, boris.id
+    )
+    assert signs["state"] == "unavailable"
+    assert signs["weak_pos"] == 0

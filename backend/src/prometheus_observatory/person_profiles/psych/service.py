@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from ...excluded_people import excluded_participants
 from ...model_gateway import (
     EvidenceBundle,
     EvidenceItem,
@@ -21,6 +22,7 @@ from ...models import (
     CorpusSnapshot,
     Participant,
     PersonProfileRun,
+    PersonProfileSettings,
     PortraitTrial,
     PsychCapsSignature,
     PsychDayObservable,
@@ -39,7 +41,7 @@ from ...models import (
     now_utc,
 )
 from ...ontology import PrivacyPolicy
-from ..service import get_profile_settings
+from ..service import _identity_digest, get_profile_settings
 from .caps import compute_caps_rows, replace_caps_signatures
 from .cognitive import COG_FAMILIES, extract_cognitive_day_rows
 from .conflict import CONFLICT_FAMILIES, extract_conflict_day_rows
@@ -214,6 +216,7 @@ def _config_hash(
     settings: dict[str, Any],
     *,
     llm_ready: bool = False,
+    identity_digest: str | None = None,
 ) -> str:
     payload = {
         "corpus_id": corpus_id,
@@ -226,6 +229,7 @@ def _config_hash(
             "moral_discourse_others_on": settings["moral_discourse_others_on"],
         },
         "llm_ready": bool(llm_ready and settings["llm_act_coding_on"]),
+        "identity_digest": identity_digest,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -439,7 +443,14 @@ def run_psych_profile(
         raise PsychConflictError("psych_run_running", "psych run already running")
     settings = get_psych_settings(session, corpus_id)
     llm_ready = llm_client is not None or llm_endpoint_allowed(llm_base_url)
-    config_hash = _config_hash(corpus_id, snapshot_id, settings, llm_ready=llm_ready)
+    identity_digest = _identity_digest(session, corpus_id, snapshot_id)
+    config_hash = _config_hash(
+        corpus_id,
+        snapshot_id,
+        settings,
+        llm_ready=llm_ready,
+        identity_digest=identity_digest,
+    )
     existing = session.execute(
         select(PsychRun)
         .where(
@@ -648,9 +659,37 @@ def _reserved(session: Session, corpus_id: str, snapshot_id: str, participant_id
     return row is not None
 
 
+def _hidden_partner_ids(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> set[str]:
+    excluded = set(excluded_participants(session, corpus_id))
+    off_ids = {
+        str(participant_id)
+        for participant_id, profile_off in session.execute(
+            select(PersonProfileSettings.participant_id, PersonProfileSettings.profile_off).where(
+                PersonProfileSettings.corpus_id == corpus_id
+            )
+        )
+        if profile_off
+    }
+    reserved_ids = {
+        str(participant_id)
+        for (participant_id,) in session.execute(
+            select(PortraitTrial.participant_id).where(
+                PortraitTrial.corpus_id == corpus_id,
+                PortraitTrial.snapshot_id == snapshot_id,
+                PortraitTrial.state == "reserved",
+            )
+        )
+    }
+    return excluded | off_ids | reserved_ids
+
+
 def _suppressed(
     session: Session, corpus_id: str, snapshot_id: str, participant_id: str
 ) -> dict[str, Any] | None:
+    if participant_id in excluded_participants(session, corpus_id):
+        return {"reason": "excluded"}
     settings = get_profile_settings(session, corpus_id, participant_id)
     if settings["profile_off"]:
         return {"reason": "profile_off", "profile_off": True}
@@ -821,6 +860,7 @@ def get_psych_profile(
         )
         if row["participant_id"] == participant_id
     ]
+    hidden_partners = _hidden_partner_ids(session, corpus_id, snapshot_id)
     pairs = [
         {
             "partner_id": row.partner_id,
@@ -840,6 +880,7 @@ def get_psych_profile(
                 PsychPairMeasure.participant_id == participant_id,
             )
         ).scalars()
+        if row.partner_id not in hidden_partners
     ]
     ipc_pairs = [
         {
@@ -858,6 +899,7 @@ def get_psych_profile(
                 PsychIpcPair.participant_id == participant_id,
             )
         ).scalars()
+        if row.partner_id not in hidden_partners
     ]
     tier2: list[dict[str, Any]] = []
     if settings["tier2_on"]:

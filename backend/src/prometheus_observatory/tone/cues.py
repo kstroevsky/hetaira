@@ -52,6 +52,8 @@ _SOFTEN = frozenset({"ладно", "проехали", "давай не буде
 _HEDGE = frozenset({"кажется", "наверное", "возможно", "вроде", "пожалуй", "может"})
 _SWEAR = frozenset({"бля", "блять", "сука", "хуй", "пизда", "ебать", "мудак", "гандон"})
 _NEG = frozenset({"не", "нет", "ни", "совсем"})
+_ACT_NEG = frozenset({"не", "нет", "ни"})
+_CLAUSE_BREAK = frozenset({",", ";", ":", ".", "!", "?", "—", "–", "\n", "(", ")"})
 _YOU = frozenset({"ты", "вы", "тебя", "вас", "тебе", "вам", "тобой", "вами"})
 _NEGATIVE = frozenset(
     {"дурак", "идиот", "тупой", "бред", "чушь", "врёшь", "врешь", "плохой", "ужас"}
@@ -176,6 +178,28 @@ def cue_mask(*names: str) -> int:
 
 def has_cue(mask: int, name: str) -> bool:
     return bool(mask & (1 << CUE_BITS[name]))
+
+
+def left_act_negated(source: str, words: list[Token], index: int) -> bool:
+    """True when a 1–2 token left negation still scopes over this cue hit.
+
+    Punctuation is absent from ``words``, so the raw slice between the negation
+    and the hit decides whether a clause break cancelled the negation. ``не
+    только`` is additive, not a denial of the following act.
+    """
+    hit = words[index]
+    for neg_index in range(max(0, index - 2), index):
+        token = words[neg_index]
+        if token.text.casefold() not in _ACT_NEG:
+            continue
+        nxt = words[neg_index + 1].text.casefold() if neg_index + 1 < len(words) else ""
+        if nxt == "только":
+            continue
+        between = source[token.end : hit.start]
+        if any(char in _CLAUSE_BREAK for char in between):
+            continue
+        return True
+    return False
 
 
 def play_cue_bits(mask: int) -> dict[str, bool]:
@@ -341,16 +365,26 @@ def detect_cues(
 
     pairs = list(zip(surfaces, lemmas, strict=True))
 
-    def hit(words: frozenset[str] | set[str]) -> bool:
-        return any(item in words or lemma in words for item, lemma in pairs)
+    def hit(cue_words: frozenset[str] | set[str]) -> bool:
+        return any(item in cue_words or lemma in cue_words for item, lemma in pairs)
+
+    def hit_unnegated(cue_words: frozenset[str] | set[str]) -> bool:
+        return any(
+            (item in cue_words or lemma in cue_words) and not left_act_negated(source, words, index)
+            for index, (item, lemma) in enumerate(pairs)
+        )
 
     if hit(_PLAY_WORDS):
         names.add("play_words")
-    if hit(_THANKS):
+    if hit_unnegated(_THANKS):
         names.add("thanks")
-    if hit(_SORRY) or any(lemma in {"извинить", "простить"} for _item, lemma in pairs):
+    sorry_hit = hit_unnegated(_SORRY) or any(
+        lemma in {"извинить", "простить"} and not left_act_negated(source, words, index)
+        for index, (_item, lemma) in enumerate(pairs)
+    )
+    if sorry_hit:
         names.add("sorry")
-    if hit(_SUPPORT):
+    if hit_unnegated(_SUPPORT):
         names.add("support")
     if "как ты" in joined or "как вы" in joined or any(item in _CARE for item in surfaces):
         names.add("care")

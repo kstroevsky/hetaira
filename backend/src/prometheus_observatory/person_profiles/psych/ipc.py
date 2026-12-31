@@ -46,7 +46,7 @@ def _ignore_rate(
     *,
     partner_id: str | None = None,
     replies: dict[str, list[CodedTurn]] | None = None,
-) -> float:
+) -> float | None:
     by_external = {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
     reply_index = replies if replies is not None else _replies_to(coding)
     addressed = 0
@@ -68,7 +68,7 @@ def _ignore_rate(
         if not answered:
             ignored += 1
     if addressed == 0:
-        return 0.0
+        return None
     return ignored / addressed
 
 
@@ -98,7 +98,7 @@ def _rates_from_turns(
     *,
     partner_id: str | None = None,
     replies: dict[str, list[CodedTurn]] | None = None,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     by_external = {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
     totals = {key: 0.0 for key in AGENCY_POS + AGENCY_NEG + COMMUNION_POS + COMMUNION_NEG}
     n = max(len(turns), 1)
@@ -109,7 +109,9 @@ def _rates_from_turns(
         flags = _turn_flags(turn, parent)
         for key, value in flags.items():
             totals[key] += value
-    rates = {key: totals[key] / n for key in totals if key != "ignores_direct_address"}
+    rates: dict[str, float | None] = {
+        key: totals[key] / n for key in totals if key != "ignores_direct_address"
+    }
     rates["ignores_direct_address"] = _ignore_rate(
         coding, person_id, partner_id=partner_id, replies=replies
     )
@@ -118,9 +120,9 @@ def _rates_from_turns(
     return rates
 
 
-def _person_raw(coding: SnapshotCoding) -> dict[str, dict[str, float]]:
+def _person_raw(coding: SnapshotCoding) -> dict[str, dict[str, float | None]]:
     replies = _replies_to(coding)
-    raw: dict[str, dict[str, float]] = {}
+    raw: dict[str, dict[str, float | None]] = {}
     for person_id, turns in coding.by_person.items():
         raw[person_id] = _rates_from_turns(coding, person_id, turns, replies=replies)
     return raw
@@ -138,30 +140,48 @@ def _z_scalar(value: float, series: dict[str, float], population: list[str]) -> 
     return (value - mean) / math.sqrt(var)
 
 
+def _rate_value(blob: dict[str, float | None], key: str) -> float:
+    value = blob.get(key)
+    return 0.0 if value is None else float(value)
+
+
 def _axes_from_rates(
-    rates: dict[str, float],
-    raw: dict[str, dict[str, float]],
+    rates: dict[str, float | None],
+    raw: dict[str, dict[str, float | None]],
     population: list[str],
 ) -> tuple[float, float]:
     agency = 0.0
     communion = 0.0
     for key in AGENCY_POS:
-        series = {pid: raw[pid][key] for pid in raw}
-        agency += _z_scalar(rates.get(key, 0.0), series, population)
+        series = {pid: _rate_value(raw[pid], key) for pid in raw}
+        agency += _z_scalar(_rate_value(rates, key), series, population)
     for key in AGENCY_NEG:
-        series = {pid: raw[pid][key] for pid in raw}
-        agency -= _z_scalar(rates.get(key, 0.0), series, population)
+        series = {pid: _rate_value(raw[pid], key) for pid in raw}
+        agency -= _z_scalar(_rate_value(rates, key), series, population)
     for key in COMMUNION_POS:
-        series = {pid: raw[pid][key] for pid in raw}
-        communion += _z_scalar(rates.get(key, 0.0), series, population)
+        series = {pid: _rate_value(raw[pid], key) for pid in raw}
+        communion += _z_scalar(_rate_value(rates, key), series, population)
     for key in COMMUNION_NEG:
-        series = {pid: raw[pid][key] for pid in raw}
-        communion -= _z_scalar(rates.get(key, 0.0), series, population)
+        if key == "ignores_direct_address":
+            value = rates.get(key)
+            if value is None:
+                continue
+            series = {
+                pid: float(raw[pid][key])
+                for pid in raw
+                if raw[pid].get(key) is not None
+            }
+            if not series:
+                continue
+            communion -= _z_scalar(float(value), series, population)
+            continue
+        series = {pid: _rate_value(raw[pid], key) for pid in raw}
+        communion -= _z_scalar(_rate_value(rates, key), series, population)
     return agency, communion
 
 
 def _axes(
-    raw: dict[str, dict[str, float]], person_id: str, population: list[str]
+    raw: dict[str, dict[str, float | None]], person_id: str, population: list[str]
 ) -> tuple[float, float]:
     return _axes_from_rates(raw[person_id], raw, population)
 
@@ -205,8 +225,26 @@ def circular_wedge(samples: np.ndarray, center: float) -> tuple[float, float]:
     return _wrap_pi(center + low_dev), _wrap_pi(center + high_dev)
 
 
-def ipc_population(raw: dict[str, dict[str, float]]) -> list[str]:
-    return sorted(pid for pid, blob in raw.items() if blob["days"] >= IPC_DAY_FLOOR)
+def ipc_population(raw: dict[str, dict[str, float | None]]) -> list[str]:
+    return sorted(
+        pid for pid, blob in raw.items() if float(blob["days"] or 0.0) >= IPC_DAY_FLOOR
+    )
+
+
+def coding_with_resampled_person(
+    coding: SnapshotCoding, person_id: str, fake_turns: list[CodedTurn]
+) -> SnapshotCoding:
+    """Rebuild snapshot turns so this person's resampled days drive ignore-rate."""
+    kept = tuple(turn for turn in coding.turns if turn.participant_id != person_id)
+    return SnapshotCoding(
+        corpus_id=coding.corpus_id,
+        snapshot_id=coding.snapshot_id,
+        h0=coding.h0,
+        turns=kept + tuple(fake_turns),
+        unresolved=coding.unresolved,
+        by_person={**coding.by_person, person_id: fake_turns},
+        first_day=coding.first_day,
+    )
 
 
 def _bootstrap_axes(
@@ -234,17 +272,7 @@ def _bootstrap_axes(
     for draw in range(BOOTSTRAP_90):
         picked = [days[int(i)] for i in rng.integers(0, len(days), size=len(days))]
         fake_turns = [turn for day in picked for turn in by_day[day]]
-        fake = SnapshotCoding(
-            corpus_id=coding.corpus_id,
-            snapshot_id=coding.snapshot_id,
-            h0=coding.h0,
-            turns=tuple(
-                turn if turn.participant_id != person_id else turn for turn in coding.turns
-            ),
-            unresolved=coding.unresolved,
-            by_person={**coding.by_person, person_id: fake_turns},
-            first_day=coding.first_day,
-        )
+        fake = coding_with_resampled_person(coding, person_id, fake_turns)
         fake_raw = _person_raw(fake)
         a, c = _axes(fake_raw, person_id, population)
         samples_a[draw] = a
@@ -264,7 +292,7 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
     little_pop = len(population) < IPC_POP_MIN
     rows: list[dict[str, Any]] = []
     for person_id in sorted(coding.by_person):
-        days = int(raw[person_id]["days"])
+        days = int(raw[person_id]["days"] or 0)
         partners = {
             turn.participant_id
             for turn in coding.turns
@@ -327,7 +355,7 @@ def _pair_axes(
     person_id: str,
     partner_id: str,
     *,
-    raw: dict[str, dict[str, float]],
+    raw: dict[str, dict[str, float | None]],
     population: list[str],
     replies: dict[str, list[CodedTurn]],
 ) -> tuple[float, float]:

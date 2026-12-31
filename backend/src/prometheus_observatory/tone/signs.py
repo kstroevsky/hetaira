@@ -12,6 +12,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..models import Conversation, CorpusSnapshot, Message, Participant, new_id
 from ..models_profiles import PersonProfileSettings
 from ..models_tone import ChatDictionaryEntry, SnapshotSignUse, SnapshotToneFact
@@ -39,6 +40,8 @@ OUTCOME_KEYS = (
 
 
 def _profile_off(session: Session, corpus_id: str, participant_id: str) -> bool:
+    if participant_id in excluded_participants(session, corpus_id):
+        return True
     row = session.scalar(
         select(PersonProfileSettings).where(
             PersonProfileSettings.corpus_id == corpus_id,
@@ -53,7 +56,7 @@ def _isolated_uses(session: Session, corpus_id: str, snapshot_id: str):
         select(
             SnapshotSignUse,
             SnapshotToneFact,
-            Message.sender_id,
+            Participant.id,
         )
         .join(
             SnapshotToneFact,
@@ -63,6 +66,10 @@ def _isolated_uses(session: Session, corpus_id: str, snapshot_id: str):
         .join(Message, Message.id == SnapshotSignUse.message_id)
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotSignUse.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .where(
             SnapshotSignUse.snapshot_id == snapshot_id,
             SnapshotSignUse.corpus_id == corpus_id,
@@ -603,16 +610,20 @@ def person_acts(
     counts = {"thanks": 0, "apology": 0, "support": 0, "welcome": 0, "echo": 0}
     evidence: list[dict[str, str]] = []
     rows = session.execute(
-        select(SnapshotToneFact, Message.sender_id)
+        select(SnapshotToneFact, Participant.id)
         .join(Message, Message.id == SnapshotToneFact.message_id)
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotToneFact.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .where(
             SnapshotToneFact.snapshot_id == snapshot_id,
             SnapshotToneFact.corpus_id == corpus_id,
             CorpusSnapshot.corpus_id == corpus_id,
             Conversation.corpus_id == corpus_id,
-            Message.sender_id == participant_id,
+            Participant.id == participant_id,
         )
     )
     for fact, sender_id in rows:

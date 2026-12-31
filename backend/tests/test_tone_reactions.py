@@ -16,12 +16,15 @@ from prometheus_observatory.models import (
     Conversation,
     Corpus,
     CorpusSnapshot,
+    ExcludedPerson,
     Message,
     MessageRevision,
     Participant,
+    ParticipantIdentity,
     SnapshotMessageObservation,
     SnapshotMessageReactor,
     SnapshotMessageRevision,
+    new_id,
 )
 from prometheus_observatory.models_profiles import PersonProfileSettings
 from prometheus_observatory.models_tone import (
@@ -1273,3 +1276,38 @@ def test_gloss_evidence_must_belong_to_corpus(db_session: Session) -> None:
                 }
             ],
         )
+
+
+def test_excluded_reactor_reactions_are_suppressed(db_session: Session) -> None:
+    corpus = _corpus(db_session)
+    snapshot, conversation = _snapshot(db_session, corpus)
+    author = _person(db_session, corpus, "Автор")
+    reactor = _person(db_session, corpus, "Реактор")
+    target, revision = _message(
+        db_session,
+        snapshot,
+        conversation,
+        external_id="1",
+        sender=author,
+        sent_at=START,
+        text="Реплика",
+        reactions=[{"emoji": "👍", "count": 1}],
+    )
+    _event(db_session, snapshot, target, revision, "👍", names_listed=1, names_total=1)
+    db_session.add(
+        ParticipantIdentity(
+            id=new_id(),
+            participant_id=reactor.id,
+            corpus_id=corpus.id,
+            platform="telegram",
+            source_namespace="telegram",
+            external_id="reactor-ex",
+            display_name="Реактор",
+        )
+    )
+    db_session.add(ExcludedPerson(external_id="reactor-ex", checked_corpus_ids=[]))
+    db_session.commit()
+    off = person_reactions(db_session, corpus.id, snapshot.id, reactor.id)
+    pair = pair_semantics(db_session, corpus.id, snapshot.id, reactor.id, author.id)
+    assert off["reason"] == "profile_off"
+    assert pair["state"] == "profile_off"

@@ -9,7 +9,15 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Conversation, CorpusSnapshot, Message, MessageRevision, SnapshotMessageRevision
+from ..excluded_people import excluded_participants
+from ..models import (
+    Conversation,
+    CorpusSnapshot,
+    Message,
+    MessageRevision,
+    Participant,
+    SnapshotMessageRevision,
+)
 from ..models_profiles import PersonProfileSettings
 from ..models_tone import SnapshotToneFact
 from ..shared_rules.own_words import own_text
@@ -159,7 +167,7 @@ def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
             PersonProfileSettings.profile_off.is_(True),
         )
     )
-    return {str(item) for item in rows}
+    return {str(item) for item in rows} | set(excluded_participants(session, corpus_id))
 
 
 def class_rates(text: str) -> dict[str, float]:
@@ -191,7 +199,7 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
     statement = (
         select(
             Message.id,
-            Message.sender_id,
+            Participant.id,
             Message.sent_at,
             MessageRevision.text,
             SnapshotToneFact.talk_id,
@@ -204,6 +212,10 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .outerjoin(
             SnapshotToneFact,
             (SnapshotToneFact.message_id == Message.id)
@@ -306,6 +318,7 @@ def linguistic_style_matching(
             "emotional_contagion": False,
             "null_senders_excluded": True,
             "profile_off_excluded": True,
+            "dyads": [],
         }
     real_mean = float(sum(item["lsm"] for item in pairs) / len(pairs))
     by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -331,6 +344,7 @@ def linguistic_style_matching(
             "person_ranking": None,
             "null_senders_excluded": True,
             "profile_off_excluded": True,
+            "dyads": [],
         }
     exceed = sum(1 for item in null_means if item >= real_mean)
     p_value = (1 + exceed) / (1 + len(null_means))
@@ -351,14 +365,18 @@ def linguistic_style_matching(
         "shuffle_mean_lsm": float(sum(null_means) / len(null_means)),
         "accommodation": accommodation,
         "p": p_value,
-        "dyads": [
-            {
-                "pair": list(key),
-                "mean_lsm": float(sum(values) / len(values)),
-                "n": len(values),
-            }
-            for key, values in sorted(dyads.items())
-        ],
+        "dyads": (
+            [
+                {
+                    "pair": list(key),
+                    "mean_lsm": float(sum(values) / len(values)),
+                    "n": len(values),
+                }
+                for key, values in sorted(dyads.items())
+            ]
+            if beaten
+            else []
+        ),
         "group_mean_lsm": real_mean,
         "person_ranking": None,
         "emotional_contagion": False,

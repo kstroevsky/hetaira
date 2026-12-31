@@ -16,7 +16,9 @@ from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.models import (
     Base,
     Corpus,
+    ExcludedPerson,
     Participant,
+    ParticipantIdentity,
     PersonConsent,
     PortraitTrial,
     PsychCapsSignature,
@@ -44,12 +46,17 @@ from prometheus_observatory.person_profiles.psych.caps import (
 from prometheus_observatory.person_profiles.psych.density import compute_density_rows
 from prometheus_observatory.person_profiles.psych.discourse import SCHEMES
 from prometheus_observatory.person_profiles.psych.ipc import (
+    _ignore_rate,
     _person_raw,
+    coding_with_resampled_person,
     ipc_population,
     octant_of,
     wedge_octants,
 )
+from prometheus_observatory.person_profiles.psych.ipc_turns import complementarity_matrix
 from prometheus_observatory.person_profiles.psych.observables import (
+    CodedTurn,
+    SnapshotCoding,
     code_snapshot,
     extract_day_observables,
     live_lexicons,
@@ -58,8 +65,11 @@ from prometheus_observatory.person_profiles.psych.observables import (
 )
 from prometheus_observatory.person_profiles.psych.questionnaires import (
     BFI2_FACETS,
+    IPIP_REVERSE,
     PVQ_SCALES,
     PVQRR_SCALES,
+    Z_BAND,
+    ConsentError,
     grant_consent,
     score_instrument,
     score_questionnaire,
@@ -857,7 +867,7 @@ def test_comp_help_and_ignores_direct_address(tmp_path: Path) -> None:
     assert all(row["n"] == 0 for row in gleb_help)
     raw = _person_raw(coding)
     assert raw[anna]["ignores_direct_address"] > 0.0
-    assert raw[boris]["ignores_direct_address"] >= 0.0
+    assert raw[boris]["ignores_direct_address"] is None
 
 
 class _LoopbackCoder:
@@ -1027,3 +1037,235 @@ def test_shown_density_caps_ipc_paths(tmp_path: Path) -> None:
     population = ipc_population(raw)
     assert len(population) >= 8
     assert any(row.agency != 0.0 or row.communion != 0.0 for row in pairs)
+
+
+def test_ipip50_official_reverse_means_and_sem_scale() -> None:
+    assert frozenset(
+        {6, 16, 26, 36, 46, 2, 12, 22, 32, 8, 18, 28, 38, 4, 14, 24, 29, 34, 39, 44, 49, 10, 20, 30}
+    ) == IPIP_REVERSE
+    assert 42 not in IPIP_REVERSE
+    assert 45 not in IPIP_REVERSE
+    assert 48 not in IPIP_REVERSE
+    all_five = score_instrument("ipip50_ru", [5] * 50)
+    all_one = score_instrument("ipip50_ru", [1] * 50)
+    assert all_five["scores"]["extraversion"] == 3.0
+    assert all_five["scores"]["agreeableness"] == 3.4
+    assert all_five["scores"]["conscientiousness"] == 3.4
+    assert all_five["scores"]["emotional_stability"] == 1.8
+    assert all_five["scores"]["intellect"] == 3.8
+    assert all_one["scores"]["extraversion"] == 3.0
+    assert all_one["scores"]["agreeableness"] == 2.6
+    assert all_one["scores"]["emotional_stability"] == 4.2
+    mixed = [5 if i % 2 else 1 for i in range(50)]
+    scored = score_instrument("ipip50_ru", mixed)
+    band = scored["bands"]["extraversion"]
+    assert 1.0 <= scored["scores"]["extraversion"] <= 5.0
+    assert band["sem"] == band["sem"]
+    half = Z_BAND * band["sem"]
+    assert abs((band["high"] - band["low"]) / 2.0 - half) < 1e-9
+    assert band["sem"] < 2.0
+    bfi = score_instrument("bfi2_ru", [5] * 60)
+    assert 1.0 <= bfi["scores"]["extraversion"] <= 5.0
+    hexaco = score_instrument("hexaco_ru", [4] * 60)
+    assert 1.0 <= hexaco["scores"]["honesty_humility"] <= 5.0
+
+
+def test_pvq_mrat_centering_and_strict_likert() -> None:
+    pvqrr = score_instrument("pvqrr_ru", [6] * 57)
+    assert all(value == 0.0 for value in pvqrr["scores"].values())
+    assert all(value == 6.0 for value in pvqrr["raw_means"].values())
+    pvq = score_instrument("pvq_ru", [6] * 40)
+    assert all(value == 0.0 for value in pvq["scores"].values())
+    try:
+        score_instrument("ipip50_ru", [True] + [3] * 49)
+        raise AssertionError("bool Likert answers must be rejected")
+    except ConsentError as exc:
+        assert str(exc) == "answer_out_of_range"
+    try:
+        score_instrument("ipip50_ru", [6] * 50)
+        raise AssertionError("IPIP-50 must reject values above 5")
+    except ConsentError as exc:
+        assert str(exc) == "answer_out_of_range"
+    try:
+        score_instrument("bfi2_ru", [3.0] * 60)
+        raise AssertionError("non-int Likert answers must be rejected")
+    except ConsentError as exc:
+        assert str(exc) == "answer_out_of_range"
+    pvq_ok = score_instrument("pvq_ru", [6] * 40)
+    assert pvq_ok["mrat"] == 6.0
+
+
+def _coded_turn(
+    message_id: str,
+    participant_id: str,
+    external_id: str,
+    day: int,
+    *,
+    reply_to: str | None = None,
+) -> CodedTurn:
+    when = datetime(2025, 1, 6 + day, 10, 0, tzinfo=UTC)
+    return CodedTurn(
+        message_id=message_id,
+        revision_id=f"r-{message_id}",
+        participant_id=participant_id,
+        conversation_id="c1",
+        external_id=external_id,
+        reply_to_external_id=reply_to,
+        sent_at=when,
+        day=day,
+        text="текст",
+        own="текст",
+        talk_id="t1",
+        kinds=0,
+        acts=frozenset(),
+        nouns=(),
+        word_count=1,
+        is_question=False,
+    )
+
+
+def test_ipc_bootstrap_resamples_ignore_rate_and_missing_ignore() -> None:
+    anna_d0 = _coded_turn("a0", "anna", "1", 0)
+    boris_d0 = _coded_turn("b0", "boris", "2", 0, reply_to="1")
+    anna_reply_d0 = _coded_turn("a0r", "anna", "3", 0, reply_to="2")
+    anna_d1 = _coded_turn("a1", "anna", "4", 1)
+    boris_d1 = _coded_turn("b1", "boris", "5", 1, reply_to="4")
+    turns = (anna_d0, boris_d0, anna_reply_d0, anna_d1, boris_d1)
+    coding = SnapshotCoding(
+        corpus_id="corp",
+        snapshot_id="snap",
+        h0=0,
+        turns=turns,
+        unresolved=(),
+        by_person={"anna": [anna_d0, anna_reply_d0, anna_d1], "boris": [boris_d0, boris_d1]},
+        first_day={"anna": 0, "boris": 0},
+    )
+    assert _ignore_rate(coding, "anna") == 0.5
+    day0 = coding_with_resampled_person(coding, "anna", [anna_d0, anna_reply_d0])
+    day1 = coding_with_resampled_person(coding, "anna", [anna_d1])
+    assert _ignore_rate(day0, "anna") == 0.0
+    assert _ignore_rate(day1, "anna") == 1.0
+    lonely = SnapshotCoding(
+        corpus_id="corp",
+        snapshot_id="snap",
+        h0=0,
+        turns=(anna_d0,),
+        unresolved=(),
+        by_person={"anna": [anna_d0]},
+        first_day={"anna": 0},
+    )
+    assert _ignore_rate(lonely, "anna") is None
+    raw = _person_raw(lonely)
+    assert raw["anna"]["ignores_direct_address"] is None
+
+
+def test_ipc_turn_octant_agency_maps_to_pa() -> None:
+    payload = complementarity_matrix(
+        [
+            {
+                "agency": 1.0,
+                "communion": 0.0,
+                "next_agency": 1.0,
+                "next_communion": 0.0,
+            }
+        ]
+    )
+    assert payload["matrix"]["PA"]["PA"] == 1
+    assert payload["matrix"]["DE"]["DE"] == 0
+    assert octant_of(0.0) == "PA"
+
+
+def test_excluded_participant_cannot_score_questionnaire(tmp_path: Path) -> None:
+    session = _session()
+    corpus, _snapshot_id = _ready(session, tmp_path, days=3)
+    person = session.execute(
+        select(Participant).where(Participant.corpus_id == corpus.id)
+    ).scalars().first()
+    assert person is not None
+    identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == person.id,
+        )
+    ).scalars().first()
+    assert identity is not None
+    consent = grant_consent(session, corpus.id, person.id)
+    session.add(ExcludedPerson(external_id=identity.external_id, checked_corpus_ids=[]))
+    session.commit()
+    try:
+        score_questionnaire(
+            session, corpus.id, person.id, consent["id"], "ipip50_ru", [3] * 50
+        )
+        raise AssertionError("excluded participants must not be scored")
+    except ConsentError as exc:
+        assert str(exc) == "participant_excluded"
+
+
+def test_excluded_psych_profile_and_hidden_partners(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=4)
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    people = list(
+        session.execute(
+            select(Participant)
+            .where(Participant.corpus_id == corpus.id)
+            .order_by(Participant.display_name.asc())
+        ).scalars()
+    )
+    person = _readable(session, corpus.id, snapshot_id)
+    partner = next(item for item in people if item.id != person.id)
+    identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == partner.id,
+        )
+    ).scalars().first()
+    assert identity is not None
+    session.add(ExcludedPerson(external_id=identity.external_id, checked_corpus_ids=[]))
+    session.commit()
+    hidden_partner = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    assert all(row["partner_id"] != partner.id for row in hidden_partner["pairs"])
+    assert all(row["partner_id"] != partner.id for row in hidden_partner["ipc_pairs"])
+    person_identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == person.id,
+        )
+    ).scalars().first()
+    assert person_identity is not None
+    session.add(
+        ExcludedPerson(external_id=person_identity.external_id, checked_corpus_ids=[])
+    )
+    session.commit()
+    blocked = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    assert blocked["reason"] == "excluded"
+    assert blocked["pairs"] == []
+    assert blocked["density"] == []
+
+
+def test_sender_rewrite_invalidates_psych_run_cache(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=4)
+    first = run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    again = run_psych_profile(session, corpus.id, snapshot_id)
+    assert again["id"] == first["id"]
+    anna = session.execute(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    ).scalar_one()
+    identity = session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == anna.id,
+        )
+    ).scalars().first()
+    assert identity is not None
+    session.add(ExcludedPerson(external_id=identity.external_id, checked_corpus_ids=[]))
+    session.commit()
+    rebuilt = run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    assert rebuilt["id"] != first["id"]
+    assert rebuilt["config_hash"] != first["config_hash"]

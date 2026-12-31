@@ -91,7 +91,7 @@ def _scan_statement(corpus_id: str, snapshot_id: str):
             MessageRevision.id,
             Message.conversation_id,
             Message.sent_at,
-            Message.sender_id,
+            Participant.id,
             Message.message_type,
             Message.external_id,
             Message.reply_to_external_id,
@@ -104,6 +104,10 @@ def _scan_statement(corpus_id: str, snapshot_id: str):
         .join(Conversation, Conversation.id == Message.conversation_id)
         .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .outerjoin(
+            Participant,
+            (Participant.id == Message.sender_id) & (Participant.corpus_id == corpus_id),
+        )
         .where(
             SnapshotMessageRevision.snapshot_id == snapshot_id,
             CorpusSnapshot.corpus_id == corpus_id,
@@ -473,10 +477,3 @@ def play_cues(
     found = {message_id: play_cue_bits(int(mask)) for message_id, mask in rows}
     empty = {"laugh": False, "echo": False, "play_words": False, "deadpan": False}
     return {message_id: found.get(message_id, dict(empty)) for message_id in message_ids}
-
-
-def person_sender_ok(session: Session, corpus_id: str, sender_id: str | None) -> bool:
-    if sender_id is None:
-        return False
-    participant = session.get(Participant, sender_id)
-    return participant is not None and participant.corpus_id == corpus_id

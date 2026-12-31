@@ -1365,4 +1365,18 @@ def test_p11_member_name_vera_is_not_a_topic(tmp_path: Path) -> None:
     )
     situations = {str(row["payload"].get("situation") or "") for row in if_then}
     assert "topic:вера" not in situations
+    reused = compute_dyad_findings(
+        session,
+        scan,
+        run_id=run["id"],
+        day_floor=4,
+        n_perm=20,
+        source_findings=if_then,
+    )
+    recomputed = compute_dyad_findings(
+        session, scan, run_id=run["id"], day_floor=4, n_perm=20
+    )
+    assert [row["subject_key"] for row in reused] == [
+        row["subject_key"] for row in recomputed
+    ]
     del corpus

@@ -27,11 +27,12 @@ from prometheus_observatory.tone.chill import (
     reply_opportunities,
     snapshot_reply_opportunities,
 )
+from prometheus_observatory.tone.cues import detect_cues
 from prometheus_observatory.tone.frames import message_frames, snapshot_frame_facts
 from prometheus_observatory.tone.reactions import cascades as reaction_cascades
 from prometheus_observatory.tone.shapes import snapshot_talk_shapes, talk_shapes
 from prometheus_observatory.tone.shifts import lemma_key, snapshot_lemma_shift
-from prometheus_observatory.tone.stance import pair_signs
+from prometheus_observatory.tone.stance import _weak_polarity, pair_signs
 from prometheus_observatory.tone.stickers import sticker_cards, sticker_grounding
 from prometheus_observatory.tone.voice import (
     message_voices,
@@ -1055,6 +1056,50 @@ def test_cox_fit_runs_at_floor() -> None:
     assert beta is not None
     assert beta.shape == (3,)
     assert np.all(np.isfinite(beta))
+
+
+def test_negated_support_is_not_weak_pos(db_session: Session) -> None:
+    start = datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
+    archive = build_tone_archive(
+        db_session,
+        chat_id="chat-neg-support",
+        rows=[
+            {
+                "sender": "Борис",
+                "text": "Стенд готов.",
+                "external_id": "1",
+                "sent_at": start,
+            },
+            {
+                "sender": "Аня",
+                "text": "Не поддерживаю этот срок.",
+                "external_id": "2",
+                "reply_to": "1",
+                "sent_at": start + timedelta(minutes=1),
+            },
+        ],
+    )
+    signs = pair_signs(
+        db_session,
+        archive.corpus.id,
+        archive.snapshot.id,
+        archive.participants["Аня"].id,
+        archive.participants["Борис"].id,
+    )
+    assert signs["weak_pos"] == 0
+
+
+def test_act_negation_respects_clause_breaks_and_ne_tolko() -> None:
+    assert "thanks" in detect_cues("не только, спасибо").names
+    assert _weak_polarity("Не только согласен.") == "weak_pos"
+    mixed = detect_cues("Не поддерживаю, спасибо что сказал.").names
+    assert "support" not in mixed
+    assert "thanks" in mixed
+    assert "thanks" not in detect_cues("Не спасибо.").names
+    assert "support" not in detect_cues("Не поддерживаю.").names
+    assert "sorry" not in detect_cues("Не извини.").names
+    assert "support" not in detect_cues("Совсем не поддерживаю.").names
+    assert _weak_polarity("Не поддерживаю.") != "weak_pos"
 
 
 def test_talk_chill_uses_last_two_interpolated_bins() -> None:
