@@ -1513,3 +1513,6 @@ def supersede_reaction_gloss(
     session.add(row)
     session.flush()
     return row
+
+
+from .cascades import cascades as cascades  # noqa: E402,F401  frozen @0.3.0 seam
