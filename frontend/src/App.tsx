@@ -80,6 +80,7 @@ import { PREVIEW_LIMIT } from './components/search/SearchPreview'
 import { SourceContextReader } from './components/SourceContextReader'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
 import { EvidenceBasketTray } from './components/EvidenceBasketTray'
+import { ExcludedPeoplePanel } from './components/ExcludedPeoplePanel'
 import type { GuideChapterId } from './components/guide/HowToReadView'
 import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
@@ -162,6 +163,7 @@ const INVESTIGATION_VIEW_PARAMS = [
   'idea_snapshot',
   'chapter',
   'method',
+  'plan',
 ] as const
 
 const METHOD_ITEMS: ReadonlyArray<{ label: string; runType: string }> = METHOD_GROUPS.flatMap(
@@ -211,6 +213,7 @@ function readInvestigationViewFromLocation(): {
   ideaSnapshot: string
   chapter: GuideChapterId
   method: string
+  plan: boolean
 } {
   const params = new URLSearchParams(window.location.search)
   const rawView = params.get('view')
@@ -258,6 +261,7 @@ function readInvestigationViewFromLocation(): {
     ideaSnapshot,
     chapter,
     method: params.get('method') ?? '',
+    plan: params.get('plan') === '1',
   }
 }
 
@@ -293,6 +297,7 @@ function writeInvestigationViewToHistory(
     ideaSnapshot?: string
     chapter?: GuideChapterId
     method?: string
+    plan?: boolean
   },
   replace = false,
 ) {
@@ -317,6 +322,7 @@ function writeInvestigationViewToHistory(
     url.searchParams.set('scope_snapshot', resolvedScopeSnap)
   }
   if (params.view === 'people' && params.subject) url.searchParams.set('subject', params.subject)
+  if (params.view === 'people' && params.plan) url.searchParams.set('plan', '1')
   if (params.view === 'relationships') {
     if (params.pair) url.searchParams.set('pair', params.pair)
     if (params.topic) url.searchParams.set('topic', params.topic)
@@ -401,6 +407,8 @@ function AppWorkspace() {
   })
   const [guideChapter, setGuideChapter] = useState<GuideChapterId>(initialInvView.chapter)
   const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
+  const [ownerPlanOpen, setOwnerPlanOpen] = useState(initialInvView.plan)
+  const [ownerPlanSuggestedId, setOwnerPlanSuggestedId] = useState('')
   const [selectedPairKey, setSelectedPairKey] = useState(initialInvView.pair)
   const [selectedPairTopic, setSelectedPairTopic] = useState(initialInvView.topic)
   const [selectedIdeaKey, setSelectedIdeaKey] = useState(initialInvView.idea)
@@ -816,6 +824,7 @@ function AppWorkspace() {
           setActiveNav('Участники')
           setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedPeopleSubjectId(invView.subject)
+          setOwnerPlanOpen(invView.plan)
           setSelectedLens(invView.lens)
           setSelectedPairKey('')
           setSelectedPairTopic('')
@@ -830,6 +839,7 @@ function AppWorkspace() {
           setSelectedPairTopic(invView.topic)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
           setSelectedInvestigationId('')
@@ -841,6 +851,7 @@ function AppWorkspace() {
           setSelectedIdeaVersion(invView.version)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedInvestigationId('')
@@ -849,6 +860,7 @@ function AppWorkspace() {
           setSelectedScopeSnapshotId('')
           setSelectedInvestigationId(invView.investigation)
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
@@ -868,6 +880,7 @@ function AppWorkspace() {
           setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
@@ -877,6 +890,7 @@ function AppWorkspace() {
           setActiveNav(navModeRef.current === 'legacy' ? 'Корпусы' : 'Обзор')
           setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
@@ -893,6 +907,7 @@ function AppWorkspace() {
           if (deepLink?.corpusId && deepLink.corpusId !== activeCorpusRef.current) {
             setSelectedScopeSnapshotId('')
             setSelectedPeopleSubjectId('')
+            setOwnerPlanOpen(false)
             setSelectedPairKey('')
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
@@ -927,6 +942,7 @@ function AppWorkspace() {
           if (deepLink.corpusId !== activeCorpusRef.current) {
             setSelectedScopeSnapshotId('')
             setSelectedPeopleSubjectId('')
+            setOwnerPlanOpen(false)
             setSelectedPairKey('')
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
@@ -958,6 +974,7 @@ function AppWorkspace() {
         if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
           setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
@@ -1005,6 +1022,7 @@ function AppWorkspace() {
         if (deepLink.corpusId !== activeCorpusRef.current) {
           setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
+          setOwnerPlanOpen(false)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
@@ -1145,6 +1163,8 @@ function AppWorkspace() {
       if (!nextId) return
       setSelectedScopeSnapshotId('')
       setSelectedPeopleSubjectId('')
+      setOwnerPlanOpen(false)
+      setOwnerPlanSuggestedId('')
       setSelectedPairKey('')
       setSelectedPairTopic('')
       setSelectedIdeaKey('')
@@ -1381,6 +1401,7 @@ function AppWorkspace() {
     setOriginScope(null)
     setSelectedScopeSnapshotId('')
     setSelectedPeopleSubjectId('')
+    setOwnerPlanOpen(false)
     setSelectedPairKey('')
     setSelectedPairTopic('')
     setSelectedIdeaKey('')
@@ -1639,6 +1660,7 @@ function AppWorkspace() {
           scopeSnapshot: normalized,
           subject: selectedPeopleSubjectId,
           lens: selectedLens,
+          plan: ownerPlanOpen,
         },
         false,
       )
@@ -1817,6 +1839,7 @@ function AppWorkspace() {
           scopeSnapshot: validatedScopeSnapshotId,
           subject: selectedPeopleSubjectId,
           lens: selectedLens,
+          plan: ownerPlanOpen,
         },
         false,
       )
@@ -2238,8 +2261,27 @@ function AppWorkspace() {
             snapshotId={effectiveScopeSnapshotId || undefined}
             selectedSubjectId={selectedPeopleSubjectId}
             lens={selectedLens}
+            corpora={resolvedCorpora ?? [corpus]}
+            planOpen={ownerPlanOpen}
+            suggestedOwnerId={ownerPlanSuggestedId || undefined}
+            onPlanOpenChange={(open, suggestedId) => {
+              setOwnerPlanOpen(open)
+              setOwnerPlanSuggestedId(suggestedId ?? '')
+              writeInvestigationViewToHistory(
+                {
+                  view: 'people',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  subject: selectedPeopleSubjectId,
+                  lens: selectedLens,
+                  plan: open,
+                },
+                true,
+              )
+            }}
             onSelectSubject={(subjectId) => {
               setSelectedPeopleSubjectId(subjectId)
+              setOwnerPlanOpen(false)
               writeInvestigationViewToHistory(
                 {
                   view: 'people',
@@ -2259,7 +2301,8 @@ function AppWorkspace() {
                   corpus: corpus.id,
                   scopeSnapshot: validatedScopeSnapshotId,
                   subject: selectedPeopleSubjectId,
-                  lens: nextLens,
+                  lens: selectedLens,
+                  plan: ownerPlanOpen,
                 },
                 true,
               )
@@ -2523,6 +2566,15 @@ function AppWorkspace() {
           </LazyViewBoundary>
         ) : (
           <main className="cs-page" data-part={corpusPart}>
+            {searchFills ? null : (
+              <ExcludedPeoplePanel
+                corpora={resolvedCorpora ?? []}
+                onDeletedCorpus={(id) => {
+                  removeDeletedCorpusQueries(queryClient, id)
+                  void evictFactsPackForCorpus(id)
+                }}
+              />
+            )}
             {searchFills ? null : (
               <div className="cs-parts" role="group" aria-label="Части экрана">
                 {(

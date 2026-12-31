@@ -54,7 +54,7 @@ from .ontology import CausalStatus, EpistemicLevel, RunStatus
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "observatory-overview@1.7.0"
+ANALYSIS_VERSION = "observatory-overview@1.8.0"
 MAX_LEXICAL_VOCAB_TRACKED = 50_000
 MAX_LATENCY_RESERVOIR = 20_000
 MAX_SEMANTIC_WINDOWS = 1_500
@@ -606,7 +606,7 @@ class ObservatoryBuilder:
             reply_marked += int(row.reply_to_external_id is not None)
             empty_messages += int(not row.text.strip())
             total_characters += len(row.text)
-            if row.sender_id:
+            if row.sender_id and row.message_type != "service":
                 participant_messages[row.sender_id] += 1
                 participant_characters[row.sender_id] += len(row.text)
                 participant_questions[row.sender_id] += int("?" in row.text)

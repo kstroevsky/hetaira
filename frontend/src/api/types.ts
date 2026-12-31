@@ -3832,6 +3832,17 @@ export type GroupPortraitResponse = {
       opening_turn: PortraitTurnCard
       first_reply_turn: PortraitTurnCard
     }>
+    /** Absent in portraits cached before newcomers were counted. */
+    newcomers_without_reply?: Array<{
+      participant_id: string
+      participant_name: string
+      first_message_at: string
+      messages_in_first_7_days: number
+      opening_turn: PortraitTurnCard
+    }>
+    newcomers_total?: number
+    newcomers_answered_within_24h?: number
+    newcomers_outcome_unknown?: number
     joint_multi_person_exchanges: Array<{
       anchor_message_id: string
       anchor_revision_id: string
@@ -4690,6 +4701,36 @@ export type LinguisticCorpusSummaryGuess = {
   external_ids: string[]
 }
 
+export type ExcludedPerson = {
+  id: string
+  external_id: string
+  created_at: string
+  checked_corpus_ids: string[]
+}
+
+export type ExcludedPersonAddResult = {
+  stored: ExcludedPerson[]
+  skipped: string[]
+}
+
+export type ExcludedPersonPlace = {
+  corpus_id: string
+  corpus_name: string
+  message_count: number
+  cannot_verify: boolean
+  cannot_verify_note: string | null
+  checked: boolean
+  is_date_slice: boolean
+}
+
+export type ExcludedPersonPlaces = {
+  id: string
+  external_id: string
+  places: ExcludedPersonPlace[]
+  finished: boolean
+  incomplete_reason: string | null
+}
+
 export type LinguisticCorpusSummary = {
   corpus_id: string
   snapshot_id: string
@@ -4703,4 +4744,210 @@ export type LinguisticCorpusSummary = {
   }
   messages: LinguisticCorpusSummaryMessage[]
   guesses: LinguisticCorpusSummaryGuess[]
+}
+
+export type OwnerGoalKind =
+  | 'known_by_more'
+  | 'helpful'
+  | 'admin_path'
+  | 'welcome_people'
+  | 'custom'
+
+export type OwnerStepKind =
+  | 'reply_someone_new'
+  | 'answer_and_ask'
+  | 'welcome_newcomer'
+  | 'invite_by_name'
+  | 'shared_work'
+
+export type OwnerStepState = 'proposed' | 'accepted' | 'done' | 'skipped'
+
+export type OwnerPersonRead = {
+  participant_id: string
+  display_name: string
+}
+
+export type OwnerProfileWrite = {
+  participant_id: string
+  include_linked_accounts: boolean
+  ignored_participant_ids: string[]
+  timezone: string
+}
+
+export type OwnerProfileRead = {
+  id: string
+  corpus_id: string
+  participant_id: string
+  display_name: string | null
+  include_linked_accounts: boolean
+  ignored_participant_ids: string[]
+  ignored_participants: OwnerPersonRead[]
+  timezone: string
+  suggested_ignored: OwnerPersonRead[]
+  created_at: string
+  updated_at: string
+}
+
+export type OwnerProfileLookup =
+  | { kind: 'ready'; profile: OwnerProfileRead }
+  | { kind: 'missing'; suggested_ignored: OwnerPersonRead[] }
+
+export type OwnerCopyRead = {
+  profiles: number
+  goals: number
+  steps: number
+  account_links: number
+  skipped_account_links: number
+  skipped_people: number
+}
+
+export type OwnerGoalRead = {
+  id: string
+  corpus_id: string
+  kind: OwnerGoalKind
+  text: string | null
+  status: 'active' | 'closed'
+  closed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type OwnerReasonRead = {
+  text: string
+  kind: 'chat' | 'study' | 'caution'
+  numbers: Record<string, number>
+}
+
+export type OwnerStepRead = {
+  id: string
+  corpus_id: string
+  goal_id: string
+  week_start: string
+  kind: OwnerStepKind
+  snapshot_id: string | null
+  if_text: string
+  then_text: string
+  shared_work_text: string | null
+  reasons: OwnerReasonRead[]
+  candidates: OwnerPersonRead[]
+  chosen_participant_id: string | null
+  state: OwnerStepState
+  note: string | null
+  decided_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type OwnerStepUpdate = {
+  state?: OwnerStepState
+  chosen_participant_id?: string | null
+  note?: string | null
+  shared_work_text?: string | null
+}
+
+export type OwnerWarningRead = {
+  code: string
+  text: string
+}
+
+export type OwnerValueRead = {
+  value: number | null
+  count: number
+  cases: number | null
+}
+
+export type OwnerGroupRead = {
+  median: number
+  q1: number
+  q3: number
+  people: number
+}
+
+export type OwnerMeasureRead = {
+  key: string
+  label: string
+  mine: OwnerValueRead
+  earlier: OwnerValueRead
+  group: OwnerGroupRead | null
+  group_note: string | null
+}
+
+export type OwnerPositionRead = {
+  measures: OwnerMeasureRead[]
+  group_size: number
+  group_note: string | null
+}
+
+export type OwnerCountRead = {
+  count: number
+  cases: number
+}
+
+export type OwnerPatternEffectRead = {
+  effect: number
+  low: number
+  high: number
+  mine: OwnerCountRead
+}
+
+export type OwnerPatternKindRead = {
+  kind: string
+  label: string
+  messages: number
+  effects: Partial<Record<'reaction' | 'reply', OwnerPatternEffectRead>>
+}
+
+export type OwnerPatternRead = {
+  note: string
+  people: number
+  messages: number
+  kinds: OwnerPatternKindRead[]
+}
+
+export type OwnerCommunityWindowRead = {
+  start: string
+  end: string
+  people_who_wrote: number
+  top_ten_share: OwnerValueRead
+  newcomers: number
+  newcomers_answered: OwnerValueRead
+  newcomers_unknown: number
+  new_in_core: number
+  core_history_complete: boolean
+}
+
+export type OwnerCommunityRead = {
+  current: OwnerCommunityWindowRead | null
+  earlier: OwnerCommunityWindowRead | null
+  newcomer_note: string | null
+  goal: string
+}
+
+export type OwnerTrendWeekRead = {
+  start: string
+  end: string
+  people_who_replied_to_me: number
+  people_i_replied_to: number
+  questions_answered_first: number
+}
+
+export type OwnerTrendRead = {
+  weeks: OwnerTrendWeekRead[]
+  note: string
+}
+
+export type OwnerReportRead = {
+  archive_last_message_at: string | null
+  archive_age_days: number | null
+  corpus_id: string
+  snapshot_id: string
+  window_days: number
+  warnings: OwnerWarningRead[]
+  replay_available: boolean
+  position: OwnerPositionRead
+  pattern: OwnerPatternRead
+  community: OwnerCommunityRead
+  trend: OwnerTrendRead
+  notes: string[]
 }

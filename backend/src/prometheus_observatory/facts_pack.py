@@ -237,7 +237,7 @@ class FactsPackService:
         snapshot = portraits._resolve_snapshot(corpus_id, resolved_snap_id)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base)
-        etag = build_weak_etag("facts-pack-v1", *etag_parts)
+        etag = build_weak_etag("facts-pack-v2", *etag_parts)
         ctx = portraits._load_snapshot_context(
             corpus_id,
             snapshot,
@@ -261,7 +261,7 @@ class FactsPackService:
         bypass = has_uncommitted_writes(self.session)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base)
-        etag = build_weak_etag("facts-pack-v1", *etag_parts)
+        etag = build_weak_etag("facts-pack-v2", *etag_parts)
         cache_control = "private, max-age=0, must-revalidate"
 
         if not bypass and _etag_matches(request.headers.get("if-none-match"), etag):
@@ -275,8 +275,8 @@ class FactsPackService:
                 },
             )
 
-        cache_key = ("facts-pack-v1", db_cache_identity(self.session), etag_parts)
-        l2_key = None if bypass else _hash_tokens("l2-v1", "facts-pack-v1", *etag_parts)
+        cache_key = ("facts-pack-v2", db_cache_identity(self.session), etag_parts)
+        l2_key = None if bypass else _hash_tokens("l2-v1", "facts-pack-v2", *etag_parts)
         l2_spec = CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -285,7 +285,7 @@ class FactsPackService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="facts-pack-v1",
+            l2_namespace="facts-pack-v2",
             l2_key_parts=etag_parts,
             read_session=self.session,
         )

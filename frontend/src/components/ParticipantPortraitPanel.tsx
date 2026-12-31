@@ -49,6 +49,7 @@ type ParticipantPortraitPanelProps = {
   messages?: MessageItem[]
   hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
+  onMarkAsMe?: () => void
   /** Goes below the portrait and waits for it, so that it is not pushed down later. */
   children?: ReactNode
 }
@@ -79,6 +80,7 @@ export function ParticipantPortraitPanel({
   messages,
   hasWorkspaceMessages = false,
   onOpenMessage,
+  onMarkAsMe,
   children,
 }: ParticipantPortraitPanelProps) {
   const queryClient = useQueryClient()
@@ -292,6 +294,13 @@ export function ParticipantPortraitPanel({
             <div>
               <h1>{participantName}</h1>
             </div>
+            {onMarkAsMe ? (
+              <div className="vw-head-side">
+                <button type="button" className="vw-btn" onClick={onMarkAsMe}>
+                  Это я
+                </button>
+              </div>
+            ) : null}
           </header>
         ) : null}
         {portraitQuery.isError ? (
@@ -418,6 +427,11 @@ export function ParticipantPortraitPanel({
           </p>
         </div>
         <div className="vw-head-side">
+          {onMarkAsMe ? (
+            <button type="button" className="vw-btn" onClick={onMarkAsMe}>
+              Это я
+            </button>
+          ) : null}
           <button
             type="button"
             className="vw-btn"

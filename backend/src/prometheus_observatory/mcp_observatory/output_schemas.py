@@ -59,6 +59,8 @@ _SAMPLE = {
 }
 _SPEECH = {"question_share": _SHARE, "substantive_share": _SHARE}
 
+_PLAN_VALUE = _object({"value": _NUMBER, "count": _COUNT, "cases": _COUNT}, optional=("cases",))
+
 _DATA: dict[str, dict[str, Any]] = {
     "find_evidence": {
         "total_candidates": _COUNT,
@@ -77,11 +79,26 @@ _DATA: dict[str, dict[str, Any]] = {
         "participants": _COUNT,
         "replies": _COUNT,
         "questions": _COUNT,
+        "answered_questions": _COUNT,
         "unanswered_questions": _COUNT,
         "questions_with_unknown_outcome": _COUNT,
+        "maybe_answered_questions": _COUNT,
         "unresolved_sender_messages": _COUNT,
         "reply_rate": _REPLY_RATE,
         "most_active": _list(_object({"alias": _TEXT, "name": _TEXT, "messages": _COUNT})),
+        "newcomers_total": _COUNT,
+        "newcomers_answered_within_24h": _COUNT,
+        "newcomers_outcome_unknown": _COUNT,
+        "newcomers_without_reply": _list(
+            _object(
+                {
+                    "alias": _TEXT,
+                    "name": _TEXT,
+                    "first_date": _TEXT,
+                    "messages_in_first_7_days": _COUNT,
+                }
+            )
+        ),
         "topics": _list(
             _object(
                 {"word": _TEXT, "related": _list(_TEXT), "messages": _COUNT, "people": _COUNT},
@@ -214,6 +231,35 @@ _DATA: dict[str, dict[str, Any]] = {
         "total_rows": _COUNT,
         "messages": _COUNT,
         "unresolved_sender_messages": _COUNT,
+    },
+    "review_owner_plan": {
+        "archive_last_date": _TEXT,
+        "owner": _TEXT,
+        "week_start": _TEXT,
+        "goal": _any_of({"kind": _TEXT, "label": _TEXT, "text": _TEXT}),
+        "steps": _list(
+            _object(
+                {
+                    "kind": _TEXT,
+                    "state": _TEXT,
+                    "cautions": _list(_TEXT),
+                    "candidates": _list(_TEXT),
+                }
+            )
+        ),
+        "position": _list(
+            _object(
+                {
+                    "key": _TEXT,
+                    "mine": _PLAN_VALUE,
+                    "earlier": _PLAN_VALUE,
+                    "group": _object(
+                        {"median": _NUMBER, "q1": _NUMBER, "q3": _NUMBER, "people": _COUNT}
+                    ),
+                },
+                optional=("group",),
+            )
+        ),
     },
 }
 _DATA["read_alias"] = _DATA["read_and_check"]

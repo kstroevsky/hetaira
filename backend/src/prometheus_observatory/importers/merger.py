@@ -30,7 +30,7 @@ from lxml import etree
 
 from ..text import text_hash
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
-from .telegram import TelegramParser
+from .telegram import TelegramParser, TimeBasis, telegram_time_basis
 from .telegram_html import PAGE_PATTERN, TelegramHTMLParser, page_order
 
 MERGE_POLICY_VERSION = "hetaira-export-merge-v1"
@@ -426,6 +426,28 @@ def _parser_for(platform: str) -> TelegramHTMLParser | TelegramParser:
     raise ExportMergeError(f"Unsupported export platform for merge: '{platform}'.")
 
 
+def _merge_time_basis(exports: list[ExportInput]) -> TimeBasis:
+    """Read every export with one clock: exact only when all of them are exact."""
+    for spec in exports:
+        path = Path(spec.path)
+        try:
+            platform = spec.platform or detect_export_platform(path)
+            if platform != "telegram" or telegram_time_basis(path) != "exact":
+                return "local"
+        except (
+            ValueError,
+            OSError,
+            EOFError,
+            tarfile.TarError,
+            zlib.error,
+            lzma.LZMAError,
+            ijson.common.JSONError,
+        ):
+            # The parsing loop reports the broken export with its label.
+            return "local"
+    return "exact"
+
+
 @dataclass(slots=True)
 class _ParsedExport:
     input_spec: ExportInput
@@ -658,6 +680,7 @@ class ExportMergeService:
             raise ExportMergeError("At least two exports are required for merging.")
 
         parsed_all: list[_ParsedExport] = []
+        time_basis = _merge_time_basis(exports)
         for idx, spec in enumerate(exports):
             path = Path(spec.path)
             display_name = (
@@ -674,7 +697,12 @@ class ExportMergeService:
                 meta = parser.metadata(path)
                 msg_map: dict[str, NormalizedMessage] = {}
                 dups = 0
-                for msg in parser.iter_messages(path):
+                messages = (
+                    parser.iter_messages(path, time_basis=time_basis)
+                    if isinstance(parser, TelegramParser)
+                    else parser.iter_messages(path)
+                )
+                for msg in messages:
                     for att in msg.attachments:
                         if not isinstance(att.path, str):
                             raise ExportMergeError(

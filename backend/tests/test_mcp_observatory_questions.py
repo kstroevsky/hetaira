@@ -5,14 +5,19 @@ The archive in ``mcp_archive.py`` is small enough to count by hand.
 
 from __future__ import annotations
 
+import io
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp_archive import ANNA, ARCHIVE, BORIS, VERA, import_archive, toolbox_for
+from mcp_archive import ANNA, ARCHIVE, BORIS, SENDER_IDS, VERA, import_archive, toolbox_for
+from sqlalchemy.orm import Session
 
+from prometheus_observatory.database import Base, create_configured_engine
+from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
     ObservatoryToolbox,
     Sub9BHarness,
@@ -20,6 +25,12 @@ from prometheus_observatory.mcp_observatory import (
 )
 from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
 from prometheus_observatory.mcp_observatory.harness import HarnessAnswer, _extract_time_expr
+from prometheus_observatory.mcp_observatory.period_dossiers import (
+    MAYBE_ANSWERED_NOTE,
+    QUESTION_RULE_NOTE,
+)
+from prometheus_observatory.models import Corpus
+from prometheus_observatory.object_store import ContentAddressedStore
 
 
 @pytest.fixture(scope="module")
@@ -406,6 +417,218 @@ def test_unanswered_count_is_not_capped_at_the_examples_shown(tmp_path: Path) ->
         session.close()
     # Seven new ones, the duty roster and the keys; ten questions in all.
     assert "без явного ответа: 9 из 10" in text
+
+
+def test_open_questions_use_the_shared_question_rule(tmp_path: Path) -> None:
+    extra = (
+        (200, "2025-02-21T10:00", ANNA, None, "подскажите хорошего врача рядом"),
+        (
+            201,
+            "2025-02-21T11:00",
+            BORIS,
+            None,
+            "https://example.test/?q=1 смотрите сюда пожалуйста",
+        ),
+        (202, "2025-02-21T12:00", VERA, None, "Really??"),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        toolbox = toolbox_for(session, corpus_id)
+        unanswered = toolbox.inspect_community(question_focus="unanswered")
+        overview = toolbox.inspect_community()
+    finally:
+        session.close()
+    assert unanswered.ok, unanswered.text
+    # The help request counts; the link with "?" and "Really??" do not.
+    assert "без явного ответа: 3 из 4" in unanswered.text
+    assert "хорошего врача" in unanswered.text
+    assert "example.test" not in unanswered.text
+    assert "Really" not in unanswered.text
+    assert "сообщений со знаком «?»" in overview.text
+
+
+def _import_rows(
+    tmp_path: Path,
+    rows: tuple[tuple[int, str, str | None, int | None, str], ...],
+    extras: dict[int, dict[str, Any]] | None = None,
+) -> tuple[Session, str]:
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'questions.db'}")
+    Base.metadata.create_all(engine)
+    session = Session(engine, expire_on_commit=False)
+    corpus = Corpus(name="Клуб", language="ru")
+    session.add(corpus)
+    session.commit()
+    messages: list[dict[str, Any]] = []
+    extra_fields = extras or {}
+    for ext_id, sent_at, sender, reply_to, body in rows:
+        message: dict[str, Any] = {
+            "id": ext_id,
+            "type": "message",
+            "date": f"{sent_at}:00+00:00",
+            "from": sender,
+            "from_id": SENDER_IDS[sender] if sender else None,
+            "text": body,
+        }
+        if reply_to is not None:
+            message["reply_to_message_id"] = reply_to
+        message.update(extra_fields.get(ext_id, {}))
+        messages.append(message)
+    stored = ContentAddressedStore(tmp_path / "objects").put_stream(
+        io.BytesIO(
+            json.dumps(
+                {"id": 700, "name": "Клуб", "messages": messages}, ensure_ascii=False
+            ).encode("utf-8")
+        )
+    )
+    ImportService(session).import_object(
+        corpus, stored, "archive.json", "application/json", "telegram"
+    )
+    return session, corpus.id
+
+
+def _question_counts(result: Any) -> dict[str, int]:
+    assert result.ok, result.text
+    assert result.skeleton is not None
+    payload = result.skeleton.structured_payload
+    return {
+        "questions": payload["questions"],
+        "answered_questions": payload["answered_questions"],
+        "unanswered_questions": payload["unanswered_questions"],
+        "questions_with_unknown_outcome": payload["questions_with_unknown_outcome"],
+        "maybe_answered_questions": payload["maybe_answered_questions"],
+    }
+
+
+def test_whole_archive_unanswered_explains_the_question_rule(tmp_path: Path) -> None:
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
+    try:
+        toolbox = toolbox_for(session, corpus_id)
+        whole = toolbox.inspect_community(question_focus="unanswered")
+        period = toolbox.inspect_community(question_focus="unanswered", period="2025-02")
+    finally:
+        session.close()
+    assert whole.ok, whole.text
+    assert period.ok, period.text
+    assert whole.skeleton is not None
+    assert period.skeleton is not None
+    assert QUESTION_RULE_NOTE in whole.skeleton.limitations
+    assert QUESTION_RULE_NOTE in period.skeleton.limitations
+
+
+def test_maybe_answered_is_counted_apart_from_open_questions(tmp_path: Path) -> None:
+    extra = (
+        (300, "2025-02-10T10:00", ANNA, None, "Кто может подсказать расписание зала?"),
+        (301, "2025-02-10T10:10", BORIS, None, "Я могу уточнить у тренера."),
+        (302, "2025-02-10T10:20", ANNA, None, "Спасибо, тогда жду ответа."),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    assert counts["maybe_answered_questions"] == 1
+    assert f"{MAYBE_ANSWERED_NOTE}: 1" in result.text
+    assert "подсказать расписание" not in result.text
+
+
+def test_reply_from_unknown_sender_leaves_the_outcome_unknown(tmp_path: Path) -> None:
+    extra = (
+        (400, "2025-02-11T10:00", ANNA, None, "Кто оставил пакет у входа сегодня?"),
+        (401, "2025-02-11T10:05", None, 400, "Это мой пакет, спасибо."),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    assert counts["questions_with_unknown_outcome"] == 1
+    assert "исход неизвестен: 1" in result.text
+    assert "пакет у входа" not in result.text
+
+
+def test_question_in_the_last_day_of_the_archive_has_unknown_outcome(tmp_path: Path) -> None:
+    extra = (
+        (500, "2025-03-18T10:00", ANNA, None, "Кто принесёт сетку на следующей неделе?"),
+        (501, "2025-03-20T08:00", BORIS, None, "Кто завтра откроет зал утром?"),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    # ARCHIVE ends at 2025-03-20T10:00, so only the morning question is inside the last day.
+    assert counts["questions_with_unknown_outcome"] == 1
+    assert counts["unanswered_questions"] == 3
+    assert "исход неизвестен: 1" in result.text
+    assert "откроет зал" not in result.text
+    assert "принесёт сетку" in result.text
+
+
+def test_question_buckets_add_up_to_the_total(tmp_path: Path) -> None:
+    extra = (
+        (300, "2025-02-10T10:00", ANNA, None, "Кто может подсказать расписание зала?"),
+        (301, "2025-02-10T10:10", BORIS, None, "Я могу уточнить у тренера."),
+        (302, "2025-02-10T10:20", ANNA, None, "Спасибо, тогда жду ответа."),
+        (400, "2025-02-11T10:00", ANNA, None, "Кто оставил пакет у входа сегодня?"),
+        (401, "2025-02-11T10:05", None, 400, "Это мой пакет, спасибо."),
+        (501, "2025-03-20T08:00", BORIS, None, "Кто завтра откроет зал утром?"),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    assert counts["questions"] == 6
+    assert counts["answered_questions"] == 1
+    assert counts["questions_with_unknown_outcome"] == 2
+    assert counts["maybe_answered_questions"] == 1
+    assert counts["unanswered_questions"] == 2
+    assert (
+        counts["answered_questions"]
+        + counts["questions_with_unknown_outcome"]
+        + counts["maybe_answered_questions"]
+        + counts["unanswered_questions"]
+        == counts["questions"]
+    )
+
+
+def test_question_without_a_known_sender_is_left_out(tmp_path: Path) -> None:
+    extra = ((600, "2025-02-12T10:00", None, None, "Кто знает где ключи от склада?"),)
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    # ARCHIVE already has three questions from known senders; the unknown author adds none.
+    assert counts["questions"] == 3
+    assert counts["unanswered_questions"] == 2
+    assert "ключи от склада" not in result.text
+
+
+def test_forwarded_question_is_not_counted(tmp_path: Path) -> None:
+    extra = (
+        (700, "2025-02-13T10:00", ANNA, None, "Кто идёт сегодня на вечернюю тренировку?"),
+        (701, "2025-02-13T11:00", BORIS, None, "Кто идёт сегодня на утреннюю тренировку?"),
+    )
+    session, corpus_id = _import_rows(
+        tmp_path,
+        (*ARCHIVE[:-1], *extra, ARCHIVE[-1]),
+        extras={700: {"forwarded_from": "Канал клуба"}},
+    )
+    try:
+        result = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered")
+    finally:
+        session.close()
+    counts = _question_counts(result)
+    assert counts["questions"] == 4
+    assert counts["unanswered_questions"] == 3
+    assert "утреннюю тренировку" in result.text
+    assert "вечернюю тренировку" not in result.text
 
 
 # --- Tools called directly by a larger model ---------------------------------------------------

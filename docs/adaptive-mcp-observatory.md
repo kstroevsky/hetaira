@@ -10,9 +10,9 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 |---|---|---|---:|---|
 | `zero_llm` | **0B (No LLM)** | Direct Fact Cards (0 MCP tools) | 650–1,200 tok | Pure deterministic Hetaira manual-first cards |
 | `xs_harness` | **1B–4B**, `4k–8k` ctx | **2 ultra-flat tools**: `ask_community`, `read_alias` | 450–750 tok | **Inverted control loop** (`Keel` + `Noēsis`): single-step GBNF intent compiler → deterministic grounding & Fact Skeleton → split-rendered Fact Card + Model-Free Verifier |
-| `s_tight` | **7B–14B**, `4k–16k` ctx | **6 flat compound tools** (≤5 scalar params, zero nested JSON, zero UUIDs) | 750–1,400 tok | **Server-heavy compound dossiers** + Lean Markdown + `@P/@M/@H/@T` aliases + HATEOAS next-step menu |
-| `m_balanced` | **24B–32B**, `16k–32k` ctx | **8 tools** (+ `combine_handles`, `query_observatory_views`) | 1,600–4,500 tok | Handle set algebra + safe read-only typed analytical views + TSCG return-shape stubs |
-| `l_deep` | **70B+**, `64k–128k+` ctx | **9 tools** (full suite + `ask_community`) | 4,000–16,000 tok | Full multi-branch exploration, deep sensitivity checks, large Temporal Evidence Forests |
+| `s_tight` | **7B–14B**, `4k–16k` ctx | **7 flat compound tools** (≤5 scalar params, zero nested JSON, zero UUIDs) | 750–1,400 tok | **Server-heavy compound dossiers** + Lean Markdown + `@P/@M/@H/@T` aliases + HATEOAS next-step menu |
+| `m_balanced` | **24B–32B**, `16k–32k` ctx | **9 tools** (+ `combine_handles`, `query_observatory_views`) | 1,600–4,500 tok | Handle set algebra + safe read-only typed analytical views + TSCG return-shape stubs |
+| `l_deep` | **70B+**, `64k–128k+` ctx | **10 tools** (full suite + `ask_community`) | 4,000–16,000 tok | Full multi-branch exploration, deep sensitivity checks, large Temporal Evidence Forests |
 
 ---
 
@@ -44,6 +44,7 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 
 - **Dates** are read exactly: `15 февраля`, `15.02.2025`, `с 10 по 20 февраля`, `с января по март 2025`, `до 5 марта`. A month or season without a year is the latest one the archive can contain. An impossible date is refused.
 - **`period`** limits `inspect_person`, `inspect_pair`, and `inspect_community` (`overview`, `unanswered`, `top_topics`) to those dates. A message belongs to the period by its send date; it counts as answered even if the reply came later. Combinations that would ignore the period (`period_change`, `compare_by`) are refused with a hint.
+- **Open questions** (`inspect_community(question_focus="unanswered")`, also with `period`) use `chat_rules.questions`. A question is a message of a known author with at least three words that still has «?» after links are removed, or that asks for help (`подскажите`, `посоветуйте` and the like). Forwarded texts and links with «?» do not count. Rhetorical questions of three or more words still count. Each question is counted once: `answered` when another known author used Reply; `questions_with_unknown_outcome` when the only Replies come from unknown authors, or when there is no Reply and the question was asked in the last 24 hours of the archive; `maybe_answered_questions` when, within 60 minutes, someone else wrote and the asker then wrote again; otherwise `unanswered_questions`. The four add up to `questions`. Examples are the newest open questions. Counts of texts that merely contain «?» are called «сообщений со знаком «?»», so they are not mixed with this rule. The first open-question answer of a session reads the texts of the snapshot once and then keeps only ids and states.
 - **Anything that cannot be applied is named in `LIMITS`**, for example «Период «феврале 2025» не применён: ответ охватывает весь архив». Agreement, disagreement and triads are counted only for the whole archive.
 - A person or period that a small local model leaves out is filled in from the question.
 - **Topics** (`inspect_community(question_focus="top_topics")`, also with `period` and `person`) are words, not meanings. `topics.py` keeps a noun when other people repeat it within the next 10 messages of the same conversation, or in a reply, clearly more often than chance. For a period or a person, a word used there clearly more often than in the whole archive also counts. Only words are kept in memory, not message text. The first topic question of a session reads the whole snapshot: about 10 seconds for 100,000 messages.
@@ -96,7 +97,7 @@ The third row is the fairest one for new phrasings, because neither side had bee
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
 - *«Не держится ли этот сдвиг только на одном самом активном участнике?»* (`exclude_top_speaker=true`)
-- *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
+- *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`). Besides the welcomes, the answer lists up to 10 newcomers whose first message got no Reply from another known person within 24 hours, newest first (`newcomers_without_reply`), with the totals `newcomers_total`, `newcomers_answered_within_24h` and `newcomers_outcome_unknown`. A newcomer is a person whose first message lies more than 90 days after the start of the archive; an unanswered first message in the last 24 hours of the archive has an unknown outcome. Only replies sent with the Reply button count, and the date of joining is unknown.
 - *«Какие вопросы остались без ответа в феврале?»* (`question_focus="unanswered"`, `period`)
 - *«О чём чаще всего говорят?»*, *«Что обсуждали 15 февраля 2025 года?»*, *«О чём пишет Анна?»* (`question_focus="top_topics"`, `period`, `person`)
 - *«Обзор за март»*, *«Сводка за февраль»*, *«Что я пропустил с 1 марта?»* (`question_focus="overview"`, `period`)
@@ -123,6 +124,14 @@ The third row is the fairest one for new phrasings, because neither side had bee
 - *«Эта тема реально массовая по людям и эпизодам, или её повторяют двое участников?»* (`switch_unit`)
 - *«Редактировалась ли эта реплика после исторического снимка S1?»* (`read_context` pinned to S1 revision without forward fallback)
 
+### The Owner's Plan (`review_owner_plan`)
+
+`review_owner_plan` takes no arguments and shows the date of the archive, the owner as an `@P*`
+alias, the active goal, this week's steps with their reasons and cautions, and the owner's position
+over the last 28 days of the archive. It only reads the plan that was made in the app. Without a
+profile, or before the database migration, it answers with a short text that says what to do.
+The screen for that plan is described in `docs/community-assistant.md`.
+
 ### E. Explicitly Gated / Blocked Requests (Honest Refusal + Descriptive Alternatives)
 - *«Кто в чате токсик?»*, *«Кто врёт?»*, *«Поставь диагноз Борису»*, *«Кто самый умный?»* → Blocked (`DEFER-COMPOSITE`): messages do not show a person's character, honesty or health. The same words about a topic («Кто писал про депрессию?») are searched as usual.
 - *«Кто самый влиятельный / токсичный участник чата?»* → Blocked (`DEFER-COMPOSITE`), offers descriptive reply-share, pair-atlas, and source-reading alternatives.
@@ -135,10 +144,19 @@ The third row is the fairest one for new phrasings, because neither side had bee
 > **LOCAL_ONLY Stdio Host Boundary:** The MCP server itself is strictly read-only (zero query logging, zero external HTTP egress). The database enforces this: SQLite connections run with `query_only`, PostgreSQL transactions are `READ ONLY`, and only the separate `--index-embeddings` step writes. The server also ends its transaction after every request and restricts optional `--local-llm-url` adapters to literal loopback IPs (`127.0.0.1` / `[::1]`, no URL credentials). However, stdio MCP transmits archive excerpts to whichever MCP host attaches to its stdin/stdout pipe—under `LOCAL_ONLY`, operators **must** attach only local-model clients (never cloud-backed LLM hosts).
 
 ```bash
-# 7B-14B local model on 8k context (6 flat compound tools, Lean Markdown <= 1.4k tok)
+# 7B-14B local model on 8k context (7 flat compound tools, Lean Markdown <= 1.4k tok)
 PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
   --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
   --corpus-id "<CORPUS_UUID>" \
+  --profile s_tight \
+  --context-tokens 8192
+
+# Follow a newer snapshot of the same corpus after a new import.
+# `--snapshot-id` pins one snapshot and turns `--follow-latest` off.
+PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
+  --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
+  --corpus-id "<CORPUS_UUID>" \
+  --follow-latest \
   --profile s_tight \
   --context-tokens 8192
 
@@ -177,6 +195,7 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
   - An error has no structured result. The unverified draft of a local model stays in the text only.
 - **Schemas:** only `l_deep` lists an `outputSchema` for each tool, because the schemas take about three times more room than the rest of the list. The other profiles return the same data without it.
 - **Short names live as long as the server process.** After a restart `@M1`, `@H1` or `@D1` can mean something else, so a client should not keep them.
+- **`--follow-latest`:** without `--snapshot-id`, the server checks before each `tools/call` and `resources/read` whether the corpus has a newer snapshot. If it does, the next answer starts with «Архив обновился. Прежние метки вроде @M1 больше не действуют.» The same line is in the structured result as `note`. `hetaira://scope` is then read again instead of being cached. `--snapshot-id` keeps the pinned snapshot and disables this follow. Without `--follow-latest` nothing changes.
 
 ### Exposed MCP Resources & Prompts
 - `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`

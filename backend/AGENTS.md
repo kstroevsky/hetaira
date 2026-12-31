@@ -12,6 +12,7 @@ Read [`../AGENTS.md`](../AGENTS.md) first. These rules govern Python services, S
   - `Participant.corpus_id == corpus_id` on every participant join (resolving foreign sender IDs to `None`).
 - **Validate identity fields completely:** When attaching or displaying reviewable annotations/relations, verify annotation kind, snapshot, run, source message/revision, AND nested target evidence identity fields before exposing review metadata.
 - **Immutable history:** Never overwrite `MessageRevision`, `SnapshotMessageRevision`, `SnapshotMessageObservation`, `InterpretationRevision`, `ContinuingThread`, or `SavedInvestigation` rows in place. Appends, superseding versions, and link reviews create new immutable records and atomically mark affected live placements `pending_review`.
+- **Community bot:** Before changing the public Telegram bot in `src/community_bot/`, read [`../.claude/skills/community-bot-guardrails/SKILL.md`](../.claude/skills/community-bot-guardrails/SKILL.md).
 
 ## Dual-Backend (`PostgreSQL 18` + `SQLite`) & Performance Rules
 

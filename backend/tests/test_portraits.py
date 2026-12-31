@@ -2601,3 +2601,185 @@ def test_reply_activity_day_boundary_detail_limit_and_snapshot_isolation(tmp_pat
 
     pinned = client.get(url, params={"snapshot_id": s1["snapshot_id"]}).json()
     assert pinned["reply_activity"] == s1["reply_activity"]
+
+
+def _archive_with_join_events() -> list[dict]:
+    """Six messages of two people between two join events."""
+    start = datetime(2025, 1, 1, 10, 0, tzinfo=UTC)
+    people = [("Анна", "u1"), ("Борис", "u2")]
+    messages: list[dict] = []
+    for index, (name, sender) in enumerate(people, start=1):
+        messages.append(
+            {
+                "id": index,
+                "type": "service",
+                "date": (start + timedelta(minutes=index)).isoformat(),
+                "actor": name,
+                "actor_id": sender,
+                "action": "join_group_by_link",
+                "text": "",
+            }
+        )
+    for index in range(6):
+        name, sender = people[index % 2]
+        message = {
+            "id": 10 + index,
+            "type": "message",
+            "date": (start + timedelta(days=1 + index)).isoformat(),
+            "from": name,
+            "from_id": sender,
+            "text": f"Обсуждаем план номер {index}",
+        }
+        if index == 0:
+            message["reply_to_message_id"] = 1
+        messages.append(message)
+    return messages
+
+
+def _assert_service_events_are_not_counted(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> None:
+    from prometheus_observatory.facts_pack import _HEADER_STRUCT, FactsPackService
+    from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
+    from prometheus_observatory.mcp_observatory.period_dossiers import PeriodScope
+    from prometheus_observatory.models import CorpusSnapshot
+    from prometheus_observatory.portraits import PortraitService
+
+    portraits = PortraitService(session)
+    roster = portraits.list_participants_roster(corpus_id, snapshot_id=snapshot_id)
+    group = portraits.get_group_portrait(corpus_id, snapshot_id=snapshot_id)
+    people = [
+        portraits.get_participant_portrait(corpus_id, row["id"], snapshot_id=snapshot_id)
+        for row in roster["participants"]
+    ]
+    pack, _etag, _snapshot = FactsPackService(session).build_raw_pack(
+        corpus_id, snapshot_id=snapshot_id
+    )
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    assert snapshot is not None
+    ctx = portraits._load_snapshot_context(
+        corpus_id, snapshot, censor_window_hours=24.0, include_discourse=False
+    )
+    bounds = parse_russian_time_expr(
+        "2025-01", archive_min=ctx["archive_min_dt"], archive_max=ctx["archive_max_dt"]
+    )
+    scope = PeriodScope(ctx, bounds)
+
+    totals = {
+        "roster": sum(row["snapshot_message_count"] for row in roster["participants"]),
+        "group": group["coverage"]["total_messages"],
+        "people": sum(p["coverage"]["participant_messages_count"] for p in people),
+        "facts_pack": _HEADER_STRUCT.unpack_from(pack)[2],
+        "period": len(scope.ids),
+    }
+    assert totals == dict.fromkeys(totals, 6)
+    assert group["coverage"]["missing_reply_targets_count"] == 1
+    assert group["coverage"]["explicit_replies_in_snapshot"] == 0
+    assert group["archive_min_sent_at"].startswith("2025-01-02")
+
+
+def test_service_events_do_not_count_as_messages(tmp_path: Path) -> None:
+    from prometheus_observatory.atlas import AtlasService
+    from prometheus_observatory.identity import ParticipantIdentityService
+
+    session = _make_session()
+    corpus = Corpus(name="Служебные события", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive_with_join_events())
+    _assert_service_events_are_not_counted(session, corpus.id, snapshot_id)
+
+    identity = ParticipantIdentityService(session)
+    options = identity.list_unresolved_senders(corpus.id, snapshot_id=snapshot_id)["participants"]
+    assert [row["snapshot_message_count"] for row in options] == [3, 3]
+    _snap, counts = identity._snapshot_message_counts(corpus.id, snapshot_id)
+    assert sorted(counts.values()) == [3, 3]
+    first, second = (row["id"] for row in options)
+    pair = AtlasService(session).get_pair_atlas(
+        corpus.id, first, second, snapshot_id=snapshot_id
+    )
+    assert pair["baseline"]["a_total_messages"] == 3
+    assert pair["baseline"]["b_total_messages"] == 3
+
+
+def test_group_portrait_lists_newcomers_without_a_reply(tmp_path: Path) -> None:
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Новички", language="ru")
+    session.add(corpus)
+    session.commit()
+    start = datetime(2025, 1, 1, 10, 0, tzinfo=UTC)
+    messages: list[dict] = []
+
+    def say(person: str, after: timedelta, reply_to: int | None = None) -> int:
+        message_id = len(messages) + 1
+        message = {
+            "id": message_id,
+            "type": "message",
+            "date": (start + after).isoformat(),
+            "from": person,
+            "from_id": f"id-{person}",
+            "text": f"Сообщение участника {person}",
+        }
+        if reply_to is not None:
+            message["reply_to_message_id"] = reply_to
+        messages.append(message)
+        return message_id
+
+    day = timedelta(days=1)
+    say("Хозяин", timedelta())
+    say("Ранний", 30 * day)
+    answered = say("Ответили", 100 * day)
+    say("Хозяин", 100 * day + timedelta(hours=2), answered)
+    ignored = say("Молчание", 110 * day)
+    say("Молчание", 112 * day, ignored)
+    say("Молчание", 130 * day)
+    late = say("Поздно", 120 * day)
+    say("Хозяин", 122 * day, late)
+    say("Недавний", 150 * day)
+    say("Хозяин", 150 * day + timedelta(hours=5))
+    snapshot_id = _import_json(session, tmp_path, corpus, messages)
+
+    data = client.get(f"/api/corpora/{corpus.id}/group-portrait?snapshot_id={snapshot_id}").json()
+    entries = data["cultural_and_social_entries"]
+    assert entries["newcomers_total"] == 4
+    assert entries["newcomers_answered_within_24h"] == 1
+    assert entries["newcomers_outcome_unknown"] == 1
+    rows = entries["newcomers_without_reply"]
+    assert [row["participant_name"] for row in rows] == ["Поздно", "Молчание"]
+    assert [row["messages_in_first_7_days"] for row in rows] == [1, 2]
+    assert rows[1]["first_message_at"] == (start + 110 * day).isoformat()
+    welcome = entries["first_observed_welcomes"][0]
+    assert set(rows[1]["opening_turn"]) == set(welcome["opening_turn"])
+    assert rows[1]["opening_turn"]["sender_id"] == rows[1]["participant_id"]
+    assert rows[1]["opening_turn"]["excerpt"] == "Сообщение участника Молчание"
+    assert rows[0]["opening_turn"]["reply_count"] == 1
+
+
+def test_newcomers_without_a_reply_are_limited_to_ten(tmp_path: Path) -> None:
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Много новичков", language="ru")
+    session.add(corpus)
+    session.commit()
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    offsets = [0, *range(100, 112), 200]
+    messages = [
+        {
+            "id": index + 1,
+            "type": "message",
+            "date": (start + timedelta(days=offset)).isoformat(),
+            "from": f"Человек {offset}",
+            "from_id": f"u{offset}",
+            "text": "Привет всем",
+        }
+        for index, offset in enumerate(offsets)
+    ]
+    snapshot_id = _import_json(session, tmp_path, corpus, messages)
+    data = client.get(f"/api/corpora/{corpus.id}/group-portrait?snapshot_id={snapshot_id}").json()
+    entries = data["cultural_and_social_entries"]
+    assert entries["newcomers_total"] == 13
+    assert entries["newcomers_outcome_unknown"] == 1
+    assert [row["participant_name"] for row in entries["newcomers_without_reply"]] == [
+        f"Человек {offset}" for offset in range(111, 101, -1)
+    ]

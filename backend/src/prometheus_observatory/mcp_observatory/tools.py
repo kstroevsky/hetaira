@@ -3,9 +3,9 @@
 Exposes scale-adaptive tool surfaces over one immutable-snapshot-pinned session:
 - ZERO_LLM (0B): 0 MCP tools (deterministic Fact Cards directly)
 - XS_HARNESS (1B-4B, 4k-8k): 2 ultra-flat tools (ask_community, read_alias)
-- S_TIGHT (7B-14B, 4k-16k): 6 flat compound dossier tools (<=5 scalar params each)
-- M_BALANCED (24B-32B, 16k-32k): 8 tools (+ combine_handles, query_observatory_views)
-- L_DEEP (70B+, 64k-128k+): 9 tools (+ ask_community one-shot dossier/verifier)
+- S_TIGHT (7B-14B, 4k-16k): 7 flat compound dossier tools (<=5 scalar params each)
+- M_BALANCED (24B-32B, 16k-32k): 9 tools (+ combine_handles, query_observatory_views)
+- L_DEEP (70B+, 64k-128k+): 10 tools (+ ask_community one-shot dossier/verifier)
 
 Strictly READ-ONLY over immutable snapshots, LOCAL_ONLY, with composite corpus/snapshot
 isolation and unresolved-sender exclusion from person/dyad aggregates.
@@ -45,6 +45,7 @@ from .grounding import (
     resolve_participant_fuzzy,
     resolve_snapshot_window,
 )
+from .owner_plan import owner_plan_skeleton
 from .packer import (
     ExcerptCard,
     FactSkeleton,
@@ -54,10 +55,13 @@ from .packer import (
     sanitize_inline_label,
 )
 from .period_dossiers import (
+    QUESTION_RULE_NOTE,
     PeriodDossier,
     PeriodScope,
+    QuestionIndex,
     community_in_period,
     first_and_last_fact,
+    load_question_index,
     pair_in_period,
     person_in_period,
     topics_in_period,
@@ -150,6 +154,7 @@ class ObservatoryToolbox:
         )
         self.window = resolve_snapshot_window(session, corpus.id, snapshot.id)
         self._topic_index: TopicIndex | None = None
+        self._question_index: QuestionIndex | None = None
         self.state = ObservatorySessionState(
             corpus_id=corpus.id,
             corpus_name=corpus.name,
@@ -362,6 +367,9 @@ class ObservatoryToolbox:
                         args.get("limit"), "limit", default=15, minimum=1, maximum=50
                     ),
                 )
+
+            if name == "review_owner_plan":
+                return self.review_owner_plan()
 
             return self._steering_error(name, f"Неподдерживаемый инструмент '{name}'.")
         except (
@@ -1052,7 +1060,10 @@ class ObservatoryToolbox:
                 "inspect_community",
                 f"Портрет сообщества ({focus}) за {scope.label}",
                 community_in_period(
-                    scope, focus=focus, person_label=partial(self._person_label, scope)
+                    scope,
+                    focus=focus,
+                    person_label=partial(self._person_label, scope),
+                    questions=self._questions(),
                 ),
                 causal_query=causal_query,
             )
@@ -1109,7 +1120,7 @@ class ObservatoryToolbox:
                 f"Снимок: {ov['total_messages']} сообщений, "
                 f"{ov['resolved_participants_count']} активных разрешённых участников, "
                 f"{ov['explicit_replies_in_snapshot']} явных ответов, "
-                f"{ov['question_messages_count']} вопросов."
+                f"{ov['question_messages_count']} сообщений со знаком «?»."
             ),
             (
                 f"Пропуски и цензурирование: {ov['unresolved_sender_messages']} сообщений "
@@ -1270,6 +1281,57 @@ class ObservatoryToolbox:
                 )
                 if card:
                     excerpts.append(card)
+            newcomers_total = cult.get("newcomers_total", 0)
+            newcomers_answered = cult.get("newcomers_answered_within_24h", 0)
+            newcomers_unknown = cult.get("newcomers_outcome_unknown", 0)
+            facts.append(
+                f"Новички (первое сообщение позже 90 дней от начала архива): {newcomers_total}; "
+                f"ответ за 24 ч получили {newcomers_answered}; исход неизвестен у "
+                f"{newcomers_unknown}."
+            )
+            silent: list[dict[str, Any]] = []
+            for idx, row in enumerate(cult.get("newcomers_without_reply", [])):
+                pb = self.state.bind_participant(
+                    corpus_id=self.corpus.id,
+                    participant_id=row["participant_id"],
+                    display_name=row["participant_name"],
+                )
+                silent.append(
+                    {
+                        **person_ref(pb.alias, pb.display_name),
+                        "first_date": row["first_message_at"][:10],
+                        "messages_in_first_7_days": row["messages_in_first_7_days"],
+                    }
+                )
+                if idx < 3:
+                    card = self._bind_turn_dict(
+                        row["opening_turn"],
+                        role_tag="newcomer_without_reply",
+                        is_counterexample=True,
+                        priority=5.5 - idx * 0.1,
+                    )
+                    if card:
+                        excerpts.append(card)
+            if silent:
+                facts.append(
+                    "Новички без ответа за 24 ч: "
+                    + "; ".join(
+                        f"{p['alias']} {p['name']} (с {p['first_date']}, "
+                        f"{p['messages_in_first_7_days']} сообщ. за первые 7 дней)"
+                        for p in silent
+                    )
+                    + "."
+                )
+            facts.append(
+                "Считаются только ответы кнопкой «Ответить». "
+                "Дата вступления неизвестна: взято первое сообщение."
+            )
+            numbers |= {
+                "newcomers_total": newcomers_total,
+                "newcomers_answered_within_24h": newcomers_answered,
+                "newcomers_outcome_unknown": newcomers_unknown,
+                "newcomers_without_reply": silent,
+            }
             for idx, u in enumerate(unanswered[:2]):
                 card = self._bind_turn_dict(
                     u,
@@ -1280,11 +1342,19 @@ class ObservatoryToolbox:
                 if card:
                     excerpts.append(card)
         elif focus == "unanswered":
-            _ids, counted, question_numbers = unanswered_questions(self._period_scope(None))
+            scope = self._period_scope(None)
+            ids, counted, question_numbers = unanswered_questions(scope, self._questions())
             facts.append(counted)
             numbers |= question_numbers
-            for idx, u in enumerate(unanswered[:4]):
-                card = self._bind_turn_dict(u, role_tag="unanswered_question", priority=9.0 - idx)
+            for idx, mid in enumerate(ids[:4]):
+                card = self._bind_turn_dict(
+                    {
+                        "message_id": mid,
+                        "revision_id": scope.messages[mid][1].id,
+                    },
+                    role_tag="unanswered_question",
+                    priority=9.0 - idx,
+                )
                 if card:
                     excerpts.append(card)
             for idx, w in enumerate(welcomes[:2]):
@@ -1316,6 +1386,8 @@ class ObservatoryToolbox:
             "исключены из персональных и парных агрегатов.",
             "Все наблюдения ограничены этим снимком архива.",
         ]
+        if focus == "unanswered":
+            limitations.append(QUESTION_RULE_NOTE)
 
         next_steps: list[NextStepOption] = []
         if decisive_handle_id:
@@ -1382,6 +1454,13 @@ class ObservatoryToolbox:
             self.corpus.id, self.snapshot, censor_window_hours=24.0, include_discourse=False
         )
         return PeriodScope(ctx, bounds)
+
+    def _questions(self) -> QuestionIndex:
+        if self._question_index is None:
+            self._question_index = load_question_index(
+                self.session, self.corpus.id, self.snapshot.id
+            )
+        return self._question_index
 
     def _topic_summary(
         self, *, person: str | None, period: str | None, causal_query: str | None
@@ -1618,7 +1697,7 @@ class ObservatoryToolbox:
         facts: list[str] = [
             (
                 f"Участник {res.alias} ({safe_dn}): {out['messages_sent']} сообщений "
-                f"(вопросов {_pct(out.get('question_rate'))} vs база других "
+                f"(сообщений со знаком «?» {_pct(out.get('question_rate'))} vs база других "
                 f"{_pct(base.get('question_rate'))}; содержательных "
                 f"{_pct(out.get('substantive_rate'))} vs база "
                 f"{_pct(base.get('substantive_rate'))}; "
@@ -2769,3 +2848,9 @@ class ObservatoryToolbox:
             handle_id=out.handle_id,
             data=out.data,
         )
+
+    def review_owner_plan(self) -> ToolExecutionResult:
+        skeleton = owner_plan_skeleton(self.session, self.state, self.corpus.id, self.snapshot.id)
+        if isinstance(skeleton, str):
+            return self._steering_error("review_owner_plan", skeleton)
+        return self._pack_and_record("review_owner_plan", skeleton)

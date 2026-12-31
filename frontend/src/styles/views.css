@@ -1059,3 +1059,100 @@ textarea.vw-in {
 .vw-cand > .vw-chip {
   justify-self: start;
 }
+
+.op-panel {
+  min-width: 0;
+  display: grid;
+  gap: 28px;
+}
+.op-block,
+.op-form,
+.op-copy,
+.op-step,
+.op-trend {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.op-panel h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.op-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.op-picks button {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.op-picks button[aria-selected='true'] {
+  border-color: var(--accent);
+  background: var(--sunk);
+}
+.op-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.op-warn,
+.op-caution {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--sunk);
+}
+.op-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 16px;
+}
+.op-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.op-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.op-panel th,
+.op-panel td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.op-panel label,
+.op-form label {
+  display: grid;
+  gap: 4px;
+}
+.op-panel input,
+.op-panel select,
+.op-form input,
+.op-form select {
+  max-width: 100%;
+}
+@media (max-width: 375px) {
+  .op-panel table,
+  .op-panel thead,
+  .op-panel tbody,
+  .op-panel th,
+  .op-panel td,
+  .op-panel tr {
+    display: block;
+  }
+  .op-panel thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}

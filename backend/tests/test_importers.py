@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.api import router
+from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.importers.service import ImportInterrupted
+from prometheus_observatory.importers.telegram import TelegramParser, telegram_time_basis
 from prometheus_observatory.models import (
     Conversation,
     ConversationSession,
@@ -267,3 +275,336 @@ def test_interrupted_import_resumes_from_durable_checkpoint_without_duplicates(
     assert db_session.scalar(select(func.count()).select_from(Message)) == 2
     assert db_session.scalar(select(func.count()).select_from(MessageRevision)) == 2
     assert db_session.scalar(select(func.count()).select_from(SnapshotMessageRevision)) == 2
+
+
+_MOMENT = datetime(2025, 3, 1, 9, 0, tzinfo=UTC)
+_UNIX = int(_MOMENT.timestamp())
+
+
+def _telegram_file(tmp_path: Path, messages: list[dict], name: str = "export.json") -> Path:
+    path = tmp_path / name
+    path.write_text(
+        json.dumps({"id": "chat-time", "name": "Время", "messages": messages}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _telegram_message(message_id: int = 1, **fields) -> dict:
+    return {
+        "id": message_id,
+        "type": "message",
+        "from": "Анна",
+        "from_id": "user-anna",
+        "text": "Проверка времени",
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("unix_value", [str(_UNIX), _UNIX])
+def test_telegram_json_uses_the_exact_time_when_every_message_has_it(
+    tmp_path: Path, unix_value: str | int
+) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=unix_value)]
+    )
+    assert telegram_time_basis(path) == "exact"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == _MOMENT
+    assert message.source_local_timestamp == "2025-03-01T12:00:00"
+    assert message.source_timezone_assumption == "UNIX_UTC"
+    assert message.resolution_confidence == 1.0
+
+
+def test_telegram_json_with_only_one_kind_of_time(tmp_path: Path) -> None:
+    only_unix = _telegram_file(tmp_path, [_telegram_message(date_unixtime=str(_UNIX))], "u.json")
+    assert telegram_time_basis(only_unix) == "exact"
+    (message,) = TelegramParser().iter_messages(only_unix)
+    assert message.sent_at == _MOMENT
+    assert message.source_local_timestamp == str(_UNIX)
+
+    only_date = _telegram_file(tmp_path, [_telegram_message(date="2025-03-01T12:00:00")], "d.json")
+    assert telegram_time_basis(only_date) == "local"
+    (message,) = TelegramParser().iter_messages(only_date)
+    assert message.sent_at == datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+    assert message.source_timezone_assumption == "UTC_ASSUMED_FROM_TELEGRAM_EXPORT"
+    assert message.resolution_confidence == 0.5
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["soon", "", "12.5", [], None, "99999999999999999999", 10**20, -(10**20)],
+)
+def test_telegram_json_with_an_unusable_number_is_local(tmp_path: Path, broken: object) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=broken)]
+    )
+    assert telegram_time_basis(path) == "local"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+
+    alone = _telegram_file(tmp_path, [_telegram_message(date_unixtime=broken)], "alone.json")
+    with pytest.raises(ValueError):
+        list(TelegramParser().iter_messages(alone))
+
+
+@pytest.mark.parametrize("value", [12.5, True])
+def test_telegram_json_needs_a_whole_number_for_exact_time(tmp_path: Path, value: object) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=value)]
+    )
+    assert telegram_time_basis(path) == "local"
+
+
+def test_telegram_json_accepts_a_negative_number_inside_the_range(tmp_path: Path) -> None:
+    path = _telegram_file(tmp_path, [_telegram_message(date_unixtime="-3600")])
+    assert telegram_time_basis(path) == "exact"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == datetime(1969, 12, 31, 23, 0, tzinfo=UTC)
+
+
+def test_one_telegram_message_without_the_number_makes_the_file_local(tmp_path: Path) -> None:
+    path = _telegram_file(
+        tmp_path,
+        [
+            _telegram_message(1, date="2025-03-01T12:00:00", date_unixtime=str(_UNIX)),
+            _telegram_message(2, date="2025-03-01T12:05:00"),
+        ],
+    )
+    assert telegram_time_basis(path) == "local"
+    messages = list(TelegramParser().iter_messages(path))
+    assert [message.sent_at.hour for message in messages] == [12, 12]
+    assert {message.source_timezone_assumption for message in messages} == {
+        "UTC_ASSUMED_FROM_TELEGRAM_EXPORT"
+    }
+
+
+def test_telegram_edits_follow_the_clock_of_the_file(tmp_path: Path) -> None:
+    edited = _telegram_message(
+        date="2025-03-01T12:00:00",
+        date_unixtime=str(_UNIX),
+        edited="2025-03-01T13:00:00",
+        edited_unixtime=str(_UNIX + 3600),
+    )
+    exact = _telegram_file(tmp_path, [edited], "exact.json")
+    (message,) = TelegramParser().iter_messages(exact)
+    assert message.edited_at == _MOMENT + timedelta(hours=1)
+
+    local = _telegram_file(
+        tmp_path, [edited, _telegram_message(2, date="2025-03-01T12:05:00")], "local.json"
+    )
+    first, _second = TelegramParser().iter_messages(local)
+    assert first.edited_at == datetime(2025, 3, 1, 13, 0, tzinfo=UTC)
+
+
+_CONFLICT = {
+    "code": "telegram_time_basis_conflict",
+    "message": "В этом корпусе время сообщений записано по-другому. "
+    "Импортируйте этот экспорт в новый корпус.",
+}
+
+
+def _clock_export(tmp_path: Path, count: int = 2, *, exact: bool = True) -> Path:
+    messages = []
+    for index in range(count):
+        fields = {"date": f"2025-03-01T12:{index:02d}:00"}
+        if exact:
+            fields["date_unixtime"] = str(_UNIX + 60 * index)
+        messages.append(_telegram_message(index + 1, **fields))
+    return _telegram_file(tmp_path, messages, f"{'exact' if exact else 'local'}-{count}.json")
+
+
+def _html_export(tmp_path: Path) -> bytes:
+    directory = tmp_path / "html"
+    directory.mkdir()
+    (directory / "messages.html").write_text(
+        "<html><head><title>Время</title></head><body><div class='history'>"
+        "<div class='message default clearfix' id='message1'><div class='body'>"
+        "<div class='pull_right date details' title='01 March 2025, 12:00:00'>12:00</div>"
+        "<div class='from_name'>Анна</div><div class='text'>Проверка времени</div>"
+        "</div></div></div></body></html>",
+        encoding="utf-8",
+    )
+    return ContentAddressedStore(tmp_path / "html-store").put_directory(directory).path.read_bytes()
+
+
+def _import_path(session: Session, corpus: Corpus, store: ContentAddressedStore, path: Path):
+    return ImportService(session).import_object(
+        corpus, store.put_bytes(path.read_bytes()), path.name, "application/json", "telegram"
+    )
+
+
+@pytest.fixture
+def import_client(db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PROMETHEUS_OBJECT_STORE", str(tmp_path / "route-objects"))
+    get_settings.cache_clear()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db_session
+    yield TestClient(app, raise_server_exceptions=False)
+    get_settings.cache_clear()
+
+
+def _post_import(client: TestClient, corpus: Corpus, payload: bytes, platform="telegram"):
+    return client.post(
+        f"/api/corpora/{corpus.id}/imports/{platform}",
+        files={"file": ("export", payload, "application/octet-stream")},
+    )
+
+
+@pytest.mark.parametrize("first_exact", [True, False])
+def test_import_refuses_another_clock_in_one_corpus(
+    db_session: Session, tmp_path: Path, import_client: TestClient, first_exact: bool
+) -> None:
+    corpus = make_corpus(db_session)
+    first = _clock_export(tmp_path, 2, exact=first_exact)
+    second = _clock_export(tmp_path, 3, exact=not first_exact)
+    assert _post_import(import_client, corpus, first.read_bytes()).status_code == 200
+
+    response = _post_import(import_client, corpus, second.read_bytes())
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Message)) == 2
+    assert db_session.scalar(select(func.count()).select_from(ImportRun)) == 1
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert not store.path_for_hash(hashlib.sha256(second.read_bytes()).hexdigest()).exists()
+
+
+def test_a_refused_import_keeps_a_file_that_another_run_uses(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    exact = _clock_export(tmp_path, 2).read_bytes()
+    local = _clock_export(tmp_path, 2, exact=False).read_bytes()
+    other, corpus = make_corpus(db_session), make_corpus(db_session)
+    assert _post_import(import_client, other, local).status_code == 200
+    assert _post_import(import_client, corpus, exact).status_code == 200
+    assert _post_import(import_client, corpus, local).status_code == 409
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert store.path_for_hash(hashlib.sha256(local).hexdigest()).exists()
+
+
+@pytest.mark.parametrize("html_first", [True, False])
+def test_html_and_exact_json_do_not_share_a_corpus(
+    db_session: Session, tmp_path: Path, import_client: TestClient, html_first: bool
+) -> None:
+    corpus = make_corpus(db_session)
+    uploads = [
+        (_html_export(tmp_path), "telegram_html"),
+        (_clock_export(tmp_path).read_bytes(), "telegram"),
+    ]
+    if not html_first:
+        uploads.reverse()
+    assert _post_import(import_client, corpus, *uploads[0]).status_code == 200
+    response = _post_import(import_client, corpus, *uploads[1])
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Conversation)) == 1
+
+
+def test_resume_refuses_another_clock(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    _import_path(db_session, corpus, store, _clock_export(tmp_path, exact=False))
+    stored = store.put_bytes(_clock_export(tmp_path, 3).read_bytes())
+    run = ImportRun(
+        corpus_id=corpus.id,
+        source_hash=stored.sha256,
+        platform="telegram",
+        source_namespace="telegram",
+        original_name="later.json",
+        media_type="application/json",
+        object_path=str(stored.path),
+        size_bytes=stored.size_bytes,
+        status="interrupted",
+        warnings=[],
+        checkpoint={"processed_messages": 0},
+    )
+    db_session.add(run)
+    db_session.commit()
+
+    response = import_client.post(f"/api/imports/{run.id}/resume")
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Message)) == 2
+    assert stored.path.exists()
+
+
+def test_a_second_exact_import_adds_only_new_messages(db_session: Session, tmp_path: Path) -> None:
+    corpus = make_corpus(db_session)
+    store = ContentAddressedStore(tmp_path / "objects")
+    _import_path(db_session, corpus, store, _clock_export(tmp_path, 2))
+    result = _import_path(db_session, corpus, store, _clock_export(tmp_path, 3))
+    run = db_session.get(ImportRun, result.import_run_id)
+    assert run is not None
+    assert (run.imported_messages, run.reused_messages) == (1, 2)
+    rows = db_session.scalars(select(Message).order_by(Message.sent_at)).all()
+    assert [row.sent_at.replace(tzinfo=UTC) for row in rows] == [
+        _MOMENT + timedelta(minutes=index) for index in range(3)
+    ]
+
+
+def test_whatsapp_is_outside_the_clock_guard(db_session: Session, tmp_path: Path) -> None:
+    corpus, _result = import_fixture(db_session, tmp_path, "whatsapp.txt", "whatsapp")
+    store = ContentAddressedStore(tmp_path / "objects")
+    assert _import_path(db_session, corpus, store, _clock_export(tmp_path)).imported_messages == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"id": "chat", "messages": [',
+        json.dumps(
+            {"id": "chat", "messages": [{"id": 1, "date_unixtime": "99999999999999999999"}]}
+        ).encode(),
+    ],
+)
+def test_import_route_answers_422_to_broken_json(
+    db_session: Session, import_client: TestClient, payload: bytes
+) -> None:
+    corpus = make_corpus(db_session)
+    assert _post_import(import_client, corpus, payload).status_code == 422
+
+
+def test_a_broken_upload_leaves_no_stored_file(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    payload = b"not json"
+    assert _post_import(import_client, corpus, payload).status_code == 422
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert not store.path_for_hash(hashlib.sha256(payload).hexdigest()).exists()
+
+
+def test_import_route_accepts_location_floats(
+    db_session: Session, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    payload = json.dumps(
+        {
+            "id": "chat-location",
+            "name": "Вымышленный чат",
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date": "2025-01-01T09:00:00+00:00",
+                    "date_unixtime": "1735722000",
+                    "from": "Анна",
+                    "from_id": "user101",
+                    "text": "Точка на карте",
+                    "location_information": {"latitude": 12.3456, "longitude": 65.4321},
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode()
+    response = _post_import(import_client, corpus, payload)
+    assert response.status_code != 500
+    assert response.status_code == 200
+    stored = db_session.scalar(select(Message).where(Message.external_id == "1"))
+    assert stored is not None
+    location = stored.raw_metadata["source"]["location_information"]
+    assert location["latitude"] == 12.3456
+    assert location["longitude"] == 65.4321

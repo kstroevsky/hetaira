@@ -2,16 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import statistics
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..excluded_people import excluded_after, list_excluded_ids
+from ..export_filter import (
+    HTML_OR_WHATSAPP,
+    ExportFilterError,
+    write_without_people,
+)
 from ..models import (
     AttachmentRef,
     Conversation,
@@ -45,12 +52,13 @@ from .merger import (
     MergedMessageRecord,
     MergeResult,
     _parse_iso,
+    detect_export_platform,
     load_merged_telegram_json,
     normalize_reactions,
     reactions_hash,
     write_merged_telegram_json,
 )
-from .telegram import TelegramParser
+from .telegram import UNIX_UTC, TelegramParser, TimeBasis, telegram_time_basis
 from .telegram_html import TelegramHTMLParser
 from .whatsapp import WhatsAppParser
 
@@ -165,10 +173,107 @@ class ImportInterrupted(RuntimeError):
         self.run_id = run_id
 
 
+class TimeBasisConflictError(ValueError):
+    """Raised when a Telegram export uses another clock than the messages of its corpus."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "В этом корпусе время сообщений записано по-другому. "
+            "Импортируйте этот экспорт в новый корпус."
+        )
+
+
+_TELEGRAM_PLATFORMS = ("telegram", "telegram_html")
+
+
+class ImportResumeConflict(RuntimeError):
+    """A person was excluded after this import run began."""
+
+
+class ImportExcludedPerson(RuntimeError):
+    """An excluded id appeared while creating a participant or identity."""
+
+
+RESUME_AFTER_EXCLUSION = "Начните импорт заново."
+EXCLUDED_PERSON_IMPORT = "Этот участник исключён из последующих импортов."
+
+
+def _upload_suffix(filename: str) -> str:
+    lowered = filename.lower()
+    for suffix in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tar", ".json", ".html", ".txt"):
+        if lowered.endswith(suffix):
+            return suffix
+    return ""
+
+
 class ImportService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.settings = get_settings()
+
+    def filter_export(
+        self,
+        source: Path | BinaryIO,
+        platform: str | None,
+        *,
+        filename: str = "",
+        work_dir: Path | None = None,
+    ) -> Path:
+        """Write the upload to a temporary file and filter it when people are excluded."""
+        owns_dir = work_dir is None
+        tmp_dir = Path(tempfile.mkdtemp(prefix="hetaira-filter-")) if owns_dir else work_dir
+        assert tmp_dir is not None
+        suffix = _upload_suffix(filename) or (
+            source.suffix.lower() if isinstance(source, Path) else ""
+        )
+        incoming = tmp_dir / f"upload{suffix}"
+        try:
+            if isinstance(source, Path):
+                if source.is_dir():
+                    incoming = tmp_dir / "upload_dir"
+                    shutil.copytree(source, incoming)
+                else:
+                    shutil.copyfile(source, incoming)
+            else:
+                with incoming.open("wb") as out_fh:
+                    shutil.copyfileobj(source, out_fh)
+            excluded = list_excluded_ids(self.session)
+            if not excluded:
+                return incoming
+            detected = platform if platform not in {None, "", "auto"} else None
+            if detected is None:
+                detected = detect_export_platform(incoming)
+            if detected in {"telegram_html", "whatsapp"}:
+                raise ExportFilterError(HTML_OR_WHATSAPP)
+            filtered = tmp_dir / f"filtered{suffix or '.json'}"
+            write_without_people(incoming, filtered, excluded)
+            incoming.unlink(missing_ok=True)
+            return filtered
+        except Exception:
+            if owns_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+    def store_export(
+        self,
+        source: Path | BinaryIO,
+        platform: str | None,
+        store: ContentAddressedStore,
+        *,
+        filename: str = "",
+    ) -> StoredObject:
+        """Filter the upload when needed and put only the stored file into the object store."""
+        tmp_dir = Path(tempfile.mkdtemp(prefix="hetaira-store-"))
+        try:
+            filtered = self.filter_export(
+                source, platform, filename=filename, work_dir=tmp_dir
+            )
+            if filtered.is_dir():
+                return store.put_directory(filtered)
+            with filtered.open("rb") as handle:
+                return store.put_stream(handle)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def import_object(
         self,
@@ -200,7 +305,56 @@ class ImportService:
         )
         self.session.add(import_run)
         self.session.commit()
-        return self._execute(import_run, interrupt_after=interrupt_after)
+        try:
+            return self._execute(import_run, interrupt_after=interrupt_after)
+        except TimeBasisConflictError:
+            self._drop_refused_run(import_run.id, stored)
+            raise
+
+    def _check_time_basis(self, corpus_id: str, basis: TimeBasis) -> None:
+        assumption = Message.source_timezone_assumption
+        other_clock = (
+            or_(assumption.is_(None), assumption != UNIX_UTC)
+            if basis == "exact"
+            else assumption == UNIX_UTC
+        )
+        conflict = self.session.scalar(
+            select(Message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.corpus_id == corpus_id,
+                Conversation.platform.in_(_TELEGRAM_PLATFORMS),
+                other_clock,
+            )
+            .limit(1)
+        )
+        if conflict is not None:
+            raise TimeBasisConflictError
+
+    def _drop_refused_run(self, run_id: str, stored: StoredObject) -> None:
+        self.session.rollback()
+        run = self.session.get(ImportRun, run_id)
+        if run is not None and not run.processed_messages:
+            self.session.delete(run)
+            self.session.commit()
+        self.discard_unused_object(stored)
+
+    def discard_unused_object(self, stored: StoredObject) -> None:
+        """Delete a stored export that no import run or source artifact refers to."""
+        path = str(stored.path)
+        used = self.session.scalar(
+            select(ImportRun.id)
+            .where(or_(ImportRun.source_hash == stored.sha256, ImportRun.object_path == path))
+            .limit(1)
+        ) or self.session.scalar(
+            select(SourceArtifact.id)
+            .where(
+                or_(SourceArtifact.sha256 == stored.sha256, SourceArtifact.object_path == path)
+            )
+            .limit(1)
+        )
+        if used is None:
+            stored.path.unlink(missing_ok=True)
 
     def resume_import(
         self, import_run_id: str, *, interrupt_after: int | None = None
@@ -214,6 +368,8 @@ class ImportService:
             return self._result(import_run)
         if import_run.status not in {"running", "interrupted", "failed"}:
             raise ValueError(f"import run cannot resume from status {import_run.status}")
+        if excluded_after(self.session, import_run.created_at):
+            raise ImportResumeConflict(RESUME_AFTER_EXCLUSION)
         artifact_path = Path(import_run.object_path)
         if not artifact_path.is_file():
             raise FileNotFoundError("content-addressed source artifact is missing")
@@ -238,6 +394,13 @@ class ImportService:
         parsed_metadata = parser.metadata(stored_path)
         external_conversation_id = parsed_metadata.external_id
         try:
+            if import_run.platform in _TELEGRAM_PLATFORMS:
+                basis: TimeBasis = (
+                    telegram_time_basis(stored_path)
+                    if import_run.platform == "telegram"
+                    else "local"
+                )
+                self._check_time_basis(corpus.id, basis)
             conversation = self._conversation(
                 corpus,
                 import_run.platform,
@@ -488,6 +651,8 @@ class ImportService:
     ) -> tuple[Participant | None, bool]:
         if external_id is None:
             return None, False
+        if external_id in list_excluded_ids(self.session):
+            raise ImportExcludedPerson(EXCLUDED_PERSON_IMPORT)
         identity_key = external_id or display_name
         placeholder_names_cf = {
             "deleted account",
@@ -796,9 +961,13 @@ class ImportService:
         )
         self.session.add(import_run)
         self.session.commit()
-        return self._execute_merged(
-            import_run, merge_result, interrupt_after=interrupt_after
-        )
+        try:
+            return self._execute_merged(
+                import_run, merge_result, interrupt_after=interrupt_after
+            )
+        except TimeBasisConflictError:
+            self._drop_refused_run(import_run.id, stored)
+            raise
 
     def _conversation_matches_merge(
         self,
@@ -987,6 +1156,10 @@ class ImportService:
             raise LookupError("import corpus not found")
         manifest_dict = merge_result.manifest.to_dict()
         try:
+            exact = bool(merge_result.messages) and all(
+                rec.source_timezone_assumption == UNIX_UTC for rec in merge_result.messages
+            )
+            self._check_time_basis(corpus.id, "exact" if exact else "local")
             conversation = self._resolve_merged_conversation(corpus, merge_result)
             import_run.conversation_id = conversation.id
             self.session.commit()

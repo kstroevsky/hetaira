@@ -38,17 +38,23 @@ from .selectors import resolve_corpus_snapshot
 VALID_ACCOUNT_LINK_KINDS = frozenset({"same_person_confirmed", "same_person_suspected"})
 
 
-def active_linked_clusters(session: Session, corpus_id: str) -> dict[str, set[str]]:
-    """Return participant_id -> connected-component set of active same-person linked accounts."""
-    rows = session.execute(
-        select(
-            ParticipantAccountLink.participant_a_id,
-            ParticipantAccountLink.participant_b_id,
-        ).where(
-            ParticipantAccountLink.corpus_id == corpus_id,
-            ParticipantAccountLink.status == "active",
-        )
-    ).all()
+def active_linked_clusters(
+    session: Session, corpus_id: str, *, kinds: frozenset[str] | None = None
+) -> dict[str, set[str]]:
+    """Return participant_id -> connected-component set of active same-person linked accounts.
+
+    ``kinds`` limits the links to these relation kinds; by default every active link counts.
+    """
+    query = select(
+        ParticipantAccountLink.participant_a_id,
+        ParticipantAccountLink.participant_b_id,
+    ).where(
+        ParticipantAccountLink.corpus_id == corpus_id,
+        ParticipantAccountLink.status == "active",
+    )
+    if kinds is not None:
+        query = query.where(ParticipantAccountLink.relation_kind.in_(sorted(kinds)))
+    rows = session.execute(query).all()
     if not rows:
         return {}
     adj: dict[str, set[str]] = {}
@@ -185,6 +191,7 @@ class ParticipantIdentityService:
                 SnapshotMessageRevision.snapshot_id == snapshot.id,
                 Conversation.corpus_id == corpus_id,
                 Message.sender_id.is_not(None),
+                Message.message_type != "service",
             )
             .group_by(Message.sender_id)
         ).all()
@@ -608,6 +615,7 @@ class ParticipantIdentityService:
                 SnapshotMessageRevision.snapshot_id == snapshot.id,
                 Conversation.corpus_id == corpus_id,
                 Message.sender_id.is_not(None),
+                Message.message_type != "service",
             )
             .group_by(Message.sender_id)
         ).all()

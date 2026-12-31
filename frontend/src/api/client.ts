@@ -29,6 +29,9 @@ import type {
   EmbeddingIndexJob,
   EmbeddingStatusResponse,
   EvidenceSetRead,
+  ExcludedPerson,
+  ExcludedPersonAddResult,
+  ExcludedPersonPlaces,
   GroupPortraitResponse,
   ImportPlatform,
   ImportResult,
@@ -37,6 +40,16 @@ import type {
   LocalSemanticSearchResponse,
   MergeImportResult,
   MessageItem,
+  OwnerCopyRead,
+  OwnerGoalKind,
+  OwnerGoalRead,
+  OwnerPersonRead,
+  OwnerProfileLookup,
+  OwnerProfileRead,
+  OwnerProfileWrite,
+  OwnerReportRead,
+  OwnerStepRead,
+  OwnerStepUpdate,
   ParticipantAccountLinkCreatePayload,
   ParticipantAccountLinkItem,
   ParticipantAccountLinkRevokePayload,
@@ -704,17 +717,21 @@ export function fetchMicroscope(messageId: string, signal?: AbortSignal): Promis
   return request(`/api/messages/${messageId}/microscope`, signal ? { signal } : undefined)
 }
 
-export function uploadExport(
+export async function uploadExport(
   corpusId: string,
   platform: ImportPlatform,
   file: File,
 ): Promise<ImportResult> {
   const data = new FormData()
   data.append('file', file)
-  return request(`/api/corpora/${encodeURIComponent(corpusId)}/imports/${platform}`, {
-    method: 'POST',
-    body: data,
-  })
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/imports/${platform}`,
+    {
+      method: 'POST',
+      body: data,
+    },
+  )
+  return parseJsonOrConflict(response)
 }
 
 export async function uploadMergedExports(
@@ -2053,4 +2070,226 @@ export function evaluateChronologicalManifest(
     `/api/chronological-evaluation-manifests/${encodeURIComponent(manifestId)}/evaluate`,
     { method: 'POST' },
   )
+}
+
+export function fetchExcludedPeople(signal?: AbortSignal): Promise<ExcludedPerson[]> {
+  return request('/api/excluded-people', signal ? { signal } : undefined)
+}
+
+export async function addExcludedPerson(payload: {
+  participant_id?: string
+  external_id?: string
+}): Promise<ExcludedPersonAddResult> {
+  const response = await fetch('/api/excluded-people', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrConflict(response)
+}
+
+export async function deleteExcludedPerson(personId: string): Promise<void> {
+  const response = await fetch(`/api/excluded-people/${encodeURIComponent(personId)}`, {
+    method: 'DELETE',
+  })
+  if (response.status === 204) return
+  await parseJsonOrConflict(response)
+}
+
+export function fetchExcludedPersonPlaces(
+  personId: string,
+  signal?: AbortSignal,
+): Promise<ExcludedPersonPlaces> {
+  return request(
+    `/api/excluded-people/${encodeURIComponent(personId)}/places`,
+    signal ? { signal } : undefined,
+  )
+}
+
+export function markExcludedPersonChecked(
+  personId: string,
+  corpusId: string,
+): Promise<ExcludedPersonPlaces> {
+  return request(`/api/excluded-people/${encodeURIComponent(personId)}/checked`, {
+    method: 'POST',
+    body: JSON.stringify({ corpus_id: corpusId }),
+  })
+}
+
+export class AssistantRequestError extends Error {
+  code: string
+  status: number
+  suggestedIgnored: OwnerPersonRead[]
+
+  constructor(message: string, status: number, code = '', suggestedIgnored: OwnerPersonRead[] = []) {
+    super(message)
+    this.name = 'AssistantRequestError'
+    this.code = code
+    this.status = status
+    this.suggestedIgnored = suggestedIgnored
+  }
+}
+
+function assistantBase(corpusId: string): string {
+  return `/api/corpora/${encodeURIComponent(corpusId)}/assistant`
+}
+
+function readSuggestedIgnored(detail: unknown): OwnerPersonRead[] {
+  if (!detail || typeof detail !== 'object' || !('suggested_ignored' in detail)) return []
+  const rows = (detail as { suggested_ignored?: unknown }).suggested_ignored
+  if (!Array.isArray(rows)) return []
+  return rows.filter(
+    (row): row is OwnerPersonRead =>
+      Boolean(row) &&
+      typeof row === 'object' &&
+      typeof (row as OwnerPersonRead).participant_id === 'string' &&
+      typeof (row as OwnerPersonRead).display_name === 'string',
+  )
+}
+
+async function assistantRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const response = await fetch(url, init ? { ...init, headers } : undefined)
+  if (response.status === 204) return undefined as T
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`
+    let code = ''
+    let suggestedIgnored: OwnerPersonRead[] = []
+    try {
+      const parsed = (await response.json()) as {
+        detail?:
+          | { code?: string; message?: string; suggested_ignored?: unknown }
+          | string
+          | Array<{ loc?: Array<string | number>; msg?: string }>
+      }
+      if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+        const formatted = parsed.detail
+          .map((item) => {
+            const loc = Array.isArray(item.loc) ? item.loc.join('.') : ''
+            const msg = typeof item.msg === 'string' ? item.msg : ''
+            return loc && msg ? `${loc}: ${msg}` : msg || loc
+          })
+          .filter(Boolean)
+          .join('; ')
+        if (formatted) message = formatted
+      } else if (parsed.detail && typeof parsed.detail === 'object' && !Array.isArray(parsed.detail)) {
+        if (typeof parsed.detail.message === 'string' && parsed.detail.message) {
+          message = parsed.detail.message
+        }
+        if (typeof parsed.detail.code === 'string') code = parsed.detail.code
+        suggestedIgnored = readSuggestedIgnored(parsed.detail)
+      } else if (typeof parsed.detail === 'string') {
+        message = parsed.detail
+      }
+    } catch {
+      const text = await response.text().catch(() => '')
+      if (text) message = text
+    }
+    throw new AssistantRequestError(message, response.status, code, suggestedIgnored)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function fetchOwnerProfile(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<OwnerProfileLookup> {
+  try {
+    const profile = await assistantRequest<OwnerProfileRead>(
+      `${assistantBase(corpusId)}/profile`,
+      signal ? { signal } : undefined,
+    )
+    return { kind: 'ready', profile }
+  } catch (error) {
+    if (error instanceof AssistantRequestError && error.code === 'assistant_profile_missing') {
+      return { kind: 'missing', suggested_ignored: error.suggestedIgnored }
+    }
+    throw error
+  }
+}
+
+export function saveOwnerProfile(
+  corpusId: string,
+  payload: OwnerProfileWrite,
+): Promise<OwnerProfileRead> {
+  return assistantRequest(`${assistantBase(corpusId)}/profile`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteOwnerProfile(corpusId: string): Promise<void> {
+  return assistantRequest(`${assistantBase(corpusId)}/profile`, { method: 'DELETE' })
+}
+
+export function copyOwnerAssistant(corpusId: string, oldCorpusId: string): Promise<OwnerCopyRead> {
+  return assistantRequest(`${assistantBase(corpusId)}/copy-from`, {
+    method: 'POST',
+    body: JSON.stringify({ old_corpus_id: oldCorpusId }),
+  })
+}
+
+export function fetchOwnerReport(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<OwnerReportRead> {
+  const suffix = snapshotId ? `?snapshot_id=${encodeURIComponent(snapshotId)}` : ''
+  return assistantRequest(`${assistantBase(corpusId)}/report${suffix}`, signal ? { signal } : undefined)
+}
+
+export function fetchOwnerGoals(corpusId: string, signal?: AbortSignal): Promise<OwnerGoalRead[]> {
+  return assistantRequest(`${assistantBase(corpusId)}/goals`, signal ? { signal } : undefined)
+}
+
+export function createOwnerGoal(
+  corpusId: string,
+  payload: { kind: OwnerGoalKind; text?: string | null },
+): Promise<OwnerGoalRead> {
+  return assistantRequest(`${assistantBase(corpusId)}/goals`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function closeOwnerGoal(corpusId: string, goalId: string): Promise<OwnerGoalRead> {
+  return assistantRequest(`${assistantBase(corpusId)}/goals/${encodeURIComponent(goalId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'closed' }),
+  })
+}
+
+export function planOwnerSteps(
+  corpusId: string,
+  payload: { goal_id: string; snapshot_id?: string | null; shared_work_text?: string | null },
+): Promise<OwnerStepRead[]> {
+  return assistantRequest(`${assistantBase(corpusId)}/steps/plan`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchOwnerSteps(
+  corpusId: string,
+  limit = 30,
+  signal?: AbortSignal,
+): Promise<OwnerStepRead[]> {
+  return assistantRequest(
+    `${assistantBase(corpusId)}/steps?limit=${encodeURIComponent(String(limit))}`,
+    signal ? { signal } : undefined,
+  )
+}
+
+export function updateOwnerStep(
+  corpusId: string,
+  stepId: string,
+  payload: OwnerStepUpdate,
+): Promise<OwnerStepRead> {
+  return assistantRequest(`${assistantBase(corpusId)}/steps/${encodeURIComponent(stepId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
 }

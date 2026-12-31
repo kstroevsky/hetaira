@@ -762,6 +762,97 @@ describe('Group Portrait replies over time', () => {
   })
 })
 
+describe('Group Portrait newcomers without a reply', () => {
+  const show = async (portrait: GroupPortraitResponse) => {
+    const onOpenSourceAnchor = vi.fn()
+    const onPinEvidence = vi.fn()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(portrait))
+    renderWithQuery(
+      <GroupPortraitPanel
+        corpusId="corpus-1"
+        snapshotId="snap-1"
+        lens=""
+        onOpenSourceAnchor={onOpenSourceAnchor}
+        onNavigatePlacement={vi.fn()}
+        onPinEvidence={onPinEvidence}
+      />,
+    )
+    expect(await loadedPortrait()).toBeVisible()
+    return { onOpenSourceAnchor, onPinEvidence }
+  }
+
+  it('lists the newcomers and opens their first message', async () => {
+    const portrait = makeGroupPortrait()
+    const entries = portrait.cultural_and_social_entries
+    const opening = {
+      ...entries.first_observed_welcomes[0].opening_turn,
+      message_id: 'm-new',
+      revision_id: 'r-new',
+      sender_id: 'p-new',
+      sender_name: 'Олег',
+      sent_at: '2025-05-02T12:00:00+00:00',
+      reply_count: 0,
+      excerpt: 'Здравствуйте, я здесь впервые',
+      source_anchor: { corpus_id: 'corpus-1', snapshot_id: 'snap-1', message_id: 'm-new', revision_id: 'r-new' },
+    }
+    Object.assign(entries, {
+      newcomers_without_reply: [
+        {
+          participant_id: 'p-new',
+          participant_name: 'Олег',
+          first_message_at: opening.sent_at,
+          messages_in_first_7_days: 3,
+          opening_turn: opening,
+        },
+      ],
+      newcomers_total: 6,
+      newcomers_answered_within_24h: 3,
+      newcomers_outcome_unknown: 1,
+    })
+    const { onOpenSourceAnchor, onPinEvidence } = await show(portrait)
+
+    expect(screen.getByText('2 из 6 не получили ответа за 24 часа')).toBeVisible()
+    openRow('Новички без ответа')
+    expect(screen.getByText(/Ответ за 24 часа получили 3, исход неизвестен у 1\./)).toBeVisible()
+    expect(screen.getByText('Показаны самые недавние: 1 из 2.')).toBeVisible()
+    expect(
+      screen.getByText('Считаются только ответы кнопкой «Ответить». Дата вступления неизвестна: взято первое сообщение.'),
+    ).toBeVisible()
+    const row = screen.getByText('Здравствуйте, я здесь впервые').closest('li')!
+    expect(row).toHaveTextContent('Олег')
+    expect(row).toHaveTextContent('с 02.05.2025, 3 реплики за первые 7 дней')
+    const [open, pin] = Array.from(row.querySelectorAll('button'))
+    fireEvent.click(open)
+    expect(onOpenSourceAnchor).toHaveBeenLastCalledWith({
+      corpusId: 'corpus-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-new',
+      revisionId: 'r-new',
+    })
+    fireEvent.click(pin)
+    expect(onPinEvidence).toHaveBeenCalledWith(expect.objectContaining({ message_id: 'm-new' }))
+  })
+
+  it('says so when every newcomer got a reply', async () => {
+    const portrait = makeGroupPortrait()
+    Object.assign(portrait.cultural_and_social_entries, {
+      newcomers_without_reply: [],
+      newcomers_total: 2,
+      newcomers_answered_within_24h: 2,
+      newcomers_outcome_unknown: 0,
+    })
+    await show(portrait)
+    openRow('Новички без ответа')
+    expect(screen.getByText('Таких новичков в этом снимке нет.')).toBeVisible()
+  })
+
+  it('stays usable with a portrait cached before newcomers were counted', async () => {
+    await show(makeGroupPortrait())
+    expect(screen.queryByText('Новички без ответа')).toBeNull()
+    expect(screen.getByText('Первые реплики', { selector: 'summary, summary b' })).toBeVisible()
+  })
+})
+
 describe('Group Portrait headline', () => {
   const headline = async (
     after: { eligible: number; confirmed: number; unresolved: number },

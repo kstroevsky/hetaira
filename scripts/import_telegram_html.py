@@ -15,8 +15,10 @@ def import_export(directory: Path, corpus_name: str, object_root: Path) -> dict:
     if not directory.is_dir():
         raise SystemExit(f"Telegram export directory not found: {directory}")
     store = ContentAddressedStore(object_root)
-    stored = store.put_directory(directory)
     with SessionLocal() as session:
+        stored = ImportService(session).store_export(
+            directory, "telegram_html", store, filename=directory.name
+        )
         corpus = session.scalar(select(Corpus).where(Corpus.name == corpus_name))
         if corpus is None:
             corpus = Corpus(

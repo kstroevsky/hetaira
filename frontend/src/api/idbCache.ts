@@ -15,7 +15,8 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query'
  */
 
 const DB_NAME = 'hetaira-query-cache-v1'
-const DB_VERSION = 1
+// Raise this when the server computes cached projections differently; an upgrade empties both stores.
+const DB_VERSION = 2
 const ENTRIES_STORE = 'entries'
 const EPOCHS_STORE = 'corpus_epochs'
 const CHANNEL_NAME = 'hetaira-cache-sync-v1'
@@ -68,9 +69,13 @@ function openCacheDb(): Promise<IDBDatabase | null> {
           const store = db.createObjectStore(ENTRIES_STORE, { keyPath: 'keyHash' })
           store.createIndex('by_corpus', 'corpusId', { unique: false })
           store.createIndex('by_updated', 'updatedAt', { unique: false })
+        } else {
+          req.transaction?.objectStore(ENTRIES_STORE).clear()
         }
         if (!db.objectStoreNames.contains(EPOCHS_STORE)) {
           db.createObjectStore(EPOCHS_STORE, { keyPath: 'corpusId' })
+        } else {
+          req.transaction?.objectStore(EPOCHS_STORE).clear()
         }
       }
       req.onsuccess = () => resolve(req.result)

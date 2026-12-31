@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -1780,3 +1780,255 @@ class ContinuingThreadLinkReviewRequest(BaseModel):
     reason: str = ""
     expected_version: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ExcludedPersonCreate(BaseModel):
+    participant_id: str | None = Field(default=None, max_length=36)
+    external_id: str | None = Field(default=None, max_length=240)
+
+
+class ExcludedPersonRead(BaseModel):
+    id: str
+    external_id: str
+    created_at: datetime
+    checked_corpus_ids: list[str] = Field(default_factory=list)
+
+
+class ExcludedPersonAddRead(BaseModel):
+    stored: list[ExcludedPersonRead]
+    skipped: list[str] = Field(default_factory=list)
+
+
+class ExcludedPersonPlaceRead(BaseModel):
+    corpus_id: str
+    corpus_name: str
+    message_count: int
+    cannot_verify: bool
+    cannot_verify_note: str | None = None
+    checked: bool
+    is_date_slice: bool
+
+
+class ExcludedPersonPlacesRead(BaseModel):
+    id: str
+    external_id: str
+    places: list[ExcludedPersonPlaceRead]
+    finished: bool
+    incomplete_reason: str | None = None
+
+
+class ExcludedPersonCheckedCreate(BaseModel):
+    corpus_id: str = Field(min_length=1, max_length=36)
+
+
+OwnerId = Annotated[str, Field(min_length=1, max_length=36, pattern=r"^[^\x00]+$")]
+OwnerGoalKind = Literal["known_by_more", "helpful", "admin_path", "welcome_people", "custom"]
+OwnerStepKind = Literal[
+    "reply_someone_new", "answer_and_ask", "welcome_newcomer", "invite_by_name", "shared_work"
+]
+OwnerStepState = Literal["proposed", "accepted", "done", "skipped"]
+
+
+class OwnerPersonRead(BaseModel):
+    participant_id: str
+    display_name: str
+
+
+class OwnerProfileWrite(BaseModel):
+    participant_id: OwnerId
+    include_linked_accounts: bool = True
+    ignored_participant_ids: list[OwnerId] = Field(default_factory=list, max_length=500)
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+
+
+class OwnerProfileRead(BaseModel):
+    id: str
+    corpus_id: str
+    participant_id: str
+    display_name: str | None
+    include_linked_accounts: bool
+    ignored_participant_ids: list[str]
+    ignored_participants: list[OwnerPersonRead]
+    timezone: str
+    suggested_ignored: list[OwnerPersonRead]
+    created_at: datetime
+    updated_at: datetime
+
+
+class OwnerCopyCreate(BaseModel):
+    old_corpus_id: OwnerId
+
+
+class OwnerCopyRead(BaseModel):
+    profiles: int
+    goals: int
+    steps: int
+    account_links: int
+    skipped_account_links: int
+    skipped_people: int
+
+
+class OwnerGoalCreate(BaseModel):
+    kind: OwnerGoalKind
+    text: str | None = Field(default=None, max_length=500)
+
+
+class OwnerGoalUpdate(BaseModel):
+    status: Literal["active", "closed"]
+
+
+class OwnerGoalRead(BaseModel):
+    id: str
+    corpus_id: str
+    kind: OwnerGoalKind
+    text: str | None
+    status: Literal["active", "closed"]
+    closed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OwnerPlanCreate(BaseModel):
+    goal_id: OwnerId
+    snapshot_id: OwnerId | None = None
+    shared_work_text: str | None = Field(default=None, max_length=200)
+
+
+class OwnerStepUpdate(BaseModel):
+    state: OwnerStepState | None = None
+    chosen_participant_id: OwnerId | None = None
+    note: str | None = Field(default=None, max_length=500)
+    shared_work_text: str | None = Field(default=None, max_length=200)
+
+
+class OwnerReasonRead(BaseModel):
+    text: str
+    kind: Literal["chat", "study", "caution"]
+    numbers: dict[str, float | int] = Field(default_factory=dict)
+
+
+class OwnerStepRead(BaseModel):
+    id: str
+    corpus_id: str
+    goal_id: str
+    week_start: date
+    kind: OwnerStepKind
+    snapshot_id: str | None
+    if_text: str
+    then_text: str
+    shared_work_text: str | None
+    reasons: list[OwnerReasonRead]
+    candidates: list[OwnerPersonRead]
+    chosen_participant_id: str | None
+    state: OwnerStepState
+    note: str | None
+    decided_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OwnerWarningRead(BaseModel):
+    code: str
+    text: str
+
+
+class OwnerValueRead(BaseModel):
+    value: float | int | None
+    count: int
+    cases: int | None
+
+
+class OwnerGroupRead(BaseModel):
+    median: float
+    q1: float
+    q3: float
+    people: int
+
+
+class OwnerMeasureRead(BaseModel):
+    key: str
+    label: str
+    mine: OwnerValueRead
+    earlier: OwnerValueRead
+    group: OwnerGroupRead | None
+    group_note: str | None
+
+
+class OwnerPositionRead(BaseModel):
+    measures: list[OwnerMeasureRead]
+    group_size: int
+    group_note: str | None
+
+
+class OwnerCountRead(BaseModel):
+    count: int
+    cases: int
+
+
+class OwnerPatternEffectRead(BaseModel):
+    effect: float
+    low: float
+    high: float
+    mine: OwnerCountRead
+
+
+class OwnerPatternKindRead(BaseModel):
+    kind: str
+    label: str
+    messages: int
+    effects: dict[Literal["reaction", "reply"], OwnerPatternEffectRead]
+
+
+class OwnerPatternRead(BaseModel):
+    note: str
+    people: int
+    messages: int
+    kinds: list[OwnerPatternKindRead]
+
+
+class OwnerCommunityWindowRead(BaseModel):
+    start: datetime
+    end: datetime
+    people_who_wrote: int
+    top_ten_share: OwnerValueRead
+    newcomers: int
+    newcomers_answered: OwnerValueRead
+    newcomers_unknown: int
+    new_in_core: int
+    core_history_complete: bool
+
+
+class OwnerCommunityRead(BaseModel):
+    current: OwnerCommunityWindowRead | None
+    earlier: OwnerCommunityWindowRead | None
+    newcomer_note: str | None = None
+    goal: str
+
+
+class OwnerTrendWeekRead(BaseModel):
+    start: datetime
+    end: datetime
+    people_who_replied_to_me: int
+    people_i_replied_to: int
+    questions_answered_first: int
+
+
+class OwnerTrendRead(BaseModel):
+    weeks: list[OwnerTrendWeekRead]
+    note: str
+
+
+class OwnerReportRead(BaseModel):
+    archive_last_message_at: datetime | None
+    archive_age_days: int | None
+    corpus_id: str
+    snapshot_id: str
+    window_days: int
+    warnings: list[OwnerWarningRead]
+    replay_available: bool
+    position: OwnerPositionRead
+    pattern: OwnerPatternRead
+    community: OwnerCommunityRead
+    trend: OwnerTrendRead
+    notes: list[str]

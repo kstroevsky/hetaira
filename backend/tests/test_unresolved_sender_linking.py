@@ -356,7 +356,7 @@ def test_list_and_link_unresolved_senders_with_audit_and_invalidation(db_session
     portrait_resp = client.get(f"/api/corpora/{a['corpus_id']}/group-portrait")
     assert portrait_resp.status_code == 200
     cov = portrait_resp.json()["coverage"]
-    assert cov["unresolved_sender_messages"] == 3  # 1 Петр + 1 Deleted Account + 1 service
+    assert cov["unresolved_sender_messages"] == 2  # 1 Петр + 1 Deleted Account; no service row
     assert cov["resolved_sender_messages"] == 5  # 2 initial + 3 linked
     participants_table = portrait_resp.json()["attention_and_roles"]["participants"]
     elena_row = next(r for r in participants_table if r["participant_id"] == a["elena_id"])

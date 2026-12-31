@@ -1,15 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { Suspense, useDeferredValue, useMemo, useState } from 'react'
 
 import { fetchCorpusParticipants, fetchLiveClaims } from '../api/client'
 import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type {
+  Corpus,
   EvidenceBasketItem,
   InterpretationLens,
   LiveClaimsResponse,
   MessageItem,
   SavedInvestigationRead,
 } from '../api/types'
+import { LazyOwnerPlanPanel } from '../lazyViews'
+import { LazyViewBoundary } from './ui/LazyViewBoundary'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { ClaimList, ClaimSection } from './ClaimSection'
 import { ParticipantPortraitPanel } from './ParticipantPortraitPanel'
@@ -179,6 +182,10 @@ type PeopleInvestigationsViewProps = {
   messages?: MessageItem[]
   hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
+  corpora?: Corpus[]
+  planOpen?: boolean
+  suggestedOwnerId?: string
+  onPlanOpenChange?: (open: boolean, suggestedOwnerId?: string) => void
 }
 
 export function PeopleInvestigationsView({
@@ -197,7 +204,22 @@ export function PeopleInvestigationsView({
   messages,
   hasWorkspaceMessages = false,
   onOpenMessage,
+  corpora = [],
+  planOpen = false,
+  suggestedOwnerId,
+  onPlanOpenChange,
 }: PeopleInvestigationsViewProps) {
+  const [localPlanOpen, setLocalPlanOpen] = useState(false)
+  const [localSuggestedOwnerId, setLocalSuggestedOwnerId] = useState<string | undefined>()
+  const planVisible = onPlanOpenChange ? planOpen : localPlanOpen
+  const planOwnerId = onPlanOpenChange ? suggestedOwnerId : localSuggestedOwnerId
+  const setPlanVisible = (open: boolean, ownerId?: string) => {
+    if (onPlanOpenChange) onPlanOpenChange(open, ownerId)
+    else {
+      setLocalPlanOpen(open)
+      setLocalSuggestedOwnerId(ownerId)
+    }
+  }
   // Prefer lightweight cached /participants roster; fall back to /live-claims only when absent.
   const participantsQuery = useQuery({
     queryKey: ['corpus-participants', corpusId, snapshotId ?? ''],
@@ -289,6 +311,14 @@ export function PeopleInvestigationsView({
         <h2>
           Участники {rosterIsSuccess ? <small>{participants.length}</small> : null}
         </h2>
+        <button
+          type="button"
+          className="vw-btn"
+          aria-pressed={planVisible}
+          onClick={() => setPlanVisible(!planVisible)}
+        >
+          Мой план
+        </button>
         {participants.length > 3 ? (
           <ListSearch
             label="Фильтр участников"
@@ -359,7 +389,19 @@ export function PeopleInvestigationsView({
       </div>
 
       <div className="vw-main">
-        {effectiveSubjectId ? (
+        {planVisible ? (
+          <LazyViewBoundary resetKey={`${corpusId}:owner-plan`}>
+            <Suspense fallback={<SkeletonDetail label="Загружаем план…" />}>
+              <LazyOwnerPlanPanel
+                corpusId={corpusId}
+                snapshotId={snapshotId}
+                corpora={corpora}
+                suggestedParticipantId={planOwnerId}
+                onClose={() => setPlanVisible(false)}
+              />
+            </Suspense>
+          </LazyViewBoundary>
+        ) : effectiveSubjectId ? (
           <ParticipantPortraitPanel
             key={`${corpusId}:${effectiveSubjectId}`}
             corpusId={corpusId}
@@ -373,6 +415,7 @@ export function PeopleInvestigationsView({
             messages={messages}
             hasWorkspaceMessages={hasWorkspaceMessages}
             onOpenMessage={onOpenMessage}
+            onMarkAsMe={() => setPlanVisible(true, effectiveSubjectId)}
           >
             <ClaimSection
               label="Живые выводы об участнике"

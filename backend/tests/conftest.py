@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 os.environ["PROMETHEUS_SEED_DEMO"] = "false"
 os.environ["PROMETHEUS_WARM_UP_PORTRAITS"] = "false"
+os.environ["PROMETHEUS_ASSISTANT_REPLAY_PATH"] = str(Path(__file__).parent / "no-replay.json")
 
 from prometheus_observatory import models  # noqa: E402,F401
 from prometheus_observatory.database import Base, create_configured_engine  # noqa: E402

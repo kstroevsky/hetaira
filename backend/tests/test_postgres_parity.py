@@ -1131,3 +1131,47 @@ def test_postgres_read_epochs_do_not_lock_mid_transaction_or_deadlock_imports() 
             assert ep2 is not None and ep2.base_seq >= 2
     finally:
         engine.dispose()
+
+
+def test_postgres_owner_assistant_tables() -> None:
+    from test_owner_assistant_tables import _assert_round_trip
+
+    _assert_round_trip(_postgres_url())
+
+
+def test_postgres_excluded_people_migration() -> None:
+    from test_excluded_people import _assert_excluded_people_round_trip
+
+    _assert_excluded_people_round_trip(_postgres_url())
+
+
+def test_postgres_owner_report(tmp_path: Path) -> None:
+    import test_owner_assistant as service_cases
+    import test_owner_assistant_api as api_cases
+    import test_owner_report as cases
+
+    url = _postgres_url()
+    _alembic(url, "upgrade", "head")
+    engine = create_configured_engine(url)
+    try:
+        for case in (
+            cases.test_position_counts_by_hand,
+            cases.test_left_out_senders_and_linked_accounts,
+            cases.test_reactions_come_from_the_snapshot,
+            cases.test_community_signs,
+            cases.test_pattern_in_the_report,
+            service_cases.test_planning_is_stable_and_capped,
+            service_cases.test_new_partner_names_follow_the_replay,
+            service_cases.test_invited_people_rest_for_sixty_days,
+            service_cases.test_copy_from_carries_the_plan_over,
+            api_cases.test_assistant_routes,
+            api_cases.test_assistant_route_errors,
+        ):
+            with engine.begin() as connection:
+                connection.execute(text("TRUNCATE TABLE corpora, excluded_people CASCADE"))
+            with Session(engine, expire_on_commit=False) as session:
+                case(session, tmp_path)
+        with engine.begin() as connection:
+            connection.execute(text("TRUNCATE TABLE corpora, excluded_people CASCADE"))
+    finally:
+        engine.dispose()

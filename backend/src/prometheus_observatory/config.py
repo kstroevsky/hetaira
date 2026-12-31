@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     app_name: str = "Prometheus Observatory"
     database_url: str = "sqlite:///./backend/data/prometheus.db"
     object_store: Path = Path("./backend/data/objects")
+    assistant_replay_path: Path = Path("./backend/data/assistant_replay.json")
     seed_demo: bool = True
     warm_up_portraits: bool = True
     cors_origins: str = "http://localhost:5173"

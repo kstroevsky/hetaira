@@ -21,10 +21,13 @@ hetaira/
       investigations.py                 # P1.5 evidence sets, Kitagawa/bounds, revisions, P2.1 refresh
       atlas.py                          # P0.4 continuing threads, P1.3 relationship atlas, P1.4 ideas
       portraits.py                      # P1.1 group portrait, P1.2 bidirectional participant portraits
+      owner_assistant.py / owner_report.py # private owner plan: profile, goals, steps, weekly report
       observation.py / opportunities.py # observation windows, source completeness, exposure sets
       identity.py / semantic_identity.py# source-backed participant identity & semantic equivalence
       analyzer.py / conversation_graph.py / linguistic_analysis.py / reasoning_graph.py / ...
       model_gateway.py                  # loopback-only, zero-cost local model boundary
+    src/chat_rules/                     # shared pure rules: questions, talks, digest, excerpts
+    src/community_bot/                  # public bot process; no archive, no MCP, no database URL
     tests/                              # pytest unit, SQLite integration, live PG18 parity & migration replay
   frontend/
     AGENTS.md
@@ -46,6 +49,7 @@ hetaira/
 3. Frontend components consume typed DTOs from `frontend/src/api/client.ts` and never re-implement statistical decompositions, missingness bounds, identity resolution, or corpus-scoping logic in the browser.
 4. No circular imports between services; shared pure helpers (e.g., canonical hashing, UTC coercion, text normalization in `text.py`) belong in leaf utilities.
 5. `model_gateway.py` enforces a strict literal-loopback, zero-cost policy. Models propose structured artifacts only; they never hold DB, shell, or network write authority.
+6. `community_bot` may import only the standard library, `httpx`, `pydantic`, `pydantic_settings` and `chat_rules`. `chat_rules` may import only the standard library. `prometheus_observatory` must not import `community_bot`. Live chat messages never flow into Hetaira.
 
 ---
 
@@ -64,8 +68,12 @@ hetaira/
 | P1.5 Shared EvidenceSet, Kitagawa/Bounds Comparisons, Revisions, Challenges & P2.1 Refresh/Diff | `backend/src/prometheus_observatory/investigations.py`, `frontend/src/components/InvestigationsWorkspace.tsx`, `SharedInterpretationCard.tsx`, `InvestigationComposerModal.tsx` |
 | Participant identity & semantic identity | `backend/src/prometheus_observatory/identity.py`, `semantic_identity.py`, `frontend/src/components/ParticipantIdentityPopover.tsx`, `SemanticIdentityWorkbench.tsx` |
 | Analytical & scientific NLP producers (methods workbench) | `analyzer.py`, `conversation_graph.py`, `linguistic_analysis.py`, `reasoning_graph.py`, `stance_trajectories.py`, `outcomes.py`, `knowledge_flow.py`, `interaction_dynamics.py`, `semantic_state.py`, `network_sequence.py`, `statistical_synthesis.py`, `experimental_dynamics.py`, `recovery_lab.py` |
+| Assistant replay on past snapshots | `assistant_replay.py`, `scripts/run_assistant_replay.py` |
+| Private owner assistant | `owner_assistant.py`, `owner_report.py`, `frontend/src/components/OwnerPlanPanel.tsx` |
 | Release navigation & top-level shell | `frontend/src/App.tsx`, `frontend/src/components/Sidebar.tsx`, `Topbar.tsx`, `ImportDialog.tsx`, `frontend/src/styles.css`, `frontend/src/styles/` (tokens, primitives, shell, visualizations, `overview.css` for Обзор) |
 | Live PostgreSQL 18 parity & migration verification | `backend/tests/test_postgres_parity.py`, `backend/tests/test_migration_reliability.py`, `scripts/run_scale_gate.py`, `scripts/run_analysis_scale_gate.py` |
+| Shared chat rules (questions, talks, digest choice) | `backend/src/chat_rules/` |
+| Public bot "What did I miss?" | `backend/src/community_bot/` (`__main__.py`, `config.py`, `telegram_client.py`, `buffer.py`, `state.py`, `render.py`, `handlers.py`, `texts_ru.py`, `desk.py`) |
 
 *(Foundation-era architectural background lives in [`docs/architecture.md`](docs/architecture.md); authoritative roadmap details live in [`docs/hetaira-development-plan-reviewed.md`](docs/hetaira-development-plan-reviewed.md).)*
 
@@ -164,6 +172,7 @@ Physical line-count ranges below are **review heuristics, not CI hard caps**. Ex
 | End-to-end interactive flows / cross-stack wiring | Backend + frontend suites + live FastAPI + PG18 **Playwright E2E** verification |
 | Performance optimization on 100k+ paths | Parity tests proving identical outputs + anonymized cold/warm latency benchmark on ephemeral PG18 corpus with verified cleanup |
 | Cross-boundary / release slice | Full backend regression suite + live PG18 parity & migration replay + full frontend suite/build + independent fresh-context adversarial review |
+| Public bot | `backend/tests/test_community_bot.py` + `backend/tests/test_component_boundaries.py` + `ruff check`; never a real token or `api.telegram.org` |
 
 See [`TESTING.md`](TESTING.md) for exact commands, fixtures, and regression design rules.
 

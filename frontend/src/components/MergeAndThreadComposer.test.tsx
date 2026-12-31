@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from '../App'
-import { createContinuingThread, uploadMergedExports } from '../api/client'
+import { createContinuingThread, uploadExport, uploadMergedExports } from '../api/client'
 import type {
   ContinuingThreadDetail,
   ContinuingThreadSummary,
@@ -710,6 +710,26 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
         memberships: [{ message_id: 'm1' }],
       }),
     ).rejects.toThrow('body.idempotency_key: String should have at most 120 characters')
+  })
+
+  it('shows the Russian mixed-clock message from a plain import conflict', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse(
+        {
+          detail: {
+            code: 'telegram_time_basis_conflict',
+            message:
+              'В этом корпусе время сообщений записано по-другому. Импортируйте этот экспорт в новый корпус.',
+          },
+        },
+        409,
+      ),
+    )
+    await expect(
+      uploadExport('c1', 'telegram', new File(['{}'], 'result.json', { type: 'application/json' })),
+    ).rejects.toThrow(
+      'В этом корпусе время сообщений записано по-другому. Импортируйте этот экспорт в новый корпус.',
+    )
   })
 
   it('renders AppWorkspace with unique sibling modal keys and routes historical-snapshot S1 thread creation cleanly in IdeaHistoryView', async () => {

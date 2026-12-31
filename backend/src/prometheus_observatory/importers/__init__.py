@@ -8,7 +8,7 @@ from .merger import (
     load_merged_telegram_json,
     write_merged_telegram_json,
 )
-from .service import ImportService
+from .service import ImportService, TimeBasisConflictError
 
 __all__ = [
     "ExportInput",
@@ -18,6 +18,7 @@ __all__ = [
     "ImportService",
     "MergeManifest",
     "MergeResult",
+    "TimeBasisConflictError",
     "load_merged_telegram_json",
     "write_merged_telegram_json",
 ]

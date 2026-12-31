@@ -7,6 +7,21 @@
   background: var(--paper);
   color: var(--ink);
 }
+.ex-panel {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.ex-body {
+  max-width: calc(100vw - 32px);
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.ex-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
 .cs-cols {
   flex: 1;
   min-height: 0;

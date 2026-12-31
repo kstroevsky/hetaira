@@ -32,6 +32,7 @@ TOOL_RETURN_SHAPES: dict[str, str] = {
     ),
     "combine_handles": "HandleSummary(@H_new, unit_counts, sample @M*)",
     "query_observatory_views": "TypedViewTable(rows, totals, scope_caveats)",
+    "review_owner_plan": "LeanMarkdown(archive_date, owner @P*, goal, week_steps, position)",
 }
 
 # Shown to the user, for example when a client asks for permission to run a tool.
@@ -46,6 +47,7 @@ _TOOL_TITLES: dict[str, str] = {
     "read_and_check": "Открыть контекст или проверить утверждение",
     "combine_handles": "Объединить или сузить выборки",
     "query_observatory_views": "Показать таблицу с подсчётами",
+    "review_owner_plan": "Показать мой план",
 }
 # The server opens the database so that it refuses writes, and reads nothing but this archive.
 _READ_ONLY = {
@@ -507,6 +509,19 @@ def _tool_inputs() -> dict[str, dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        "review_owner_plan": {
+            "name": "review_owner_plan",
+            "description": (
+                "Show the owner's own plan: archive date, active goal, this week's steps with "
+                "reasons and cautions, and the owner's position over the last 28 days."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+        },
     }
 
 
@@ -524,6 +539,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
             "inspect_pair",
             "trace_idea_or_term",
             "read_and_check",
+            "review_owner_plan",
         )
     if profile == ModelProfile.M_BALANCED:
         return (
@@ -535,6 +551,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
             "read_and_check",
             "combine_handles",
             "query_observatory_views",
+            "review_owner_plan",
         )
     return (
         "find_evidence",
@@ -545,6 +562,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
         "read_and_check",
         "combine_handles",
         "query_observatory_views",
+        "review_owner_plan",
         "ask_community",
     )
 

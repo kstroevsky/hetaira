@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ from prometheus_observatory.importers import (
     write_merged_telegram_json,
 )
 from prometheus_observatory.importers.service import ImportInterrupted
-from prometheus_observatory.importers.telegram import TelegramParser
+from prometheus_observatory.importers.telegram import TelegramParser, telegram_time_basis
 from prometheus_observatory.models import (
     AttachmentRef,
     Conversation,
@@ -3208,3 +3209,146 @@ def test_same_author_unrelated_default_html_isolated_and_three_stage_recovery_de
     assert sr_cr is not None
     head_cr = db_session.get(MessageRevision, sr_cr.revision_id)
     assert head_cr is not None and head_cr.text == "B" and head_cr.revision_number == 5
+
+
+_CLOCK_START = datetime(2025, 1, 1, 6, 0, tzinfo=UTC)
+
+
+def _clock_messages(count: int = 3, *, exact: bool = True) -> list[dict]:
+    """Messages whose local ``date`` runs three hours ahead of ``date_unixtime``."""
+    messages = []
+    for index in range(count):
+        moment = _CLOCK_START + timedelta(minutes=index)
+        message = {
+            "id": index + 1,
+            "type": "message",
+            "date": (moment + timedelta(hours=3)).replace(tzinfo=None).isoformat(),
+            "from": "Анна",
+            "from_id": "user1",
+            "text": f"Сообщение номер {index + 1} для проверки часов",
+        }
+        if exact:
+            message["date_unixtime"] = str(int(moment.timestamp()))
+        messages.append(message)
+    return messages
+
+
+def _clock_html(directory: Path, count: int = 3) -> Path:
+    directory.mkdir()
+    body = "".join(
+        _html_message(
+            index + 1,
+            f"01 January 2025, 09:{index:02d}:00",
+            f"Сообщение номер {index + 1} для проверки часов",
+            sender_name="Анна",
+            author_id=1,
+        )
+        for index in range(count)
+    )
+    (directory / "messages.html").write_text(_html_page("Архив группы", body), encoding="utf-8")
+    return directory
+
+
+def test_merge_of_json_and_html_keeps_the_local_times(tmp_path: Path) -> None:
+    html = _clock_html(tmp_path / "html", 4)
+    with_numbers = _write_json_export(tmp_path / "numbers.json", _clock_messages())
+    without_numbers = _write_json_export(
+        tmp_path / "plain.json", _clock_messages(exact=False)
+    )
+    service = ExportMergeService()
+    merged = service.merge([ExportInput(with_numbers), ExportInput(html)])
+    before = service.merge([ExportInput(without_numbers), ExportInput(html)])
+
+    def times(result):
+        return [
+            (m.external_id, m.sent_at, m.source_local_timestamp, m.source_timezone_assumption)
+            for m in result.messages
+        ]
+
+    assert times(merged) == times(before)
+    assert merged.messages[0].sent_at == datetime(2025, 1, 1, 9, 0, tzinfo=UTC)
+
+
+def test_merge_is_exact_only_when_every_file_is_exact(tmp_path: Path) -> None:
+    old = _write_json_export(tmp_path / "old.json", _clock_messages(3))
+    new = _write_json_export(tmp_path / "new.json", _clock_messages(4))
+    local = _write_json_export(tmp_path / "local.json", _clock_messages(4, exact=False))
+    service = ExportMergeService()
+
+    exact = service.merge([ExportInput(old), ExportInput(new)])
+    assert exact.messages[0].sent_at == _CLOCK_START
+    assert {m.source_timezone_assumption for m in exact.messages} == {"UNIX_UTC"}
+
+    mixed = service.merge([ExportInput(old), ExportInput(local)])
+    assert mixed.messages[0].sent_at == datetime(2025, 1, 1, 9, 0, tzinfo=UTC)
+    assert {m.source_timezone_assumption for m in mixed.messages} == {
+        "UTC_ASSUMED_FROM_TELEGRAM_EXPORT"
+    }
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_merged_file_imported_again_keeps_its_time_assumption(
+    db_session: Session, tmp_path: Path, exact: bool
+) -> None:
+    old = _write_json_export(tmp_path / "old.json", _clock_messages(3, exact=exact))
+    new = _write_json_export(tmp_path / "new.json", _clock_messages(4, exact=exact))
+    result = ExportMergeService().merge([ExportInput(old), ExportInput(new)])
+    merged = write_merged_telegram_json(result, tmp_path / "merged.json")
+    assert telegram_time_basis(merged) == ("exact" if exact else "local")
+
+    corpus = Corpus(name="Повторный импорт", language="ru")
+    db_session.add(corpus)
+    db_session.commit()
+    stored = ContentAddressedStore(tmp_path / "objects").put_bytes(merged.read_bytes())
+    ImportService(db_session).import_object(
+        corpus, stored, "merged.json", "application/json", "telegram"
+    )
+    rows = {row.external_id: row for row in db_session.scalars(select(Message))}
+    for record in result.messages:
+        row = rows[record.external_id]
+        assert row.sent_at.replace(tzinfo=UTC) == record.sent_at
+        assert row.source_timezone_assumption == record.source_timezone_assumption
+        assert row.source_local_timestamp == record.source_local_timestamp
+        assert row.resolution_confidence == record.resolution_confidence
+
+
+@pytest.mark.parametrize("first_exact", [True, False])
+def test_merge_route_refuses_another_clock(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_exact: bool
+) -> None:
+    from prometheus_observatory.config import get_settings
+
+    monkeypatch.setenv("PROMETHEUS_OBJECT_STORE", str(tmp_path / "objects"))
+    get_settings.cache_clear()
+    try:
+        corpus = Corpus(name="Часы", language="ru")
+        db_session.add(corpus)
+        db_session.commit()
+        store = ContentAddressedStore(tmp_path / "objects")
+        first = _write_json_export(
+            tmp_path / "first.json", _clock_messages(2, exact=first_exact)
+        )
+        stored = store.put_bytes(first.read_bytes())
+        ImportService(db_session).import_object(
+            corpus, stored, "first.json", "application/json", "telegram"
+        )
+        old = _write_json_export(tmp_path / "old.json", _clock_messages(3, exact=not first_exact))
+        new = _write_json_export(tmp_path / "new.json", _clock_messages(4, exact=not first_exact))
+
+        response = _make_client(db_session).post(
+            f"/api/corpora/{corpus.id}/imports/merge",
+            files=[
+                ("files", (path.name, path.read_bytes(), "application/json"))
+                for path in (old, new)
+            ],
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "code": "telegram_time_basis_conflict",
+            "message": "В этом корпусе время сообщений записано по-другому. "
+            "Импортируйте этот экспорт в новый корпус.",
+        }
+        assert len(db_session.scalars(select(Message)).all()) == 2
+        assert [path for path in store.root.rglob("*") if path.is_file()] == [stored.path]
+    finally:
+        get_settings.cache_clear()

@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from typing import Any, TextIO
 
+from ..selectors import resolve_corpus_snapshot
 from .harness import Sub9BHarness
 from .packer import sanitize_inline_label
 from .protocol import (
+    FOLLOWING_CHANGING_RESOURCES,
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
     SESSION_VERSIONS,
@@ -45,6 +48,9 @@ _CAPABILITIES: dict[str, Any] = {
     "prompts": {"listChanged": False},
 }
 MAX_REQUEST_LINE_BYTES = 1_000_000
+ARCHIVE_UPDATED = "Архив обновился. Прежние метки вроде @M1 больше не действуют."
+ARCHIVE_GONE = "Архив больше недоступен. Запустите MCP-сервер снова с нужным --corpus-id."
+ToolboxFactory = Callable[[str | None], tuple[ObservatoryToolbox, Sub9BHarness]]
 
 
 def _has_lone_surrogate(obj: Any) -> bool:
@@ -84,11 +90,36 @@ class ObservatoryMCPServer:
         toolbox: ObservatoryToolbox,
         *,
         harness: Sub9BHarness | None = None,
+        follow_latest: ToolboxFactory | None = None,
     ) -> None:
+        """``follow_latest`` builds a toolbox and harness for a newer snapshot of the corpus."""
         self.toolbox = toolbox
         self.harness = harness or Sub9BHarness(toolbox)
+        self._follow_latest = follow_latest
+        self._corpus_id = toolbox.corpus.id
+        self._snapshot_id = toolbox.snapshot.id
+        self._update_unannounced = False
         # Until a client says otherwise in ``initialize``.
         self._session_version = SESSION_VERSIONS[0]
+
+    def _follow(self) -> bool:
+        if self._follow_latest is None:
+            return False
+        session = self.toolbox.session
+        session.rollback()
+        try:
+            _, latest = resolve_corpus_snapshot(session, self._corpus_id)
+        except LookupError as error:
+            raise ProtocolError(INVALID_PARAMS, ARCHIVE_GONE) from error
+        if latest.id == self._snapshot_id:
+            return False
+        try:
+            self.toolbox, self.harness = self._follow_latest(latest.id)
+        except LookupError as error:
+            raise ProtocolError(INVALID_PARAMS, ARCHIVE_GONE) from error
+        self._snapshot_id = latest.id
+        self._update_unannounced = True
+        return True
 
     def _error_response(
         self, req_id: Any, code: int, message: str, data: dict[str, Any] | None = None
@@ -283,7 +314,11 @@ class ObservatoryMCPServer:
             result = self._result_of(method, params, version)
         except ProtocolError as error:
             return self._error_response(req_id, error.code, str(error), error.data)
-        if sessionless:
+        if sessionless and self._follow_latest is not None:
+            result = as_sessionless_result(
+                result, method, params, _SERVER_INFO, FOLLOWING_CHANGING_RESOURCES
+            )
+        elif sessionless:
             result = as_sessionless_result(result, method, params, _SERVER_INFO)
         return self._ok_response(req_id, result)
 
@@ -315,7 +350,13 @@ class ObservatoryMCPServer:
             if not isinstance(uri, str) or not uri:
                 raise ProtocolError(INVALID_PARAMS, "Invalid params: 'uri' required")
             try:
-                return self._read_resource(uri)
+                updated = self._follow()
+                resource = self._read_resource(uri)
+                if updated and uri == "hetaira://scope":
+                    content = resource["contents"][0]
+                    payload = {"note": ARCHIVE_UPDATED, **json.loads(content["text"])}
+                    content["text"] = json.dumps(payload, ensure_ascii=False, indent=2)
+                return resource
             except LookupError as error:
                 raise ProtocolError(INVALID_PARAMS, str(error)) from error
         if method == "prompts/list":
@@ -345,10 +386,18 @@ class ObservatoryMCPServer:
                     f"Unknown tool: {sanitize_inline_label(name, max_chars=80)}. "
                     f"Available: {', '.join(offered) or 'none'}",
                 )
+        self._follow()
         res = self.toolbox.call_tool(name, arguments or {}, session_memory=not sessionless)
         result = {"content": [{"type": "text", "text": res.text}], "isError": res.is_error}
         if knows_structured_results(version) and not res.is_error and res.packed is not None:
             result["structuredContent"] = structured_result(res.packed)
+        if self._update_unannounced:
+            self._update_unannounced = False
+            result["content"][0]["text"] = f"{ARCHIVE_UPDATED}\n{res.text}"
+            structured = result.get("structuredContent")
+            if structured is not None:
+                earlier = structured.get("note")
+                structured["note"] = f"{ARCHIVE_UPDATED} {earlier}" if earlier else ARCHIVE_UPDATED
         return result
 
     def _safe_write_json(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
