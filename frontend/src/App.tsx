@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   ArchiveSearchRestartError,
+  deleteCorpus,
   fetchArchiveSearchFacets,
   fetchContinuingThreads,
   fetchCorpora,
@@ -11,6 +12,7 @@ import {
   fetchScopedMicroscope,
   fetchScopedSource,
   fetchWorkspace,
+  renameCorpus,
   searchArchive,
   uploadExport,
   uploadMergedExports,
@@ -50,6 +52,7 @@ import { CapabilitiesWorkbench } from './components/CapabilitiesWorkbench'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
 import { GroupPortraitPanel } from './components/GroupPortraitPanel'
+import { RecalculationBanner } from './components/RecalculationBanner'
 import { ImportDialog } from './components/ImportDialog'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
@@ -836,6 +839,26 @@ function AppWorkspace() {
     }
   }, [])
 
+  // Allow derived date-slice creation inside preflight cards to switch to the new slice corpus.
+  useEffect(() => {
+    const handleSelectCorpus = (event: Event) => {
+      const nextId = (event as CustomEvent<{ corpusId?: string }>).detail?.corpusId
+      if (!nextId) return
+      setSelectedScopeSnapshotId('')
+      setSelectedPeopleSubjectId('')
+      setSelectedPairKey('')
+      setSelectedPairTopic('')
+      setSelectedIdeaKey('')
+      setSelectedIdeaVersion(null)
+      setSelectedLens('')
+      setSelectedInvestigationId('')
+      setActiveSourceLink(null)
+      setRequestedCorpusId(nextId)
+    }
+    window.addEventListener('hetaira:select-corpus', handleSelectCorpus)
+    return () => window.removeEventListener('hetaira:select-corpus', handleSelectCorpus)
+  }, [])
+
   // Close modals, clear origin return banner, and drop cross-corpus basket items on corpus switch.
   useEffect(() => {
     setImportOpen(false)
@@ -1501,6 +1524,18 @@ function AppWorkspace() {
           }}
           searching={searchLoading}
           onImport={() => setImportOpen(true)}
+          onRenameCorpus={async (id, name) => {
+            await renameCorpus(id, name)
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
+          onDeleteCorpus={async (id, confirm) => {
+            await deleteCorpus(id, confirm)
+            const fallback = (corporaQuery.data ?? []).find((c) => c.id !== id)
+            setRequestedCorpusId(fallback?.id ?? '')
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
         />
         <div className="scope-strip-stack">
           {!corpus.is_validated_language ? (
@@ -1627,6 +1662,7 @@ function AppWorkspace() {
             onOpenComposer={() => setComposerOpen(true)}
             onOpenThreadComposer={() => setThreadComposerOpen(true)}
           />
+          <RecalculationBanner corpusId={corpus.id} snapshotId={effectiveScopeSnapshotId} />
         </div>
         {(activeNav === 'Обзор' ||
           activeNav === 'Участники' ||
@@ -1999,6 +2035,9 @@ function AppWorkspace() {
               <MessageTimeline
                 messages={messages}
                 selectedId={effectiveMessageId}
+                corpusName={corpus.name}
+                sourceType={corpus.source_type}
+                totalMessageCount={workspaceQuery.data.overview.message_count}
                 onSelect={(id) => {
                   setActiveSourceLink(null)
                   setCommittedSnapshotId('')

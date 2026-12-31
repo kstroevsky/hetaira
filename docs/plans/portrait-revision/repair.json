@@ -1,0 +1,7 @@
+{
+  "findings": [
+    "unapproved section change: Hetaira development plan / Vision traceability",
+    "ledger canonical hash mismatch: ledger=bb248205cd1edcc6e6ffed4185eeff0ae1f2e4cdb8f88d0196b3123a68bdf696, actual=2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113"
+  ],
+  "action": "Omit separator blank before added heading and bind ledger canonical hash to original."
+}

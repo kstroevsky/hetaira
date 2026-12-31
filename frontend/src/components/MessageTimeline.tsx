@@ -1,4 +1,4 @@
-import { ArrowDown, MoreVertical, Reply } from 'lucide-react'
+import { Paperclip, Reply } from 'lucide-react'
 
 import type { MessageItem } from '../api/types'
 import { MethodTip } from './MethodTip'
@@ -7,6 +7,9 @@ type MessageTimelineProps = {
   messages: MessageItem[]
   selectedId: string
   onSelect: (id: string) => void
+  corpusName?: string
+  sourceType?: string
+  totalMessageCount?: number
 }
 
 const avatarColors = ['blue', 'teal', 'violet', 'amber']
@@ -20,24 +23,38 @@ const timeFormatter = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
 })
 
-export function MessageTimeline({ messages, selectedId, onSelect }: MessageTimelineProps) {
+const SOURCE_LABELS: Record<string, string> = {
+  telegram: 'Telegram',
+  telegram_html: 'Telegram HTML',
+  whatsapp: 'WhatsApp',
+}
+
+export function MessageTimeline({
+  messages,
+  selectedId,
+  onSelect,
+  corpusName,
+  sourceType,
+  totalMessageCount,
+}: MessageTimelineProps) {
   let previousDay = ''
+  const sourceLabel = sourceType ? (SOURCE_LABELS[sourceType] ?? sourceType) : 'Архив'
+  const totalLabel =
+    typeof totalMessageCount === 'number' && totalMessageCount > messages.length
+      ? `${messages.length.toLocaleString('ru-RU')} из ${totalMessageCount.toLocaleString('ru-RU')}`
+      : `${messages.length.toLocaleString('ru-RU')} сообщ.`
+
   return (
     <section className="timeline-pane" aria-label="Лента переписки">
       <div className="pane-heading">
         <h2 className="method-heading">Лента переписки <MethodTip tip="messageTimeline" /></h2>
-        <div>
-          <button className="plain-icon" type="button" aria-label="Порядок сообщений">
-            <ArrowDown aria-hidden="true" />
-          </button>
-          <button className="plain-icon" type="button" aria-label="Меню ленты">
-            <MoreVertical aria-hidden="true" />
-          </button>
-        </div>
       </div>
       <div className="timeline-meta">
-        <span>Telegram · Команда разработчиков</span>
-        <span>{messages.length} сообщений</span>
+        <span className="timeline-source-name">
+          {sourceLabel}
+          {corpusName ? ` · ${corpusName}` : ''}
+        </span>
+        <span>{totalLabel}</span>
       </div>
       <div className="message-scroll">
         {messages.map((message, index) => {
@@ -71,16 +88,35 @@ export function MessageTimeline({ messages, selectedId, onSelect }: MessageTimel
                       </span>
                     ) : null}
                   </div>
-                  <p>{message.text}</p>
+                  {message.text.trim() ? (
+                    <p>{message.text}</p>
+                  ) : !message.attachments?.length ? (
+                    <p className="empty-media-note">(сообщение без текста)</p>
+                  ) : null}
+                  {message.attachments && message.attachments.length > 0 ? (
+                    <div className="attachment-pill-row">
+                      {message.attachments.map((att, attIdx) => (
+                        <span
+                          key={`${att.label}:${attIdx}`}
+                          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+                        >
+                          <Paperclip aria-hidden="true" size={11} />
+                          {att.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </button>
             </div>
           )
         })}
       </div>
-      <button className="load-more" type="button">
-        Загрузить ещё сообщения <ArrowDown />
-      </button>
+      <div className="timeline-footer-hint">
+        {typeof totalMessageCount === 'number' && totalMessageCount > messages.length
+          ? `Показано окно из ${messages.length.toLocaleString('ru-RU')} реплик · для всего архива используйте поиск (⌘K)`
+          : `Показаны все ${messages.length.toLocaleString('ru-RU')} реплик снимка`}
+      </div>
     </section>
   )
 }

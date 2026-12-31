@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "verifier": "fresh independent forward verifier",
+  "reviewed_at_utc": "2026-10-10T10:48:59.816124+00:00",
+  "verdict": "FAIL",
+  "status": "FAIL",
+  "disposition": "Preservation passes; proposed completion sequence needs one narrow explicit goal-ordering repair before independent forward verification can pass.",
+  "base_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "candidate_sha256": "5a6180e9dd7bf7fe6f07fc791829bf7f322754cf9f6ed69dc9e92193f392b346",
+  "target_ledger_sha256": "cf7dd4a4cbbd4f0da4e1d093fb254b1d35bbc20d1c2c4dae7d42ca74bc484a4b",
+  "input_sha256": {
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/base.md": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/source-ledger.json": "82f2b36bfd94af88afdd29ba411184cbd2a2b91ef2aff821c2eeb1cd6c078a83",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/base-ledger.json": "14f52ac581aae3d15ee8b8702291989a78f550db3b181c1c29bcc1a080869538",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/feedback.md": "3a3447f277137c9d57f56573c0504a05c2012901a48864639eea86f648c469c6",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/delta.json": "2842ab749a0236fef0190eae19cd12be9d894cd3ed3b289b4a3e3e85e72aa0e9",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/target-ledger.json": "cf7dd4a4cbbd4f0da4e1d093fb254b1d35bbc20d1c2c4dae7d42ca74bc484a4b",
+    "docs/algorithmic-nlp-completion-plan.md": "5a6180e9dd7bf7fe6f07fc791829bf7f322754cf9f6ed69dc9e92193f392b346",
+    "docs/algorithmic-nlp-completion-audit.md": "bbe9ea06cb7fa1f9d71846be36305d20521f359c4bb5cd5edc2ae07ae8b6d229",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/requirement-matrix.json": "6ff962bd9e8657ec165a0b321924e66352c39a8472486ea1f3ac621874a76b7f",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/domain-independent-review.md": "a3971a0b2b0e5811b12a4b7d36d1cf484ac0e6c73d48ee206281baf784d293db",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/duplicate-uptake-reproduction.json": "443bf55a738bb9dd730555717755dc0c44db86a990ba8091e262dad6dddfadbe",
+    "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/fresh-checks.json": "dd209d9d6125e7bca70db246ce1b6d3555c8771c8d274d3dc9f12169af9e9197",
+    "backend/src/prometheus_observatory/semantic_identity.py": "b4069e0619447da927d32f0d03a1d639e54d715de51d098eb7b1cf02d2f839e6",
+    "backend/src/prometheus_observatory/outcomes.py": "f7393c47f8f247d137ec03d7a04c52c66f0b87daa7488f2fa01dba713e3603b3",
+    "backend/src/prometheus_observatory/knowledge_flow.py": "3f299a0269e6b28b71c9c41427005b3862001274bf683c163b3e0d69fead3206",
+    "backend/src/prometheus_observatory/negative_controls.py": "82da579dd5adc5fb442eea0131afacbe291a5ffe5f43f5b437adc52ca95c0c5c",
+    "backend/src/prometheus_observatory/execution_provenance.py": "756706c1d47559090cb3dd81091858ee66683f403bdf29388fd09ee6ad7c2321",
+    "backend/src/prometheus_observatory/observatory.py": "78c91526556dae73793c7e9892eaa190ba269a2fdca7049e32b327ae8f5f64cb",
+    "frontend/src/components/OutcomeWorkbench.tsx": "0bf3f4b955056ef1d8c7379407223fa94fa7f468c219e17c0f0ece03988a36cd",
+    "frontend/src/components/KnowledgeFlowWorkbench.tsx": "8cbb0c0156f08291fdcc25e76d1d827fcde44b2b56eb47deb1e8c19d26da3471",
+    "frontend/src/api/client.ts": "ac9b6240d89efbd101ca722647f8b5339d42441d9a48513cb5f82e4ca70ea8af"
+  },
+  "independence": {
+    "parent_pass_used_as_proof": false,
+    "mechanical_check": "Fresh plan_guard.py verify executed without --out; exit 0, PASS, no errors/warnings. Independently recomputed hashes, raw-text reconstruction, ledger transition, anchors and section coverage.",
+    "read_scope": "Read both skill files fully and every base section; candidate prefix verified byte-equivalent except authorized status sentence; full appended candidate section read. All supplied JSON inputs parsed in full, with normative payloads compared to the represented text and targeted evidence/code inspection.",
+    "application_test_suites_rerun": false,
+    "writes": [
+      "independent-verification.json",
+      "independent-verification.md"
+    ]
+  },
+  "checks": {
+    "three_way_preservation": {
+      "status": "PASS",
+      "exact_reconstruction": "Candidate equals locked base with exactly one authorized status-line replacement plus the completion-steps.md appendix.",
+      "delta_items": 11,
+      "original_records": 125,
+      "unchanged_original_records": 124,
+      "amended_original_records": [
+        "BASE-00-00"
+      ],
+      "added_records": [
+        "CLOSE-00",
+        "CLOSE-01",
+        "CLOSE-02",
+        "CLOSE-03",
+        "CLOSE-04",
+        "CLOSE-05",
+        "CLOSE-06",
+        "CLOSE-07",
+        "CLOSE-08",
+        "CLOSE-09"
+      ],
+      "unexpected_text_changes": 0,
+      "removed_sections": 0,
+      "relocated_original_sections": 0
+    },
+    "ledger_representation": {
+      "status": "PASS",
+      "base_counts": {
+        "active": 100,
+        "deferred": 25
+      },
+      "target_counts": {
+        "active": 110,
+        "deferred": 25
+      },
+      "superseded": 0,
+      "text_records_in_exact_declared_sections": 113,
+      "source_area_metadata_records": 22,
+      "new_records_equal_entire_represented_sections": 10,
+      "uncovered_nonblank_lines": "Only the retained Markdown headings; all normative prose is covered by exact payload/anchor records.",
+      "dependency_id_resolution": "All current target depends_on values resolve. CLOSE-08/09 trailing prose is not parsed as an ID. Semantic dependency completeness was also considered; ID resolution alone does not prove it.",
+      "source_ledger": "Source requirement records equal base requirement records; retained source-ledger file hash matches its recorded provenance."
+    },
+    "exact_contracts_and_negative_controls": {
+      "status": "PASS",
+      "detail": "Original formulas, numbers, enum/type blocks, ordered procedures, denominators, failure actions and A–F/first-PR boundaries remain verbatim. All 25 original deferred records remain structurally identical and explicit. New appendix does not activate LATER, generative/composite, causal, training/calibration or pgvector work. No unsupported new universal numeric contract was found."
+    },
+    "delta_semantics_and_standalone": {
+      "status": "FAIL",
+      "finding_ids": [
+        "FWD-01"
+      ],
+      "otherwise": "Closure requirements are actionable with concrete API/UI/regression/replay/evidence criteria. Declaring schema/policy versions and scientific eligibility values at implementation/development time follows the base procedures; their absence as concrete values in this proposal is not itself a failure."
+    },
+    "cross_interface_and_remediation": {
+      "status": "FAIL",
+      "finding_ids": [
+        "FWD-01"
+      ],
+      "otherwise": "Snapshot endpoint gating, deictic identity abstention/versioning, compatible target-version joins, failed-build recovery, event/review identity, explicit conflict/retraction, frozen analytical consumption and propagated availability are supported by inspected producer/consumer paths. Pair rejection is not made an automatic global split; immutable analytical results are distinguished from live review endpoints; incompatible identity is not reinterpreted as a negative observation. No other supported contradiction was found."
+    },
+    "completion_claims": {
+      "status": "PASS_WITH_LIMITS",
+      "detail": "Candidate is explicitly proposed and pending acceptance, not implemented or scientifically promoted. Matrix reconciles all 125 base IDs and qualifies broad implementation conclusions as bounded. Fresh-check records mark skips/unexecuted gates rather than silently passing them. All 215 source-file hashes in fresh-checks.json match current files; cited local logs exist and inspected summaries align with recorded local test/build/migration evidence. These are existing reports, not independent reruns or exhaustive scientific validation."
+    }
+  },
+  "findings": [
+    {
+      "id": "FWD-01",
+      "priority": "P2",
+      "category": "standalone_completion_gap",
+      "title": "Carry chronological goal-state repair explicitly into CLOSE-04",
+      "confidence": "medium-high: reducer behavior is directly demonstrated; plan failure is an omitted explicit application and acceptance case, not lost base prose",
+      "requirement_ids": [
+        "CLOSE-04",
+        "DOM-03",
+        "TEST-01"
+      ],
+      "problem": "The supporting audit explicitly extends the backfilled-state defect to episode goals. CLOSE-04 specifies outcome-state ordering and reached/reversed/answered acceptance cases, but does not explicitly apply that ordering to the separately stored EpisodeGoal ADD/END projection or its action validation. CLOSE-05 pins goal memberships and CLOSE-06 propagates availability; neither corrects their chronological interpretation. CLOSE-07 exercises goal changes but supplies no backfill/tie goal-state exit criterion. An implementer can fix OutcomeEvent state and satisfy the named closure examples while preserving the distinct erroneous goal reducer.",
+      "impact": "A later-recorded earlier ADD can reactivate a goal that ended later in source time, and END validation uses the same append-ordered state. Freezing that state makes the incorrect interpretation reproducible. This is a bounded DOM-03 completion omission, not source corruption, scientific promotion or an unauthorized change to the locked base.",
+      "evidence": [
+        {
+          "path": "docs/algorithmic-nlp-completion-audit.md",
+          "start_line": 23,
+          "end_line": 23,
+          "quote": "Goals use a similar append-order state rule and need the same declared ordering distinction."
+        },
+        {
+          "path": "docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/domain-independent-review.md",
+          "start_line": 17,
+          "end_line": 19,
+          "quote": "Apply the same declared distinction to episode-goal state (`outcomes.py:1144`)"
+        },
+        {
+          "path": "docs/algorithmic-nlp-completion-plan.md",
+          "start_line": 737,
+          "end_line": 741,
+          "quote": "Order outcome state by the declared event-time policy while retaining observed/review times and append sequence."
+        },
+        {
+          "path": "backend/src/prometheus_observatory/outcomes.py",
+          "start_line": 462,
+          "end_line": 472,
+          "quote": ".order_by(EpisodeGoal.sequence)"
+        },
+        {
+          "path": "backend/src/prometheus_observatory/outcomes.py",
+          "start_line": 552,
+          "end_line": 565,
+          "quote": ".order_by(EpisodeGoal.episode_id, EpisodeGoal.sequence)"
+        },
+        {
+          "path": "backend/src/prometheus_observatory/outcomes.py",
+          "start_line": 1144,
+          "end_line": 1154,
+          "quote": "active[state].discard(row.goal)"
+        }
+      ],
+      "independent_reproduction": {
+        "method": "Call the existing OutcomeService._active_goal_set with three SimpleNamespace records; no database, source mutation or application suite execution. Interpreter invoked with PYTHONDONTWRITEBYTECODE=1.",
+        "records_in_append_order": [
+          {
+            "sequence": 1,
+            "goal": "decision",
+            "action": "ADD",
+            "occurred_at": "2026-01-01T09:00:00+00:00",
+            "review_state": "CONFIRMED"
+          },
+          {
+            "sequence": 2,
+            "goal": "decision",
+            "action": "END",
+            "occurred_at": "2026-01-01T10:00:00+00:00",
+            "review_state": "CONFIRMED"
+          },
+          {
+            "sequence": 3,
+            "goal": "decision",
+            "action": "ADD",
+            "occurred_at": "2026-01-01T09:30:00+00:00",
+            "review_state": "CONFIRMED"
+          }
+        ],
+        "append_order_result": {
+          "CONFIRMED": [
+            "decision"
+          ],
+          "PROVISIONAL": []
+        },
+        "occurred_order_result": {
+          "CONFIRMED": [],
+          "PROVISIONAL": []
+        },
+        "limitation": "Direct reducer proof plus static public-path tracing; not a fresh full API/UI reproduction."
+      },
+      "smallest_delta_repair": {
+        "operation": "AMEND",
+        "requirement_ids": [
+          "CLOSE-04"
+        ],
+        "allowed_section": [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-04 — Make append-only review judgments safe for summaries"
+        ],
+        "add_to_ordering_paragraph": "Apply the declared occurred-time, tie and conflict policy to EpisodeGoal ADD/END active-state projection and action validation at the declared temporal boundary, separately for human-declared and provisionally inferred goals; a backfilled goal record cannot silently reactivate a goal ended later.",
+        "add_to_acceptance": "Test out-of-order and equal-time goal ADD/END records, including an earlier ADD recorded after a later END, against that same declared policy.",
+        "artifact_handling": "Rebuild from locked base plus the original delta and this bounded repair delta; regenerate only the amended appendix payload/anchors in the target ledger. Keep original DOM-03, vocabularies, A–F order, thresholds and deferrals unchanged. No new research scope or numeric policy is required."
+      }
+    }
+  ],
+  "limits": [
+    "Bounded forward review, not an exhaustive repository correctness/security audit or implementation certification.",
+    "No full backend/frontend suites, PostgreSQL migration, browser end-to-end, current million-message/recovery/operator/local-model gates or scientific annotation/evaluation were rerun.",
+    "Previously reported domain reproductions were corroborated against relevant source paths; only the goal reducer scenario was freshly executed by this verifier.",
+    "Parent/root verification conclusions are not treated as proof; this report binds the current candidate and target-ledger hashes.",
+    "Unknown development-chosen policy/tolerance values remain implementation/evidence obligations under the preserved freeze procedures."
+  ]
+}

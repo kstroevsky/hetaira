@@ -6,6 +6,10 @@ export type Corpus = {
   privacy_policy: string
   is_validated_language: boolean
   created_at: string
+  message_count?: number
+  min_sent_at?: string | null
+  max_sent_at?: string | null
+  is_date_slice?: boolean
 }
 
 export type CorpusSnapshotSummary = {
@@ -19,6 +23,13 @@ export type CorpusSnapshotSummary = {
   created_at: string
 }
 
+export type MessageAttachmentSummary = {
+  media_type?: string | null
+  label: string
+  included: boolean
+  caption?: string | null
+}
+
 export type MessageItem = {
   id: string
   external_id: string
@@ -29,6 +40,7 @@ export type MessageItem = {
   text: string
   reply_count: number
   selected: boolean
+  attachments?: MessageAttachmentSummary[]
 }
 
 export type Annotation = {
@@ -2356,6 +2368,7 @@ export type ScopedSourceTurn = {
   text: string
   text_hash: string
   reply_to_external_id: string | null
+  attachments?: MessageAttachmentSummary[]
 }
 
 export type ScopedSourceSpan = {
@@ -2760,7 +2773,7 @@ export type ObservatoryOverview = {
       }>
       interpretation_guardrail: string
     }
-    reply_structure: Record<string, number | null>
+    reply_structure: Record<string, unknown>
     network: {
       participants: number
       directed_dyads: number
@@ -2837,6 +2850,32 @@ export type ObservatoryOverview = {
   measurement_result_ids: Record<string, string>
   epistemic_status: string
   generated_at: string
+}
+
+export type CorpusDateSlicePreview = {
+  corpus_id: string
+  snapshot_id: string
+  total_snapshot_messages: number
+  archive_min_sent_at: string | null
+  archive_max_sent_at: string | null
+  date_from: string | null
+  date_to_exclusive: string | null
+  matched_messages: number
+  small_n_limit: number
+  within_small_n_limit: boolean
+}
+
+export type CorpusDateSliceCreated = {
+  corpus_id: string
+  corpus_name: string
+  snapshot_id: string
+  manifest_hash: string
+  message_count: number
+  participant_count: number
+  source_corpus_id: string
+  source_snapshot_id: string
+  date_from: string | null
+  date_to_exclusive: string | null
 }
 
 export type AnalysisPreflight = {
@@ -3226,6 +3265,7 @@ export type LiveClaimsResponse = {
   subject_id: string | null
   lens: InterpretationLens | null
   available_lenses: InterpretationLens[]
+  lens_counts?: Record<string, number>
   all_lenses: InterpretationLens[]
   participants: Array<{
     id: string
@@ -3426,6 +3466,7 @@ export type RelationshipParticipantBadge = {
   id: string
   display_name: string
   initials: string
+  linked_accounts_count?: number
 }
 
 export type RelationshipPairSummary = {
@@ -3677,6 +3718,7 @@ export type GroupPortraitResponse = {
       participant_id: string
       display_name: string
       initials: string
+      linked_accounts_count?: number
       messages_sent: number
       questions_asked: number
       replies_sent: number
@@ -3719,6 +3761,7 @@ export type GroupPortraitResponse = {
   continuing_threads_preview: ContinuingThreadSummary[]
   active_pairs_preview: RelationshipPairSummary[]
   discovery_leads: GroupDiscoveryLead[]
+  lead_lens_counts?: Record<string, number>
   live_claims: LiveClaimsResponse
 }
 
@@ -3748,6 +3791,9 @@ export type ParticipantPortraitResponse = {
   corpus_id: string
   snapshot_id: string
   snapshot_manifest_hash: string
+  scope_mode?: 'single_account' | 'linked_cluster'
+  linked_accounts_count?: number
+  included_accounts?: Array<{ id: string; display_name: string }>
   archive_min_sent_at: string | null
   archive_max_sent_at: string | null
   participant: {
@@ -4275,4 +4321,218 @@ export type ChronologicalEvaluationManifestItem = {
       [key: string]: unknown
     }
   }
+}
+
+export type UnresolvedSenderParticipantOption = {
+  id: string
+  display_name: string
+  snapshot_message_count: number
+}
+
+export type UnresolvedSenderSample = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  sent_at: string
+  excerpt: string
+  conversation_title: string
+  presence_status: string | null
+}
+
+export type UnresolvedSenderGroup = {
+  source_sender_name: string
+  message_count: number
+  first_sent_at: string
+  last_sent_at: string
+  is_placeholder: boolean
+  linkable: boolean
+  non_linkable_reason: string | null
+  presence_counts: Record<string, number>
+  suggested_participants: UnresolvedSenderParticipantOption[]
+  sample_messages: UnresolvedSenderSample[]
+}
+
+export type UnresolvedSendersResponse = {
+  corpus_id: string
+  snapshot_id: string
+  total_unresolved_messages: number
+  linkable_unresolved_messages: number
+  non_message_unresolved_count: number
+  groups: UnresolvedSenderGroup[]
+  participants: UnresolvedSenderParticipantOption[]
+}
+
+export type UnresolvedSenderLinkPayload = {
+  source_sender_name: string
+  target_participant_id: string
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+  idempotency_key?: string | null
+}
+
+export type UnresolvedSenderLinkResult = {
+  corpus_id: string
+  snapshot_id: string
+  source_sender_name: string
+  linked_message_count: number
+  target_participant: {
+    id: string
+    corpus_id: string
+    display_name: string
+  }
+  invalidation: Record<string, unknown>
+  affected_placement_count: number
+  idempotent_replay: boolean
+}
+
+export type ParticipantAccountLinkRelationKind =
+  | 'same_person_confirmed'
+  | 'same_person_suspected'
+
+export type ParticipantAccountLinkItem = {
+  id: string
+  corpus_id: string
+  participant_a_id: string
+  participant_a_name: string
+  participant_a_message_count: number
+  participant_b_id: string
+  participant_b_name: string
+  participant_b_message_count: number
+  other_participant_id: string | null
+  other_display_name: string | null
+  other_message_count: number | null
+  relation_kind: ParticipantAccountLinkRelationKind
+  status: 'active' | 'revoked'
+  reason: string
+  actor: string
+  revoked_reason: string | null
+  revoked_by: string | null
+  revoked_at: string | null
+  created_at: string | null
+}
+
+export type LinkedClusterAccount = {
+  id: string
+  display_name: string
+  snapshot_message_count: number
+  is_current: boolean
+  confirmed_connected: boolean
+}
+
+export type ParticipantAccountLinksResponse = {
+  corpus_id: string
+  snapshot_id: string | null
+  participant_id: string
+  participant_display_name: string
+  participant_message_count: number
+  links: ParticipantAccountLinkItem[]
+  revoked_links: ParticipantAccountLinkItem[]
+  cluster_accounts: LinkedClusterAccount[]
+  cluster_total_messages: number
+  confirmed_cluster_total_messages: number
+  available_participants: UnresolvedSenderParticipantOption[]
+}
+
+export type ParticipantAccountLinkCreatePayload = {
+  participant_a_id: string
+  participant_b_id: string
+  relation_kind: ParticipantAccountLinkRelationKind
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+}
+
+export type ParticipantAccountLinkRevokePayload = {
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+}
+
+export type RecalculationStatus = {
+  corpus_id: string
+  snapshot_id: string | null
+  calculated_run_types: string[]
+  stale_run_types: string[]
+  last_structural_change_at: string | null
+  latest_run_completed_at: Record<string, string | null>
+  status: 'idle' | 'running' | 'completed' | 'error'
+  trigger_reason: string | null
+  queued_run_types: string[]
+  current_run_type: string | null
+  completed_run_types: string[]
+  failed_run_types: Record<string, string>
+  started_at: string | null
+  finished_at: string | null
+}
+
+export type LocalSemanticSearchHit = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  external_id: string
+  conversation_id: string
+  conversation_title: string
+  sender_id: string | null
+  sender_name: string
+  sender_identity_status: 'resolved' | 'unresolved' | 'service'
+  sent_at: string
+  text: string
+  score: number
+  matched_lemmas: string[]
+}
+
+export type LocalSemanticSearchResponse = {
+  corpus_id: string
+  snapshot_id: string
+  query: string
+  query_lemmas: string[]
+  method: string
+  privacy_mode: string
+  scanned_messages: number
+  indexed_messages: number
+  truncated: boolean
+  hits: LocalSemanticSearchHit[]
+}
+
+export type ThreadSuggestionMemberRef = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  suggested_transition_kind: ContinuingThreadTransitionKind
+}
+
+export type ThreadSuggestionMember = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  sender_name: string
+  sent_at: string
+  excerpt: string
+  suggested_transition_kind: ContinuingThreadTransitionKind
+}
+
+export type ThreadSuggestion = {
+  suggestion_id: string
+  suggested_title: string
+  suggested_category: DebateCategory
+  keywords: string[]
+  message_count: number
+  distinct_participants: number
+  participant_names: string[]
+  first_sent_at: string
+  last_sent_at: string
+  span_hours: number
+  sample_members: ThreadSuggestionMember[]
+  member_refs?: ThreadSuggestionMemberRef[]
+  members_truncated?: boolean
+}
+
+export type ThreadSuggestionsResponse = {
+  corpus_id: string
+  snapshot_id: string
+  method: string
+  privacy_mode: string
+  requires_human_confirmation: boolean
+  suggestions: ThreadSuggestion[]
 }

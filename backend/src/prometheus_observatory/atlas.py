@@ -18,6 +18,7 @@ from sqlalchemy import and_, desc, func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
+from .identity import active_linked_clusters
 from .investigations import (
     VALID_LENSES,
     InvestigationConflictError,
@@ -1503,6 +1504,7 @@ class AtlasService:
             key=lambda k: (-pair_counts[k]["total"], -claim_counts[k], k),
         )[: max(1, min(limit, 200))]
 
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
         pairs: list[dict[str, Any]] = []
         for pkey in ordered_keys:
             parts = pkey.split(":")
@@ -1521,11 +1523,17 @@ class AtlasService:
                         "id": pa.id,
                         "display_name": pa.display_name,
                         "initials": _initials(pa.display_name),
+                        "linked_accounts_count": max(
+                            len(linked_clusters.get(pa.id, {pa.id})) - 1, 0
+                        ),
                     },
                     "participant_b": {
                         "id": pb.id,
                         "display_name": pb.display_name,
                         "initials": _initials(pb.display_name),
+                        "linked_accounts_count": max(
+                            len(linked_clusters.get(pb.id, {pb.id})) - 1, 0
+                        ),
                     },
                     "a_to_b_replies": counts["a_to_b"],
                     "b_to_a_replies": counts["b_to_a"],
@@ -1542,6 +1550,9 @@ class AtlasService:
                     "id": p.id,
                     "display_name": p.display_name,
                     "initials": _initials(p.display_name),
+                    "linked_accounts_count": max(
+                        len(linked_clusters.get(p.id, {p.id})) - 1, 0
+                    ),
                 }
                 for p in participants
             ],
@@ -2055,6 +2066,7 @@ class AtlasService:
             else []
         )
 
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
         return {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
@@ -2066,11 +2078,17 @@ class AtlasService:
                 "id": pa.id,
                 "display_name": pa.display_name,
                 "initials": _initials(pa.display_name),
+                "linked_accounts_count": max(
+                    len(linked_clusters.get(pa.id, {pa.id})) - 1, 0
+                ),
             },
             "participant_b": {
                 "id": pb.id,
                 "display_name": pb.display_name,
                 "initials": _initials(pb.display_name),
+                "linked_accounts_count": max(
+                    len(linked_clusters.get(pb.id, {pb.id})) - 1, 0
+                ),
             },
             "interaction_status": interaction_status,
             "availability_note": availability_note,

@@ -1,9 +1,7 @@
 import {
-  BarChart3,
   Beaker,
   BookOpen,
   Database,
-  FlaskConical,
   GitFork,
   Braces,
   GitMerge,
@@ -12,9 +10,7 @@ import {
   Calculator,
   ShieldCheck,
   TestTubeDiagonal,
-  HelpCircle,
   LayoutDashboard,
-  Play,
   Tags,
   Fingerprint,
   Users,
@@ -56,9 +52,6 @@ const methodItems = [
   { label: 'Надёжность', icon: ShieldCheck },
   { label: 'Возможности', icon: ListChecks },
   { label: 'Эксперименты', icon: TestTubeDiagonal },
-  { label: 'Измерения', icon: BarChart3 },
-  { label: 'Гипотезы', icon: FlaskConical },
-  { label: 'Запуски', icon: Play },
 ]
 
 export type NavigationMode = 'pilot' | 'legacy'
@@ -82,7 +75,7 @@ export function Sidebar({
     <aside className="sidebar" aria-label="Основная навигация">
       <div className="brand">
         <Beaker aria-hidden="true" />
-        <span>Prometheus</span>
+        <span>Hetaira</span>
       </div>
       <nav>
         {primaryItems.map(({ label, icon: Icon }) => (
@@ -101,7 +94,11 @@ export function Sidebar({
         {methodItems.map(({ label, icon: Icon }) => (
           <button
             aria-label={label}
-            className={active === label ? 'nav-item active' : 'nav-item'}
+            className={
+              active === label
+                ? 'nav-item nav-item-secondary active'
+                : 'nav-item nav-item-secondary'
+            }
             key={label}
             onClick={() => onChange(label)}
             type="button"
@@ -111,8 +108,8 @@ export function Sidebar({
           </button>
         ))}
       </nav>
-      <div className="sidebar-bottom">
-        {onToggleNavMode ? (
+      {onToggleNavMode ? (
+        <div className="sidebar-bottom">
           <button
             className="nav-item sidebar-mode-toggle"
             type="button"
@@ -122,12 +119,8 @@ export function Sidebar({
             <Compass aria-hidden="true" />
             <span>{navMode === 'pilot' ? 'Классический режим' : 'Режим Hetaira (пилот)'}</span>
           </button>
-        ) : null}
-        <button className="nav-item" type="button">
-          <HelpCircle aria-hidden="true" />
-          <span>Справка</span>
-        </button>
-      </div>
+        </div>
+      ) : null}
     </aside>
   )
 }

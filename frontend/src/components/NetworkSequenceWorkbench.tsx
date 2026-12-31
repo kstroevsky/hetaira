@@ -3,6 +3,7 @@ import { Network, Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildNetworkSequence, fetchNetworkSequence } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -12,6 +13,8 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const [snapshotId, setSnapshotId] = useState('')
   const [segmentationRunId, setSegmentationRunId] = useState('')
   const query = useQuery({ queryKey: ['network-sequence', corpusId], queryFn: () => fetchNetworkSequence(corpusId), retry: false })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'network-sequence-dynamics' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({
     mutationFn: () => buildNetworkSequence(corpusId, {
       ...(snapshotId.trim() ? { snapshot_id: snapshotId.trim() } : {}),
@@ -27,7 +30,7 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
       <input value={segmentationRunId} onChange={(event) => setSegmentationRunId(event.target.value)} placeholder="опционально: точная версия сегментации" />
     </label>
     <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
-    <button type="button" onClick={() => build.mutate()} disabled={build.isPending}><Play />{build.isPending ? 'Строим…' : 'Построить модели'}</button>
+    <button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}><Play />{build.isPending ? 'Строим…' : 'Построить модели'}</button>
   </div>
   if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1>{buildControls}</main>
   if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>

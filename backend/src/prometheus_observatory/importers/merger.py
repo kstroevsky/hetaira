@@ -1035,7 +1035,14 @@ class ExportMergeService:
                     tz_aligned_matches += 1
                 if a.text.strip() or b.text.strip():
                     non_empty_eids.append(eid)
-                    same_text = within_24h and text_hash(a.text) == text_hash(b.text)
+                    cross_format = prev.metadata.platform != curr.metadata.platform
+                    same_text = within_24h and (
+                        text_hash(a.text) == text_hash(b.text)
+                        or (
+                            cross_format
+                            and " ".join(a.text.split()) == " ".join(b.text.split())
+                        )
+                    )
                     if same_text:
                         non_empty_text_matches += 1
                         if not conflicting_ids:

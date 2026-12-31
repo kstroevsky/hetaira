@@ -1,0 +1,55 @@
+{
+  "phase": "COMPLETE",
+  "base_sha256": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113",
+  "ledger_sha256": "ed9a069e9236560b7860a9d6aa196e71990abbc8b367454922c33280d1dcf4c9",
+  "repair_attempts_by_finding": {
+    "boundary": 1,
+    "ledger_hash": 1,
+    "standalone": 1,
+    "mapping": 1
+  },
+  "delta_sha256": "a8ebefb3f66b098e871c91c2d0c21b574f49b86d74804d271af3b37546912112",
+  "candidate_sha256": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e",
+  "checkpoints": {
+    "F1": "670e5ac0eeb7380494171bed35ef3f8019ee861503be701cf635b2450880892b",
+    "F2": "c2e7a5f605f0bdf8c824f1bccabfdecdf3cdbe1994e24f28c0dc51ee65231c8a",
+    "F3": "8b2bb8a640530d0cc2ba9929d5ac629fcb1cd0e78adc739c2984fc83cb84b99a",
+    "F4": "39b4e285629eda35a11cff535b8dbe194da1e9bf6a0279d551a5a215d217b9e3",
+    "F5": "9e3206807d258ef1c68fb2568e26d3715938cf8bc8cd25432ad165c955ba468d",
+    "F6": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e"
+  },
+  "completed_feedback_ids": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6"
+  ],
+  "validation_results": {
+    "mechanical": "PASS",
+    "semantic": "PASS",
+    "independent": "PASS"
+  },
+  "target_ledger_sha256": "46698404fd5ae523230ff8d3fafb0ccd5cce0016d31946ebb7ac2304cf54f624",
+  "acceptance": "verified proposal",
+  "open_findings": [],
+  "files": {
+    "docs/plans/portrait-revision/additions.md": "a31eb1054322be37b945733692be554dfa3028978258696ba26f6a0eefc3a16c",
+    "docs/plans/portrait-revision/base-ledger.json": "ed9a069e9236560b7860a9d6aa196e71990abbc8b367454922c33280d1dcf4c9",
+    "docs/plans/portrait-revision/base.md": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113",
+    "docs/plans/portrait-revision/base.snapshot.json": "f44748f958961523e8a2b6687beaada5f5f980dbf669ba2d4bfd4e6382fbd241",
+    "docs/plans/portrait-revision/repair.json": "56382b05f6319961d4b30e772c707a1f5da8ee8ef679b8a110e2e5bc83f17453",
+    "docs/plans/portrait-revision/initial-delta.json": "08d8d9415febd8b39198a5d5d37ffcfe2b9c506ed99b63bf06f3bfca0ccc7f4f",
+    "docs/plans/portrait-revision/delta.json": "a8ebefb3f66b098e871c91c2d0c21b574f49b86d74804d271af3b37546912112",
+    "docs/plans/portrait-revision/probe.py": "a917b099c472875ca9bb2e5fbada4cc2aea70a18f826d704a6b9a6058c6ea633",
+    "docs/plans/portrait-revision/verification.json": "9e2f34e99fe20ad511454c3079c86feb648ab690cf9560005fd6642fab974185",
+    "docs/plans/portrait-revision/review.md": "44918735b322fa47e32436ca0a5c48eb11ed6ee794e8b912944bc893955fc8c5",
+    "docs/plans/portrait-revision/target-ledger.json": "46698404fd5ae523230ff8d3fafb0ccd5cce0016d31946ebb7ac2304cf54f624",
+    "docs/plans/portrait-revision/forward-repair.json": "310ee3372a0e4773b32b38161d3d7b38681f9834ffbf4a21e8cce55e6b88978b",
+    "docs/hetaira-development-plan-expanded.md": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e",
+    "docs/hetaira-development-plan.md": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113",
+    "docs/hetaira-vision.md": "072943ce3572dea09537e0165da06e8963f7fc62ef565c96ac0db7ccd28b73bc",
+    "docs/hetaira-handoff.md": "7e8da55efb856c9fe9c3632ab808971d7ed4b9375e92f7edf951412f5507d3c6"
+  }
+}

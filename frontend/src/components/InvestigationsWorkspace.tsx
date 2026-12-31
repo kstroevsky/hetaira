@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BookOpen, BookmarkPlus, GitBranch, RefreshCw, Users } from 'lucide-react'
+import {
+  AlertTriangle,
+  BookOpen,
+  BookmarkPlus,
+  GitBranch,
+  RefreshCw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 
 import {
@@ -110,7 +119,8 @@ export function GroupLiveFindingsStrip({
             Все линзы
           </button>
           {ALL_LENSES.map((item) => {
-            const hasClaims = (data?.available_lenses ?? []).includes(item)
+            const count = data?.lens_counts?.[item] ?? 0
+            const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
             return (
               <button
                 key={item}
@@ -119,6 +129,11 @@ export function GroupLiveFindingsStrip({
                 onClick={() => onLensChange(item)}
               >
                 {LENS_LABELS[item]}
+                {data ? (
+                  <span className="lens-count-badge" aria-hidden="true">
+                    {count}
+                  </span>
+                ) : null}
               </button>
             )
           })}
@@ -208,10 +223,16 @@ export function PeopleInvestigationsView({
     enabled: Boolean(corpusId),
   })
 
+  const [participantFilter, setParticipantFilter] = useState('')
   const participants = useMemo(
     () => rosterQuery.data?.participants ?? [],
     [rosterQuery.data?.participants],
   )
+  const filteredParticipants = useMemo(() => {
+    const q = participantFilter.trim().toLowerCase()
+    if (!q) return participants
+    return participants.filter((p) => p.display_name.toLowerCase().includes(q))
+  }, [participants, participantFilter])
   const effectiveSubjectId = participants.some((p) => p.id === selectedSubjectId)
     ? selectedSubjectId
     : (participants[0]?.id ?? '')
@@ -249,11 +270,35 @@ export function PeopleInvestigationsView({
           <Users aria-hidden="true" size={16} />
           <h2>Участники ({participants.length})</h2>
         </div>
+        {participants.length > 8 ? (
+          <div className="sidebar-filter-box">
+            <Search aria-hidden="true" size={14} />
+            <input
+              type="search"
+              aria-label="Фильтр участников"
+              placeholder="Поиск участника…"
+              value={participantFilter}
+              onChange={(e) => setParticipantFilter(e.target.value)}
+            />
+            {participantFilter ? (
+              <button
+                type="button"
+                className="plain-icon"
+                aria-label="Очистить фильтр участников"
+                onClick={() => setParticipantFilter('')}
+              >
+                <X aria-hidden="true" size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {participants.length === 0 ? (
           <p className="muted-note">В текущем корпусе пока нет сопоставленных участников.</p>
+        ) : filteredParticipants.length === 0 ? (
+          <p className="muted-note">Никто не найден по запросу «{participantFilter}».</p>
         ) : (
           <div className="participant-selector-list" role="listbox" aria-label="Выбор участника">
-            {participants.map((p) => (
+            {filteredParticipants.map((p) => (
               <button
                 key={p.id}
                 type="button"
@@ -265,7 +310,7 @@ export function PeopleInvestigationsView({
                 onClick={() => onSelectSubject(p.id)}
               >
                 <span className="avatar-badge">{p.initials}</span>
-                <span>{p.display_name}</span>
+                <span className="participant-pick-name">{p.display_name}</span>
               </button>
             ))}
           </div>
@@ -291,7 +336,8 @@ export function PeopleInvestigationsView({
               Все линзы
             </button>
             {ALL_LENSES.map((item) => {
-              const hasClaims = (data?.available_lenses ?? []).includes(item)
+              const count = data?.lens_counts?.[item] ?? 0
+              const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
               return (
                 <button
                   key={item}
@@ -300,11 +346,24 @@ export function PeopleInvestigationsView({
                   onClick={() => onLensChange(item)}
                 >
                   {LENS_LABELS[item]}
+                  {data ? (
+                    <span className="lens-count-badge" aria-hidden="true">
+                      {count}
+                    </span>
+                  ) : null}
                 </button>
               )
             })}
           </div>
         </div>
+
+        {lens && data && data.items.length === 0 ? (
+          <p className="lens-empty-inline-note" role="status">
+            Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» пока 0 выводов,
+            поэтому описательный портрет ниже остаётся полным. Добавить вывод можно через кнопку «+
+            Новый вывод» в верхней панели.
+          </p>
+        ) : null}
 
         {claimsQuery.isError ? (
           <div className="search-banner error" role="alert">
@@ -527,6 +586,40 @@ export function SavedInvestigationsView({
               ? detailQuery.error.message
               : String(detailQuery.error)}
           </div>
+        ) : null}
+
+        {items.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
+          <section className="empty-workspace-card" aria-label="Как начать расследование">
+            <div className="empty-workspace-icon">
+              <BookOpen aria-hidden="true" size={24} />
+            </div>
+            <h3>Сохранённых расследований пока нет</h3>
+            <p>
+              Расследование фиксирует исследовательский вопрос, закреплённые фрагменты переписки,
+              сравнения по периодам или группам и снимок архива, чтобы выводы оставались
+              воспроизводимыми даже после новых импортов.
+            </p>
+            <ol className="empty-workspace-steps">
+              <li>
+                Откройте <strong>«Обзор»</strong>, <strong>«Участники»</strong> или поиск по архиву
+                и нажмите <strong>«В доказательства»</strong> у интересных сообщений.
+              </li>
+              <li>
+                Нажмите <strong>«Собрать исследование»</strong>, чтобы сформулировать вывод и
+                закрепить его за текущим снимком.
+              </li>
+            </ol>
+            {onOpenComposer ? (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={onOpenComposer}
+              >
+                <BookmarkPlus aria-hidden="true" size={15} /> Собрать первое расследование
+                {basketCount > 0 ? ` (${basketCount})` : ''}
+              </button>
+            ) : null}
+          </section>
         ) : null}
 
         {detail ? (

@@ -1,0 +1,46 @@
+
+> prometheus-workbench@0.1.0 test
+> vitest --run
+
+
+ RUN  v3.2.4 /Users/kstroevsky/Desktop/dev/hetaira/frontend
+
+ ✓ src/components/NetworkSequenceWorkbench.test.tsx (3 tests) 1087ms
+   ✓ shows LAB-05 lineage, held-out sequence, and conditional receiver diagnostics  640ms
+ ✓ src/components/ArtifactDetails.test.tsx (2 tests) 3465ms
+   ✓ renders the complete validity contract with actionable references  3367ms
+ ✓ src/components/KnowledgeFlowWorkbench.test.tsx (2 tests) 3435ms
+   ✓ shows interaction evidence, evidence limits, alternatives and separated uptake strata  468ms
+   ✓ creates a knowledge-flow run when the current snapshot has none  2966ms
+ ✓ src/components/StanceTrajectoryWorkbench.test.tsx (1 test) 3480ms
+   ✓ shows evidence gaps and sends only an explicitly entered time-support specification  3479ms
+ ✓ src/components/RecoveryLabWorkbench.test.tsx (2 tests) 3605ms
+   ✓ shows recovery boundaries and keeps held-out execution contract-gated  3434ms
+ ✓ src/components/SemanticStateWorkbench.test.tsx (3 tests) 3725ms
+   ✓ labels a legacy artifact without dependency identity instead of crashing  490ms
+   ✓ shows semantic discovery separately from LAB-04 reliability diagnostics  3004ms
+ ✓ src/components/OutcomeWorkbench.test.tsx (2 tests) 3916ms
+   ✓ keeps candidate, accepted truth, disputes, unknown observation and goals visibly separate  3439ms
+   ✓ appends a reviewed transition only with explicit time and evidence  476ms
+ ✓ src/components/SemanticIdentityWorkbench.test.tsx (3 tests) 3920ms
+   ✓ keeps similarity provisional while exposing review and chronological identity evidence  3747ms
+ ✓ src/App.test.tsx (6 tests) 4706ms
+   ✓ Prometheus workbench > renders the evidence-first workspace  3882ms
+   ✓ Prometheus workbench > keeps A/B judgments blind and submits an explicit absence  321ms
+ ✓ src/components/CollectionPagination.test.tsx (2 tests) 242ms
+ ✓ src/components/MetricTip.test.tsx (3 tests) 274ms
+ ✓ src/components/AnnotationWorkbench.test.tsx (1 test) 113ms
+ ✓ src/App.selection.test.ts (2 tests) 2ms
+ ✓ src/components/ExperimentalDynamicsWorkbench.test.tsx (1 test) 97ms
+ ✓ src/components/StatisticalSynthesisWorkbench.test.tsx (2 tests) 153ms
+ ✓ src/components/LinguisticWorkbench.test.tsx (2 tests) 270ms
+ ✓ src/components/InteractionDynamicsWorkbench.test.tsx (2 tests) 339ms
+   ✓ renders coordination, censoring, relational-event gates, and full diagnostics  302ms
+ ✓ src/components/ConversationGraphWorkbench.test.tsx (2 tests) 401ms
+   ✓ keeps deterministic reply features inspectable and unavailable dependencies explicit  361ms
+
+ Test Files  18 passed (18)
+      Tests  41 passed (41)
+   Start at  10:57:28
+   Duration  15.01s (transform 3.63s, setup 0ms, collect 41.25s, tests 33.23s, environment 42.35s, prepare 2.77s)
+

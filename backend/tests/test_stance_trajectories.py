@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.analyzer import DeterministicAnalyzer
+from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
 from prometheus_observatory.availability import utc
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
@@ -212,6 +213,55 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
         event["availability"]["semantic_identity_available_at"] is not None
         for event in identity_bound_events
     )
+
+
+def test_later_stance_review_changes_artifact_identity_and_old_artifact_replays(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
+    service = StanceTrajectoryService(db_session)
+    first = service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    first_payload = service.payload(corpus.id, run_id=first.run_id)
+    reviewed_event = first_payload["stance_events"][0]
+    assert reviewed_event["review_state"] == "PROVISIONAL"
+
+    AnnotationWorkbenchService(db_session).review(
+        reviewed_event["annotation_id"],
+        decision="disputed",
+        reviewer="acceptance-reviewer",
+    )
+    second = service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    second_payload = service.payload(corpus.id, run_id=second.run_id)
+    replayed_first = service.payload(corpus.id, run_id=first.run_id)
+
+    assert second.id != first.id
+    assert second_payload["dependencies"]["observation_state_hash"] != first_payload[
+        "dependencies"
+    ]["observation_state_hash"]
+    second_event = next(
+        item
+        for item in second_payload["stance_events"]
+        if item["annotation_id"] == reviewed_event["annotation_id"]
+    )
+    replayed_event = next(
+        item
+        for item in replayed_first["stance_events"]
+        if item["annotation_id"] == reviewed_event["annotation_id"]
+    )
+    assert second_event["review_state"] == "DISPUTED"
+    assert replayed_event["review_state"] == "PROVISIONAL"
+    assert replayed_first == first_payload
 
 
 def test_agreement_graph_is_unavailable_without_declared_time_support(

@@ -1,8 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, Handshake, Scale, Users } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ExternalLink, Handshake, RefreshCw, Scale, Search, Users, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
-import { fetchRelationshipPairAtlas, fetchRelationshipPairs } from '../api/client'
+import {
+  createConversationGraphRun,
+  fetchRelationshipPairAtlas,
+  fetchRelationshipPairs,
+} from '../api/client'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -79,10 +83,25 @@ export function RelationshipAtlasView({
   basketItems = [],
   onRemoveBasketItems,
 }: RelationshipAtlasViewProps) {
+  const queryClient = useQueryClient()
+  const [pairFilter, setPairFilter] = useState('')
   const [manualDraft, setManualDraft] = useState<{ corpusId: string; a: string; b: string }>({
     corpusId,
     a: '',
     b: '',
+  })
+
+  const streamingDiscourseMutation = useMutation({
+    mutationFn: (targetSnapshotId: string) =>
+      createConversationGraphRun(corpusId, false, true, {
+        snapshotId: targetSnapshotId,
+        mode: 'explicit_streaming',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+    },
   })
 
   const listQuery = useQuery({
@@ -92,6 +111,15 @@ export function RelationshipAtlasView({
   })
 
   const pairs = useMemo(() => listQuery.data?.pairs ?? [], [listQuery.data?.pairs])
+  const filteredPairs = useMemo(() => {
+    const q = pairFilter.trim().toLowerCase()
+    if (!q) return pairs
+    return pairs.filter(
+      (pair) =>
+        pair.participant_a.display_name.toLowerCase().includes(q) ||
+        pair.participant_b.display_name.toLowerCase().includes(q),
+    )
+  }, [pairs, pairFilter])
   const participants = useMemo(
     () => listQuery.data?.participants ?? [],
     [listQuery.data?.participants],
@@ -214,7 +242,7 @@ export function RelationshipAtlasView({
             </select>
             <button
               type="button"
-              className="evidence-jump-btn"
+              className="primary-btn manual-pair-submit"
               disabled={!manualA || !manualB || manualA === manualB}
               onClick={() => {
                 if (!manualA || !manualB || manualA === manualB) return
@@ -227,18 +255,43 @@ export function RelationshipAtlasView({
           </div>
         ) : null}
 
+        {pairs.length > 8 ? (
+          <div className="sidebar-filter-box">
+            <Search aria-hidden="true" size={14} />
+            <input
+              type="search"
+              aria-label="Фильтр пар"
+              placeholder="Поиск пары…"
+              value={pairFilter}
+              onChange={(e) => setPairFilter(e.target.value)}
+            />
+            {pairFilter ? (
+              <button
+                type="button"
+                className="plain-icon"
+                aria-label="Очистить фильтр пар"
+                onClick={() => setPairFilter('')}
+              >
+                <X aria-hidden="true" size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {pairs.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
           <p className="muted-note">
             В выбранном снимке пока нет активных направленных пар. Выберите двух участников выше
             или загрузите переписку.
           </p>
+        ) : filteredPairs.length === 0 ? (
+          <p className="muted-note">Пары по запросу «{pairFilter}» не найдены.</p>
         ) : (
           <div
             className="participant-selector-list"
             role="listbox"
             aria-label="Выбор пары участников"
           >
-            {pairs.map((pair) => (
+            {filteredPairs.map((pair) => (
               <button
                 key={pair.pair_key}
                 type="button"
@@ -253,7 +306,14 @@ export function RelationshipAtlasView({
               >
                 <span className="pair-pick-meta">
                   <strong>
-                    {pair.participant_a.display_name} ↔ {pair.participant_b.display_name}
+                    {pair.participant_a.display_name}
+                    {(pair.participant_a.linked_accounts_count ?? 0) > 0
+                      ? ` (+${pair.participant_a.linked_accounts_count})`
+                      : ''}{' '}
+                    ↔ {pair.participant_b.display_name}
+                    {(pair.participant_b.linked_accounts_count ?? 0) > 0
+                      ? ` (+${pair.participant_b.linked_accounts_count})`
+                      : ''}
                   </strong>
                   <span className="muted-note">
                     {pair.a_to_b_replies}→ / ←{pair.b_to_a_replies} отв.
@@ -306,6 +366,9 @@ export function RelationshipAtlasView({
                     onClick={() => onNavigatePlacement('participant', atlas.participant_a.id, lens)}
                   >
                     Портрет: {atlas.participant_a.display_name}
+                    {(atlas.participant_a.linked_accounts_count ?? 0) > 0
+                      ? ` (+${atlas.participant_a.linked_accounts_count} акк.)`
+                      : ''}
                   </button>
                   <button
                     type="button"
@@ -313,6 +376,9 @@ export function RelationshipAtlasView({
                     onClick={() => onNavigatePlacement('participant', atlas.participant_b.id, lens)}
                   >
                     Портрет: {atlas.participant_b.display_name}
+                    {(atlas.participant_b.linked_accounts_count ?? 0) > 0
+                      ? ` (+${atlas.participant_b.linked_accounts_count} акк.)`
+                      : ''}
                   </button>
                   <span className="revision-chip">снимок {atlas.snapshot_id.slice(0, 8)}</span>
                 </div>
@@ -348,21 +414,36 @@ export function RelationshipAtlasView({
                   >
                     Все линзы
                   </button>
-                  {ALL_LENSES.map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${
-                        atlas.live_claims.available_lenses.includes(item) ? ' has-data' : ''
-                      }`}
-                      onClick={() => onLensChange(item, effectivePairKey)}
-                    >
-                      {LENS_LABELS[item]}
-                    </button>
-                  ))}
+                  {ALL_LENSES.map((item) => {
+                    const count = atlas.live_claims.lens_counts?.[item] ?? 0
+                    const hasData =
+                      count > 0 || atlas.live_claims.available_lenses.includes(item)
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${
+                          hasData ? ' has-data' : ''
+                        }`}
+                        onClick={() => onLensChange(item, effectivePairKey)}
+                      >
+                        {LENS_LABELS[item]}
+                        <span className="lens-count-badge" aria-hidden="true">
+                          {count}
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             </div>
+
+            {lens && atlas.live_claims.items.length === 0 ? (
+              <p className="lens-empty-inline-note" role="status">
+                Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» для этой пары
+                пока 0 выводов, поэтому описательные метрики ниже не скрываются.
+              </p>
+            ) : null}
 
             <div
               className={`search-banner ${atlas.interaction_status === 'observed' ? 'info' : 'partial'}`}
@@ -447,8 +528,30 @@ export function RelationshipAtlasView({
                 </div>
                 <p className="muted-note">{atlas.expressed_alignment.note}</p>
                 {atlas.expressed_alignment.status === 'unavailable' ? (
-                  <div className="search-banner partial" role="status">
-                    Оценка согласия/возражения недоступна в выбранной области.
+                  <div className="search-banner partial atlas-alignment-cta" role="status">
+                    <span>Оценка согласия/возражения недоступна в выбранной области.</span>
+                    <button
+                      type="button"
+                      className="secondary-small"
+                      disabled={streamingDiscourseMutation.isPending}
+                      onClick={() => streamingDiscourseMutation.mutate(atlas.snapshot_id)}
+                    >
+                      <RefreshCw
+                        aria-hidden="true"
+                        size={12}
+                        className={streamingDiscourseMutation.isPending ? 'spin-icon' : ''}
+                      />{' '}
+                      {streamingDiscourseMutation.isPending
+                        ? 'Потоковый расчёт по ответам…'
+                        : 'Рассчитать согласие/возражение по явным ответам'}
+                    </button>
+                    {streamingDiscourseMutation.isError ? (
+                      <span className="date-slice-error">
+                        {streamingDiscourseMutation.error instanceof Error
+                          ? streamingDiscourseMutation.error.message
+                          : String(streamingDiscourseMutation.error)}
+                      </span>
+                    ) : null}
                   </div>
                 ) : (
                   <>
@@ -538,20 +641,22 @@ export function RelationshipAtlasView({
                         </span>
                       </div>
                       <p className="atlas-episode-excerpt">«{tr.excerpt}»</p>
-                      <button
-                        type="button"
-                        className="evidence-jump-btn"
-                        onClick={() =>
-                          onOpenSourceAnchor({
-                            corpusId: tr.source_anchor.corpus_id,
-                            snapshotId: tr.source_anchor.snapshot_id,
-                            messageId: tr.source_anchor.message_id,
-                            revisionId: tr.source_anchor.revision_id,
-                          })
-                        }
-                      >
-                        <ExternalLink aria-hidden="true" size={13} /> Открыть эпизод в контексте
-                      </button>
+                      <div className="atlas-episode-actions">
+                        <button
+                          type="button"
+                          className="evidence-jump-btn"
+                          onClick={() =>
+                            onOpenSourceAnchor({
+                              corpusId: tr.source_anchor.corpus_id,
+                              snapshotId: tr.source_anchor.snapshot_id,
+                              messageId: tr.source_anchor.message_id,
+                              revisionId: tr.source_anchor.revision_id,
+                            })
+                          }
+                        >
+                          <ExternalLink aria-hidden="true" size={13} /> Открыть эпизод в контексте
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

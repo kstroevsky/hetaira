@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from .models import (
     AnalysisRun,
     Annotation,
+    AttachmentRef,
     Conversation,
     Corpus,
     CorpusSnapshot,
@@ -27,6 +28,7 @@ from .schemas import (
     AnnotationRead,
     CorpusRead,
     EvidenceStage,
+    MessageAttachmentSummaryRead,
     MessageListItem,
     MicroscopeResponse,
     MicroscopeSection,
@@ -56,6 +58,80 @@ def sender_display_name(message: Message, participant: Participant | None) -> st
     if isinstance(source_name, str) and source_name.strip():
         return source_name
     return "Система" if message.message_type == "service" else "Неизвестный отправитель"
+
+
+def _attachment_label(
+    media_type: str | None,
+    path: str | None,
+    source_metadata: dict[str, Any] | None,
+) -> tuple[str, bool]:
+    meta = source_metadata if isinstance(source_metadata, dict) else {}
+    raw_path = (path or "").strip()
+    lower_path = raw_path.lower()
+    lower_mt = (media_type or "").lower()
+    included_flag = meta.get("included")
+    included = True
+    if (
+        included_flag is False
+        or "file not included" in lower_path
+        or meta.get("status") == "missing"
+    ):
+        included = False
+
+    if "sticker" in lower_path or "sticker" in lower_mt or meta.get("sticker_emoji"):
+        kind_label = "Стикер"
+    elif "voice" in lower_path or lower_mt.startswith("audio/"):
+        kind_label = "Голосовое / аудио"
+    elif "round_video" in lower_path or "video" in lower_path or lower_mt.startswith("video/"):
+        kind_label = "Видео"
+    elif (
+        "photo" in lower_path
+        or lower_mt.startswith("image/")
+        or ("width" in meta and "height" in meta)
+    ):
+        kind_label = "Фото"
+    elif lower_path.startswith("files/") or meta.get("title"):
+        kind_label = str(meta.get("title") or "Файл")
+    else:
+        kind_label = "Вложение"
+
+    label = kind_label if included else f"{kind_label} · файл не включён в экспорт"
+    return label, included
+
+
+def load_attachment_summaries(
+    session: Session,
+    message_ids: list[str],
+) -> dict[str, list[MessageAttachmentSummaryRead]]:
+    unique_ids = list(dict.fromkeys(mid for mid in message_ids if mid))
+    if not unique_ids:
+        return {}
+    rows = session.execute(
+        select(
+            AttachmentRef.message_id,
+            AttachmentRef.media_type,
+            AttachmentRef.path,
+            AttachmentRef.caption,
+            AttachmentRef.source_metadata,
+        ).where(AttachmentRef.message_id.in_(unique_ids))
+    ).all()
+    grouped: dict[str, list[MessageAttachmentSummaryRead]] = {}
+    seen_per_msg: dict[str, set[tuple[str, bool]]] = {}
+    for msg_id, media_type, path, caption, source_metadata in rows:
+        label, included = _attachment_label(media_type, path, source_metadata)
+        dedup = seen_per_msg.setdefault(msg_id, set())
+        if (label, included) in dedup:
+            continue
+        dedup.add((label, included))
+        grouped.setdefault(msg_id, []).append(
+            MessageAttachmentSummaryRead(
+                media_type=media_type,
+                label=label,
+                included=included,
+                caption=caption,
+            )
+        )
+    return grouped
 
 
 class WorkspaceService:
@@ -97,6 +173,9 @@ class WorkspaceService:
                 )
             }
         )
+        attachment_map = load_attachment_summaries(
+            self.session, [message.id for message, _revision, _participant in rows]
+        )
         return [
             MessageListItem(
                 id=message.id,
@@ -107,6 +186,7 @@ class WorkspaceService:
                 sent_at=message.sent_at,
                 text=revision.text,
                 reply_count=reply_counts[message.external_id],
+                attachments=attachment_map.get(message.id, []),
             )
             for message, revision, participant in rows
         ]
@@ -316,6 +396,7 @@ class WorkspaceService:
         supporting, counterexamples = self._comparison_cases(
             resolved_corpus_id, membership.snapshot_id, annotations
         )
+        msg_attachments = load_attachment_summaries(self.session, [message.id]).get(message.id, [])
         return MicroscopeResponse(
             message=MessageListItem(
                 id=message.id,
@@ -325,6 +406,7 @@ class WorkspaceService:
                 sender_initials=initials(sender_display_name(message, participant)),
                 sent_at=message.sent_at,
                 text=revision.text,
+                attachments=msg_attachments,
             ),
             snapshot_id=membership.snapshot_id,
             revision_id=revision.id,

@@ -72,6 +72,39 @@ class ObservatoryRunCreate(BaseModel):
     force: bool = False
 
 
+class CorpusDateSlicePreviewRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    total_snapshot_messages: int
+    archive_min_sent_at: str | None = None
+    archive_max_sent_at: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+    matched_messages: int
+    small_n_limit: int
+    within_small_n_limit: bool
+
+
+class CorpusDateSliceCreate(BaseModel):
+    snapshot_id: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+    name: str | None = Field(default=None, max_length=240)
+
+
+class CorpusDateSliceRead(BaseModel):
+    corpus_id: str
+    corpus_name: str
+    snapshot_id: str
+    manifest_hash: str
+    message_count: int
+    participant_count: int
+    source_corpus_id: str
+    source_snapshot_id: str
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+
+
 class RecoveryThresholdSpec(BaseModel):
     operator: Literal["<=", ">="]
     value: float
@@ -644,6 +677,22 @@ class CorpusRead(ORMModel):
     privacy_policy: str
     is_validated_language: bool
     created_at: datetime
+    message_count: int = 0
+    min_sent_at: datetime | None = None
+    max_sent_at: datetime | None = None
+    is_date_slice: bool = False
+
+
+class CorpusUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=240)
+
+
+class CorpusDeleteRead(BaseModel):
+    deleted_corpus_id: str
+    deleted_name: str
+    is_date_slice: bool
+    deleted_artifact_files: int = 0
+    retained_shared_artifacts: int = 0
 
 
 class CorpusSnapshotRead(BaseModel):
@@ -895,6 +944,13 @@ class TaskJudgmentSubmit(BaseModel):
     annotations: list[JudgmentAnnotationCreate] = Field(default_factory=list)
 
 
+class MessageAttachmentSummaryRead(BaseModel):
+    media_type: str | None = None
+    label: str
+    included: bool = True
+    caption: str | None = None
+
+
 class MessageListItem(BaseModel):
     id: str
     external_id: str
@@ -905,6 +961,7 @@ class MessageListItem(BaseModel):
     text: str
     reply_count: int = 0
     selected: bool = False
+    attachments: list[MessageAttachmentSummaryRead] = Field(default_factory=list)
 
 
 class MicroscopeSection(BaseModel):
@@ -950,6 +1007,8 @@ class ConversationGraphRunCreate(BaseModel):
     execute: bool = True
     candidate_limit: int = Field(default=40, ge=1, le=200)
     result_limit: int = Field(default=5, ge=1, le=40)
+    mode: Literal["full", "explicit_streaming"] = "full"
+    force: bool = False
 
 
 class LinguisticRunCreate(BaseModel):
@@ -1108,6 +1167,7 @@ class ScopedSourceTurnRead(BaseModel):
     text: str
     text_hash: str
     reply_to_external_id: str | None = None
+    attachments: list[MessageAttachmentSummaryRead] = Field(default_factory=list)
 
 
 class ScopedSourceSpanRead(BaseModel):
@@ -1331,6 +1391,237 @@ class ParticipantIdentityCorrectionCreate(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
     actor: str = Field(default="operator", min_length=1, max_length=120)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class UnresolvedSenderParticipantOptionRead(BaseModel):
+    id: str
+    display_name: str
+    snapshot_message_count: int
+
+
+class UnresolvedSenderSampleRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    sent_at: str
+    excerpt: str
+    conversation_title: str
+    presence_status: str | None = None
+
+
+class UnresolvedSenderGroupRead(BaseModel):
+    source_sender_name: str
+    message_count: int
+    first_sent_at: str
+    last_sent_at: str
+    is_placeholder: bool
+    linkable: bool
+    non_linkable_reason: str | None = None
+    presence_counts: dict[str, int] = Field(default_factory=dict)
+    suggested_participants: list[UnresolvedSenderParticipantOptionRead] = Field(
+        default_factory=list
+    )
+    sample_messages: list[UnresolvedSenderSampleRead] = Field(default_factory=list)
+
+
+class UnresolvedSendersResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    total_unresolved_messages: int
+    linkable_unresolved_messages: int
+    non_message_unresolved_count: int
+    groups: list[UnresolvedSenderGroupRead] = Field(default_factory=list)
+    participants: list[UnresolvedSenderParticipantOptionRead] = Field(default_factory=list)
+
+
+class UnresolvedSenderLinkCreate(BaseModel):
+    source_sender_name: str = Field(min_length=1, max_length=240)
+    target_participant_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class UnresolvedSenderLinkRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    source_sender_name: str
+    linked_message_count: int
+    target_participant: dict[str, Any]
+    invalidation: dict[str, Any]
+    affected_placement_count: int
+    idempotent_replay: bool = False
+
+
+class ParticipantAccountLinkCreate(BaseModel):
+    participant_a_id: str = Field(min_length=1)
+    participant_b_id: str = Field(min_length=1)
+    relation_kind: Literal["same_person_confirmed", "same_person_suspected"] = (
+        "same_person_confirmed"
+    )
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+
+
+class ParticipantAccountLinkRevoke(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+
+
+class ParticipantAccountLinkRead(BaseModel):
+    id: str
+    corpus_id: str
+    participant_a_id: str
+    participant_a_name: str
+    participant_a_message_count: int
+    participant_b_id: str
+    participant_b_name: str
+    participant_b_message_count: int
+    other_participant_id: str | None = None
+    other_display_name: str | None = None
+    other_message_count: int | None = None
+    relation_kind: str
+    status: str
+    reason: str
+    actor: str
+    revoked_reason: str | None = None
+    revoked_by: str | None = None
+    revoked_at: str | None = None
+    created_at: str | None = None
+
+
+class CorpusAccountLinksRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+
+
+class LinkedClusterAccountRead(BaseModel):
+    id: str
+    display_name: str
+    snapshot_message_count: int
+    is_current: bool
+    confirmed_connected: bool
+
+
+class ParticipantAccountLinksRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    participant_id: str
+    participant_display_name: str
+    participant_message_count: int
+    links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+    revoked_links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+    cluster_accounts: list[LinkedClusterAccountRead] = Field(default_factory=list)
+    cluster_total_messages: int
+    confirmed_cluster_total_messages: int
+    available_participants: list[UnresolvedSenderParticipantOptionRead] = Field(
+        default_factory=list
+    )
+
+
+class RecalculationStatusRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    calculated_run_types: list[str] = Field(default_factory=list)
+    stale_run_types: list[str] = Field(default_factory=list)
+    last_structural_change_at: str | None = None
+    latest_run_completed_at: dict[str, str | None] = Field(default_factory=dict)
+    status: str = "idle"
+    trigger_reason: str | None = None
+    queued_run_types: list[str] = Field(default_factory=list)
+    current_run_type: str | None = None
+    completed_run_types: list[str] = Field(default_factory=list)
+    failed_run_types: dict[str, str] = Field(default_factory=dict)
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class RecalculationTriggerCreate(BaseModel):
+    snapshot_id: str | None = None
+    sync: bool = False
+    reason: str = Field(default="manual_recalculation", max_length=200)
+
+
+class LocalSemanticSearchCreate(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    snapshot_id: str | None = None
+    participant_id: str | None = None
+    limit: int = Field(default=25, ge=1, le=100)
+
+
+class LocalSemanticSearchHitRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    external_id: str
+    conversation_id: str
+    conversation_title: str
+    sender_id: str | None = None
+    sender_name: str
+    sender_identity_status: str
+    sent_at: str
+    text: str
+    score: float
+    matched_lemmas: list[str] = Field(default_factory=list)
+
+
+class LocalSemanticSearchResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    query: str
+    query_lemmas: list[str] = Field(default_factory=list)
+    method: str
+    privacy_mode: str = "LOCAL_ONLY"
+    scanned_messages: int
+    indexed_messages: int
+    truncated: bool = False
+    hits: list[LocalSemanticSearchHitRead] = Field(default_factory=list)
+
+
+class ThreadSuggestionMemberRefRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    suggested_transition_kind: str
+
+
+class ThreadSuggestionMemberRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    sender_name: str
+    sent_at: str
+    excerpt: str
+    suggested_transition_kind: str
+
+
+class ThreadSuggestionRead(BaseModel):
+    suggestion_id: str
+    suggested_title: str
+    suggested_category: str
+    keywords: list[str] = Field(default_factory=list)
+    message_count: int
+    distinct_participants: int
+    participant_names: list[str] = Field(default_factory=list)
+    first_sent_at: str
+    last_sent_at: str
+    span_hours: float
+    sample_members: list[ThreadSuggestionMemberRead] = Field(default_factory=list)
+    member_refs: list[ThreadSuggestionMemberRefRead] = Field(default_factory=list)
+    members_truncated: bool = False
+
+
+class ThreadSuggestionsResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    method: str
+    privacy_mode: str = "LOCAL_ONLY"
+    requires_human_confirmation: bool = True
+    suggestions: list[ThreadSuggestionRead] = Field(default_factory=list)
 
 
 class SavedInvestigationCreate(BaseModel):

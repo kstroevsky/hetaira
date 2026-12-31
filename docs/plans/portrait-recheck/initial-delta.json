@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "base_sha256": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e",
+  "changes": [
+    {
+      "feedback_id": "Check-A",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-A"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Evidence before interpretation"
+        ]
+      ],
+      "required_literals": [
+        "A result count belongs to its search policy"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve representation and observation scope",
+      "depends_on": [
+        "R1",
+        "R2",
+        "B082",
+        "B090",
+        "B128"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-B",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-B"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Separate the parts of a conversation"
+        ]
+      ],
+      "required_literals": [
+        "Keep separate link judgments"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Distinguish speaker, addressed party, content and participation",
+      "depends_on": [
+        "R2",
+        "R5",
+        "B122",
+        "B168",
+        "B174"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-C",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-C"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Make the portraits testable"
+        ]
+      ],
+      "required_literals": [
+        "Ask what would change the reading"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Add contrasting reader tasks on existing cases",
+      "depends_on": [
+        "R3",
+        "R4",
+        "R5",
+        "B096",
+        "B156",
+        "B162",
+        "B168",
+        "B174"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-D",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-D"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Test inference under missing evidence"
+        ]
+      ],
+      "required_literals": [
+        "Run a missingness challenge"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Check historical coverage, aggregation and leakage",
+      "depends_on": [
+        "R4",
+        "R6",
+        "B204",
+        "B220",
+        "B222"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-E",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-E"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Account for the reader and the cost"
+        ]
+      ],
+      "required_literals": [
+        "Preserve the blind task"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Check reviewer independence and reader learning",
+      "depends_on": [
+        "R3",
+        "R6",
+        "B180",
+        "B204",
+        "B220"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-F",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-F"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Conditional experiments after the manual path"
+        ]
+      ],
+      "required_literals": [
+        "Keep the source index and reviewed interpretations independently searchable"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Stage retrieval, selection, historical and group experiments",
+      "depends_on": [
+        "R1",
+        "R5",
+        "R6",
+        "B188",
+        "B214",
+        "B215",
+        "B216"
+      ],
+      "status": "deferred"
+    }
+  ]
+}

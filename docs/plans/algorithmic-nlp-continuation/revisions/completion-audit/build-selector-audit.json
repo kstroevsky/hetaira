@@ -1,0 +1,177 @@
+[
+  {
+    "file": "backend/src/prometheus_observatory/analyzer.py",
+    "line": 69,
+    "service": "DeterministicAnalyzer",
+    "method": "analyze",
+    "arguments": [
+      "self",
+      "corpus_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/conversation_graph.py",
+    "line": 158,
+    "service": "ConversationGraphService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "include_encoder",
+      "candidate_limit",
+      "result_limit",
+      "execute"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/linguistic_analysis.py",
+    "line": 179,
+    "service": "LinguisticAnalysisService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "include_local_parser",
+      "execute"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/reasoning_graph.py",
+    "line": 87,
+    "service": "ReasoningGraphService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "include_nli"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/interaction_dynamics.py",
+    "line": 106,
+    "service": "InteractionDynamicsService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/semantic_state.py",
+    "line": 433,
+    "service": "SemanticStateService",
+    "method": "build",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "segmentation_run_id",
+      "feature_requirement",
+      "prediction_time",
+      "semantic_window_recovery_report_id",
+      "latent_state_recovery_report_id",
+      "window_sensitivity"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/network_sequence.py",
+    "line": 251,
+    "service": "NetworkSequenceService",
+    "method": "build",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "segmentation_run_id",
+      "community_lineage_recovery_report_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/statistical_synthesis.py",
+    "line": 72,
+    "service": "StatisticalSynthesisService",
+    "method": "build",
+    "arguments": [
+      "self",
+      "corpus_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/experimental_dynamics.py",
+    "line": 80,
+    "service": "ExperimentalDynamicsService",
+    "method": "build",
+    "arguments": [
+      "self",
+      "corpus_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/observatory.py",
+    "line": 190,
+    "service": "ObservatoryBuilder",
+    "method": "build",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "force"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/semantic_identity.py",
+    "line": 195,
+    "service": "SemanticIdentityService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "foundation_run_id",
+      "linguistic_run_id",
+      "feature_requirement"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/stance_trajectories.py",
+    "line": 79,
+    "service": "StanceTrajectoryService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "foundation_run_id",
+      "semantic_identity_run_id",
+      "time_support_seconds",
+      "carry_forward_policy"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/outcomes.py",
+    "line": 95,
+    "service": "OutcomeService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "segmentation_run_id",
+      "foundation_run_id",
+      "semantic_identity_run_id"
+    ]
+  },
+  {
+    "file": "backend/src/prometheus_observatory/knowledge_flow.py",
+    "line": 82,
+    "service": "KnowledgeFlowService",
+    "method": "create",
+    "arguments": [
+      "self",
+      "corpus_id",
+      "snapshot_id",
+      "segmentation_run_id",
+      "semantic_identity_run_id",
+      "outcome_run_id"
+    ]
+  }
+]

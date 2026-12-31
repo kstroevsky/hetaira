@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "base_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "scope": "User-authorized improved proposal; no changes beyond status and appended completion steps. Original contracts default NO_CHANGE.",
+  "changes": [
+    {
+      "feedback_id": "CLOSE-STATUS",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "BASE-00-00"
+      ],
+      "payload_source": "feedback.md:user requests improved plan; skill requires acceptance distinction",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap"
+        ]
+      ],
+      "required_literals": [
+        "Status: proposed completion revision; pending user acceptance. The frozen base remains the approved implementation direction."
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Do not label an unaccepted proposal canonical."
+    },
+    {
+      "feedback_id": "CLOSE-00",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-00"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps"
+        ]
+      ],
+      "required_literals": [
+        "## Completion audit and remaining delivery steps"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-01",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-01"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-01 — Reconcile the canonical completion projection"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-01 — Reconcile the canonical completion projection"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-02",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-02"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-02 — Complete explicit build selectors and execution replay"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-02 — Complete explicit build selectors and execution replay"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-03",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-03"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-03 — Close domain source and identity scope boundaries"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-03 — Close domain source and identity scope boundaries"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-04",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-04"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-04 — Make append-only review judgments safe for summaries"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-04 — Make append-only review judgments safe for summaries"
+      ],
+      "allowed_new_numeric_tokens": [
+        "02",
+        "03",
+        "04"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-05",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-05"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-05 — Freeze the state actually consumed by an analysis"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-05 — Freeze the state actually consumed by an analysis"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-06",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-06"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-06 — Finish availability through domain and control dependencies"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-06 — Finish availability through domain and control dependencies"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-07",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-07"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-07 — Complete the connected operator workbench"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-07 — Complete the connected operator workbench"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "07"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-08",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-08"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-08 — Publish current tranche and release acceptance evidence"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-08 — Publish current tranche and release acceptance evidence"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "04",
+        "08"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "CLOSE-09",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CLOSE-09"
+      ],
+      "payload_source": "completion-steps.md plus documented repository audit and independent domain review",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-09 — Record scientific readiness without expanding scope"
+        ]
+      ],
+      "required_literals": [
+        "### CLOSE-09 — Record scientific readiness without expanding scope"
+      ],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "09"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Operationalize verified completion gaps within existing requirement scope."
+    },
+    {
+      "feedback_id": "FWD-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CLOSE-04"
+      ],
+      "payload_source": "independent-verification-review-1.json#FWD-01",
+      "payload_source_sha256": "55839781c0597b5f4d819fcd0c614ab89907211d251c835db2d1108b880b9ffe",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-04 — Make append-only review judgments safe for summaries"
+        ]
+      ],
+      "required_literals": [
+        "Apply the declared occurred-time, tie and conflict policy to EpisodeGoal ADD/END active-state projection and action validation at the declared temporal boundary, separately for human-declared and provisionally inferred goals."
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Verified omission of goal chronological-state repair and its executable acceptance, within existing DOM-03 scope."
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FlaskConical, Play } from 'lucide-react'
 
 import { buildExperimentalDynamics, fetchExperimentalDynamics } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -9,8 +10,10 @@ import { MethodTip } from './MethodTip'
 export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['experimental-dynamics', corpusId], queryFn: () => fetchExperimentalDynamics(corpusId), retry: false })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'experimental-information-affect' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({ mutationFn: () => buildExperimentalDynamics(corpusId), onSuccess: () => client.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] }) })
-  if (query.error && !query.data) return <main className="experimental-empty" aria-label="Экспериментальные модели"><FlaskConical /><h1>Экспериментальные модели ещё не рассчитаны</h1><AnalysisPreflight corpusId={corpusId} runType="experimental-information-affect" /><button type="button" onClick={() => build.mutate()}><Play />Рассчитать</button></main>
+  if (query.error && !query.data) return <main className="experimental-empty" aria-label="Экспериментальные модели"><FlaskConical /><h1>Экспериментальные модели ещё не рассчитаны</h1><AnalysisPreflight corpusId={corpusId} runType="experimental-information-affect" /><button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}><Play />{build.isPending ? 'Рассчитываем…' : 'Рассчитать'}</button></main>
   if (!query.data) return <main className="experimental-empty">Загружаем экспериментальные модели…</main>
   const data = query.data
   return <main className="experimental-workbench" aria-label="Экспериментальные модели">

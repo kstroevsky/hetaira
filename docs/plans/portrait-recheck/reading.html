@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hetaira · The missing condition</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#212e35;background:#f8f6f1;font:16px/1.53 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1080px;margin:auto;padding:28px clamp(16px,4vw,48px)}
+header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid #bec6c4;padding-bottom:15px}header b{font:italic 28px Georgia,serif}header span,small,.label{color:#536669;font-size:13px}.label{text-transform:uppercase;letter-spacing:1.6px;font-weight:650}h1,h2,h3,p{margin:0}h1,h2,h3{font-family:Georgia,serif;font-weight:400;line-height:1.12}h1{font-size:clamp(32px,5vw,51px);letter-spacing:-1.3px;margin:26px 0 12px}h2{font-size:29px;margin:10px 0}h3{font-size:22px;margin-bottom:12px}nav{gap:7px;margin:24px 0}button,select{font:inherit;font-size:14px;color:#213b40;background:transparent;border:1px solid #aebbb8;border-radius:6px;padding:10px 13px;cursor:pointer}button[aria-pressed=true]{background:#194e49;color:white;border-color:#194e49}button:hover,select:hover{box-shadow:0 0 0 2px #689f9866}button:focus-visible,select:focus-visible{outline:3px solid #b7642e;outline-offset:3px}
+#investigation{display:grid;grid-template-columns:1fr 1.05fr;gap:26px;align-items:start}.reading{padding:24px;background:white;border-radius:10px;border:1px solid #dfded7}.reading p{margin:12px 0}.reading label{display:block;color:#435d60;font-size:14px;margin-top:22px}select{display:block;width:100%;margin-top:5px}.caution{color:#793c1b;border-left:3px solid #c67342;padding:3px 0 3px 13px}.turn{border-top:1px solid #d2d7d4;padding:12px 0}.turn b{font-size:14px;color:#19534f}.turn p{font:18px/1.42 Georgia,serif;margin:4px 0}.turn small{display:block}details{margin-top:24px;border-top:1px solid #bbc9c6;padding-top:16px}summary{cursor:pointer;color:#174e48;font-weight:600}details p{max-width:720px;margin:12px 0}input{width:100%;accent-color:#194e49}output{font-size:23px;font-variant-numeric:tabular-nums}.line{justify-content:space-between}footer{margin-top:24px;font-size:13px;color:#566467}strong{font-weight:600}
+@media(max-width:700px){#investigation{grid-template-columns:1fr}.reading{padding:18px}nav button{flex-grow:1}main{padding-top:16px}}
+</style></head>
+<body><main><header><b>Hetaira</b><span>Research prototype · Fictional archive · No data leaves this page</span></header>
+<h1>Who made this a rule?</h1>
+<p>Someone remembers that Vera required original files for every photo. Change which exchanges are available and see which readings survive.</p>
+<nav aria-label="Available evidence"><button aria-pressed="true" data-s="0">The retelling</button><button aria-pressed="false" data-s="1">Add the earlier debate</button><button aria-pressed="false" data-s="2">Add a welcome exchange</button></nav>
+<section id="investigation"><div class="reading"><div class="label" id="scope"></div><div aria-live="polite"><h2 id="heading"></h2><p id="account"></p><p class="caution" id="limit"></p></div>
+<label>Whose perspective?<select id="lens"><option>Group and practice</option><option>Vera and attribution</option><option>Ada and a first-time poster</option></select></label>
+<p id="question"></p></div><div><h3>Selected exchanges</h3><div id="turns"></div></div></section>
+<details><summary>Try a second example · When both contexts improve and the total falls</summary>
+<p>In a separate fictional archive, the share of questions receiving a substantive answer rose in both contexts. The mix of questions changed too.</p>
+<p>Earlier, 72 of 90 quick checks and 2 of 10 open questions received answers. Later, 9 of 10 quick checks and 27 of 90 open questions did.</p>
+<p><strong>Observed overall</strong> &nbsp;74% → 36% &nbsp; (−38 percentage points)</p>
+<label for="mix">Give quick checks the same weight in both periods &nbsp; <strong id="weight"></strong></label>
+<input id="mix" type="range" min="0" max="100" step="5" value="50">
+<div class="line"><span>At that common mix</span><output id="result" for="mix"></output></div>
+<p>The observed total describes the actual experience across questions. The common mix compares like contexts. Neither calculation says why the mix or responses changed.</p></details>
+<footer>These are prewritten readings of invented messages. No automatic attribution, real names, archival access or performance evaluation is involved.</footer></main>
+<script>
+const turns=[
+["Lev","12 Jan","Чтобы отличить след спутника, давайте сравним исходники соседних кадров.","To identify a satellite trail, let’s compare the original files from adjacent frames."],
+["Vera","12 Jan","При опознании — «сначала исходник». Так проще запомнить.","For identification, ‘original first’. That’s easier to remember."],
+["Nika","7 Mar","Я впервые показываю фото. Без исходника нельзя?","This is my first time sharing a photo. Am I allowed without the original?"],
+["Ada","7 Mar","Показывай! Исходник просили, когда надо было понять, что на снимке.","Go ahead! We asked for the original when we needed to identify something."],
+["Nika","7 Mar","Спасибо! Тогда вот мой первый Юпитер.","Thanks! Here’s my first Jupiter, then."],
+["Oleg","9 May","У нас же Вера ввела правило «сначала исходник» для всех фотографий.","It was Vera who introduced the ‘original first’ rule for all our photos."]];
+const readings=[
+[
+["A member reports a rule","Oleg attributes a universal rule to Vera. That documents Oleg’s account.","We haven’t seen the rule, the exchange that led to it or how others treated it.","Find the earliest available use of the phrase and a description without those words."],
+["Vera is mentioned","Oleg names her. There is no message by Vera in this selection.","The person credited in a retelling need not be the original proposer.","Search for the action itself, including earlier requests for a comparison."],
+["No evidence about this exchange","Ada and Nika are absent from this selection.","Missing material cannot tell us whether someone was welcomed.","Look for questions from people sharing a photo for the first time."]],
+[
+["The later account is broader","Lev proposes comparing frames for identification. Vera names that practice. Oleg later recalls it as applying to all photographs.","A rule may have been broadened elsewhere. These exchanges alone do not establish that.","Find a case where someone wanted to share a photo without asking for identification."],
+["Vera supplies a memorable phrase","The earliest proposal here is Lev’s. Vera attaches a short phrase to a more specific purpose than Oleg later recalls.","These turns establish a sequence in this selection. They do not prove global priority or formal authority.","Does Vera herself ever apply it to a different purpose?"],
+["Still missing the recipient","The original exchange identifies a practical purpose, but neither Ada nor Nika appears here.","The original speakers’ words cannot stand in for someone else’s reception.","Search for cases where the phrase prompted a question."]],
+[
+["A practical distinction survived","In March, Ada distinguished sharing a picture from asking for identification. Nika thanked her and offered to share. In May, Oleg recalled a broader rule.","One welcome complicates a claim of uniform practice. An official rule, later change or widespread custom remains unverified.","Look for another welcome and any explicit later rule change."],
+["The phrase returns without its condition","Vera’s wording appears in Oleg’s retelling. His version drops her reference to identification. Ada expresses the narrower condition in other words.","The text supports similar wording. It cannot establish how Oleg learned the phrase or whether the club formally adopted it.","Compare independent uses and look for a correction after May."],
+["Ada explains when the request applies","Nika asks about permission. Ada invites her to post and explains the context. Nika’s next message thanks her and introduces a picture.","This supports a local clarification and response. We do not know whether Nika felt included or whether Ada usually does this.","Compare another first post and another exchange involving Ada."]]];
+const el=id=>document.getElementById(id);
+let stage=0;
+function render(){
+ const ids=[[5],[0,1,5],[0,1,2,3,4,5]][stage];
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.s===stage)));
+ el('scope').textContent=ids.length+' of 6 fictional messages';
+ const [heading,account,limit,question]=readings[stage][el('lens').selectedIndex];
+ for(const [id,value] of Object.entries({heading,account,limit,question}))el(id).textContent=value;
+ el('turns').replaceChildren(...ids.map(i=>{const [who,date,ru,en]=turns[i];const div=document.createElement('div');div.className='turn';for(const [tag,value] of [['b',who+' · '+date],['p',ru],['small',en]]){const t=document.createElement(tag);t.textContent=value;if(tag==='p')t.lang='ru';div.append(t)}return div}));
+}
+function mix(){const w=Number(el('mix').value);el('weight').textContent=w+'%';const a=Math.round(20+.6*w);el('result').textContent=a+'% → '+(a+10)+'% (+10 pp)'}
+el('mix').addEventListener('input',mix);
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{stage=+b.dataset.s;render()}));el('lens').addEventListener('change',render);render();mix();
+</script></body></html>

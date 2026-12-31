@@ -1,0 +1,449 @@
+{
+  "schema_version": 1,
+  "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/hetaira-development-plan.md",
+  "sha256": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113",
+  "bytes": 54065,
+  "lines": 263,
+  "sections": [
+    {
+      "path": "Hetaira development plan",
+      "level": 1,
+      "heading": "Hetaira development plan",
+      "start_line": 1,
+      "end_line": 8,
+      "sha256": "01767cca7a7d05b1fc2ef127986d22127c6141c7be81eec8395a7061088070cb",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "2",
+        "2026",
+        "7321",
+        "9409"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Product scope and priorities",
+      "level": 2,
+      "heading": "Product scope and priorities",
+      "start_line": 9,
+      "end_line": 17,
+      "sha256": "cafc8783fba58828fecfd389c2bfe2c092ff8fc086d92df984cdab3c5903c22a",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Product scope and priorities / Perspectives the product must serve",
+      "level": 3,
+      "heading": "Perspectives the product must serve",
+      "start_line": 18,
+      "end_line": 30,
+      "sha256": "1592cc9804782a6ab0c8b7d7a6ef56792107af6cbd9fd8301e0d26708d7aed83",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Repository baseline and planning authority",
+      "level": 2,
+      "heading": "Repository baseline and planning authority",
+      "start_line": 31,
+      "end_line": 36,
+      "sha256": "2d8ab5fdc74a8bcefeba587ed2eaa04ab73e5fdd69a555dbc3bfe29906f65e50",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "05",
+        "09",
+        "200",
+        "256",
+        "78",
+        "9",
+        "9450"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Architecture",
+      "level": 2,
+      "heading": "Architecture",
+      "start_line": 37,
+      "end_line": 50,
+      "sha256": "6f4e0e89aff837fb706ef08828d6ea76956356e9d53262019a89f287b30d1d14",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Architecture / Archive, threads, and domain objects",
+      "level": 3,
+      "heading": "Archive, threads, and domain objects",
+      "start_line": 51,
+      "end_line": 56,
+      "sha256": "4eb35832b2238ac0362a86ed1b36a64ea8df43da1cfe921a1a4768ec29599a7e",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Architecture / Evidence, interpretation, and presentation",
+      "level": 3,
+      "heading": "Evidence, interpretation, and presentation",
+      "start_line": 57,
+      "end_line": 69,
+      "sha256": "5d72d05079f617307f8813a008986714e8524ddee59e29497922cebc2f6d1d93",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "2404.16130"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Architecture / Comparison and evidence contracts",
+      "level": 3,
+      "heading": "Comparison and evidence contracts",
+      "start_line": 70,
+      "end_line": 77,
+      "sha256": "7c68884ef6dfd77f83630190a807acacc2882284ecc59964be06d25392cfb02d",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path",
+      "level": 2,
+      "heading": "P0 · Prove the cases and build the evidence path",
+      "start_line": 78,
+      "end_line": 81,
+      "sha256": "0bc7a49f2e95a6ffbf9c19dfa5805f36a045df842e17957c54617ddf6c6ca8be",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.1 · Corpus-wide archive search",
+      "level": 3,
+      "heading": "P0.1 · Corpus-wide archive search",
+      "start_line": 82,
+      "end_line": 89,
+      "sha256": "0cd8ddb321d0a12df06c16985a3a7c2c1c768a410b9ad15c671a673ad2a2c32a",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.2 · Shared source reading and correction",
+      "level": 3,
+      "heading": "P0.2 · Shared source reading and correction",
+      "start_line": 90,
+      "end_line": 95,
+      "sha256": "06c770a5d0012d2b422e811c39794b9c403d0a177f873baeeb14e6b7474d4b42",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "2"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set",
+      "level": 3,
+      "heading": "P0.3 · Real investigation set",
+      "start_line": 96,
+      "end_line": 101,
+      "sha256": "f59092d4162855efa106f9c6f7f3bf882c51fcb6039fc7adbeff46b6147d67ec",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "12",
+        "3"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set / Candidate investigations from the vision",
+      "level": 4,
+      "heading": "Candidate investigations from the vision",
+      "start_line": 102,
+      "end_line": 121,
+      "sha256": "0d3bbf045e078b4ab8cf757673ec129a605a4343a9a6c6d940bbfe9c80a2977b",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "7321",
+        "9409"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.4 · Continuing-thread pilot",
+      "level": 3,
+      "heading": "P0.4 · Continuing-thread pilot",
+      "start_line": 122,
+      "end_line": 127,
+      "sha256": "f68595c1862945caaa1c528c2b9e759b78f34ab05985f7c9ca76a26c022f3a5e",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "4"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.5 · Close defects on consumed paths",
+      "level": 3,
+      "heading": "P0.5 · Close defects on consumed paths",
+      "start_line": 128,
+      "end_line": 153,
+      "sha256": "10c43c03efe4a2818cb2e124013b14044bfc916deb7c2fc34b39cd20243a02f7",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "09",
+        "2",
+        "5"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience",
+      "level": 2,
+      "heading": "P1 · Ship the first connected experience",
+      "start_line": 154,
+      "end_line": 155,
+      "sha256": "716a1da12a600f86dbd9646a48d1fa3fe0fc9d2c48c6f35ee7c6f948aacd2b10",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.1 · Group portrait",
+      "level": 3,
+      "heading": "P1.1 · Group portrait",
+      "start_line": 156,
+      "end_line": 161,
+      "sha256": "e28de1f187bfac6def089e2be6bf1c4b1610a5d2cc66d92011dc41e41bdcbfe0",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.2 · Participant portraits in context",
+      "level": 3,
+      "heading": "P1.2 · Participant portraits in context",
+      "start_line": 162,
+      "end_line": 167,
+      "sha256": "d91dfaff68e5e3a9d743b2a0821645194e784d59a45fc409a1eb462143be35d7",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "2"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.3 · Relationship atlas, initial pair view",
+      "level": 3,
+      "heading": "P1.3 · Relationship atlas, initial pair view",
+      "start_line": 168,
+      "end_line": 173,
+      "sha256": "67b6f90174ce69090919fdf62b78959835f78bb7a8eab4480baeb446c11f4944",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "3"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.4 · Idea and debate history",
+      "level": 3,
+      "heading": "P1.4 · Idea and debate history",
+      "start_line": 174,
+      "end_line": 179,
+      "sha256": "dc41124b7474a6d89f3133b957c8a7dc3ba3dbde4d64112add2062bca36067bc",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "4"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.5 · Discovery, challenge and saved investigations",
+      "level": 3,
+      "heading": "P1.5 · Discovery, challenge and saved investigations",
+      "start_line": 180,
+      "end_line": 187,
+      "sha256": "3bbbebd2b265b92aece688abebdcb3b8e41834f71ce5dd4d397396c71eb06304",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "5"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / P1.6 · Bounded model-assisted authoring pilot",
+      "level": 3,
+      "heading": "P1.6 · Bounded model-assisted authoring pilot",
+      "start_line": 188,
+      "end_line": 193,
+      "sha256": "8e293a819bfd21f2b3b48457f72200628a7caabaae8e7bcf6542f306152d68b9",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "6"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / Implementation sequence",
+      "level": 3,
+      "heading": "Implementation sequence",
+      "start_line": 194,
+      "end_line": 203,
+      "sha256": "64c95f75667180b310de49d90fef7bd8cf0a16cd2dd6ecda9497c2de4d8e6665",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1",
+        "2",
+        "3"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P1 · Ship the first connected experience / M1 exit · First real-archive release",
+      "level": 3,
+      "heading": "M1 exit · First real-archive release",
+      "start_line": 204,
+      "end_line": 209,
+      "sha256": "c72a348faa974a2c31a25675b69f9dee9d277bbee20c206cf75a62ddc357edfb",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P2 · Expand what readers use",
+      "level": 2,
+      "heading": "P2 · Expand what readers use",
+      "start_line": 210,
+      "end_line": 217,
+      "sha256": "8ab464c6d66d25f144db36ae949183f115339a61b2d27bf5fd4a9b0b63e58658",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1",
+        "2",
+        "3"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / P2 · Expand what readers use / Evaluation and research",
+      "level": 3,
+      "heading": "Evaluation and research",
+      "start_line": 218,
+      "end_line": 226,
+      "sha256": "86047661f26c850af8f27411ebcd566c41bd4554cf22455618a11e803b7ea8a6",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1.3",
+        "1798",
+        "2021",
+        "2025",
+        "2026",
+        "2203",
+        "2404.16130",
+        "2510.22844",
+        "2610.01780",
+        "2610.22167",
+        "472"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Implementation verification and rollout",
+      "level": 2,
+      "heading": "Implementation verification and rollout",
+      "start_line": 227,
+      "end_line": 233,
+      "sha256": "10732428a068f311c98c51dac00db00c80c5a39dbbc2f60583f8e9f34c0dc182",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Decisions for the implementation kickoff",
+      "level": 2,
+      "heading": "Decisions for the implementation kickoff",
+      "start_line": 234,
+      "end_line": 242,
+      "sha256": "d55f05a749c5c366e6a78ac9cf6621832159edba19254a4ea867edaa5985a820",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "3",
+        "6"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Hetaira development plan / Vision traceability",
+      "level": 2,
+      "heading": "Vision traceability",
+      "start_line": 243,
+      "end_line": 263,
+      "sha256": "956ca75b858d9457713111ab68ca442dfccda0bcd2a4dc415a2e8d6b206a0c43",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7321",
+        "9409"
+      ],
+      "versioned_tokens": []
+    }
+  ]
+}

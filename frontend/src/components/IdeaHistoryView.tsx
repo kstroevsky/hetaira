@@ -15,6 +15,7 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
+import { ThreadSuggestionsPanel } from './ThreadSuggestionsPanel'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -295,6 +296,13 @@ export function IdeaHistoryView({
       </div>
 
       <div className="investigations-main-col">
+        <ThreadSuggestionsPanel
+          corpusId={corpusId}
+          snapshotId={snapshotId}
+          onOpenSourceAnchor={onOpenSourceAnchor}
+          onThreadCreated={(nextKey) => onSelectIdea(nextKey, null)}
+        />
+
         {detailQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить историю ветки:{' '}
@@ -308,6 +316,41 @@ export function IdeaHistoryView({
           <div className="search-banner error" role="alert">
             Ошибка проверки связи: {reviewError}
           </div>
+        ) : null}
+
+        {threads.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
+          <section className="empty-workspace-card" aria-label="Как собрать историю идеи или спора">
+            <div className="empty-workspace-icon">
+              <Lightbulb aria-hidden="true" size={24} />
+            </div>
+            <h3>Сквозных веток идей и споров пока нет</h3>
+            <p>
+              Этот раздел объединяет возвращающиеся дискуссии из разных дней и месяцев в единую
+              хронологию — с явным различением формулировок, возражений, уточнений, пауз и
+              открытых ответвлений.
+            </p>
+            <ol className="empty-workspace-steps">
+              <li>
+                Найдите ключевые реплики через поиск (<code>⌘K</code>) или в разделах{' '}
+                <strong>«Обзор»</strong> и <strong>«Участники»</strong> и добавьте их кнопкой{' '}
+                <strong>«В доказательства»</strong>.
+              </li>
+              <li>
+                Нажмите <strong>«Собрать ветку спора»</strong>, чтобы зафиксировать первую версию
+                сквозной дискуссии.
+              </li>
+            </ol>
+            {onOpenThreadComposer ? (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={onOpenThreadComposer}
+              >
+                <Plus aria-hidden="true" size={15} /> Собрать первую ветку спора
+                {basketCount > 0 ? ` (${basketCount})` : ''}
+              </button>
+            ) : null}
+          </section>
         ) : null}
 
         {detail ? (

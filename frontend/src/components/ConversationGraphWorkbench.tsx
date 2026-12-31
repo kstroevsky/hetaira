@@ -147,6 +147,16 @@ export function ConversationGraphWorkbench({
     }) => reviewManualAnnotation(annotationId, decision, reviewer),
     onSuccess: refresh,
   })
+  const createStreamingRun = useMutation({
+    mutationFn: () =>
+      createConversationGraphRun(corpusId, false, true, { mode: 'explicit_streaming' }),
+    onSuccess: (created) => {
+      setActiveRunId(created.id)
+      void refresh()
+      void client.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void client.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+    },
+  })
   const createReference = useMutation({
     mutationFn: () => createConversationGraphReference(corpusId),
     onSuccess: () => client.invalidateQueries({ queryKey: ['annotation-sets', corpusId] }),
@@ -197,13 +207,26 @@ export function ConversationGraphWorkbench({
             </button>
           </section>
         ) : null}
-        <button
-          type="button"
-          onClick={() => createRun.mutate()}
-          disabled={createRun.isPending || Boolean(activeRunId)}
-        >
-          <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
-        </button>
+        <div className="date-slice-actions">
+          <button
+            type="button"
+            onClick={() => createRun.mutate()}
+            disabled={createRun.isPending || createStreamingRun.isPending || Boolean(activeRunId)}
+          >
+            <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
+          </button>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => createStreamingRun.mutate()}
+            disabled={createRun.isPending || createStreamingRun.isPending || Boolean(activeRunId)}
+          >
+            <Play aria-hidden="true" />{' '}
+            {createStreamingRun.isPending
+              ? 'Потоковый расчёт…'
+              : 'Быстрый потоковый проход по явным ответам (100k+)'}
+          </button>
+        </div>
         {createRun.error ? <strong className="annotation-error">{String(createRun.error)}</strong> : null}
         {resumeRun.error ? <strong className="annotation-error">{String(resumeRun.error)}</strong> : null}
         {cancelRun.error ? <strong className="annotation-error">{String(cancelRun.error)}</strong> : null}

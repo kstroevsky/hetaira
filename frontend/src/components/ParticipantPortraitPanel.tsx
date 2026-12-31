@@ -26,6 +26,7 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ParticipantAccountLinksCard } from './ParticipantAccountLinksCard'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -258,6 +259,7 @@ export function ParticipantPortraitPanel({
     onSuccess: async (result, vars) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['participant-portrait', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['recalculation-status', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['group-portrait', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
@@ -305,14 +307,24 @@ export function ParticipantPortraitPanel({
   const selectedSliceA = compareState.scopeKey === scopeKey ? compareState.sliceA : ''
   const selectedSliceB = compareState.scopeKey === scopeKey ? compareState.sliceB : ''
 
+  const [clusterModeScope, setClusterModeScope] = useState<string | null>(null)
+  const includeLinkedAccounts = clusterModeScope === scopeKey
+
   const portraitQuery = useQuery({
-    queryKey: ['participant-portrait', corpusId, participantId, snapshotId ?? 'latest'],
+    queryKey: [
+      'participant-portrait',
+      corpusId,
+      participantId,
+      snapshotId ?? 'latest',
+      includeLinkedAccounts ? 'cluster' : 'single',
+    ],
     queryFn: ({ signal }) =>
       fetchParticipantPortrait(
         corpusId,
         participantId,
         {
           ...(snapshotId ? { snapshotId } : {}),
+          ...(includeLinkedAccounts ? { includeLinkedAccounts: true } : {}),
         },
         signal,
       ),
@@ -461,6 +473,40 @@ export function ParticipantPortraitPanel({
         </button>
       </div>
       <p className="muted-note portrait-archive-note">{data.coverage.archive_bounded_note}</p>
+
+      {(data.linked_accounts_count ?? 0) > 0 ? (
+        <div className="cluster-mode-bar" role="group" aria-label="Режим отображения связанных аккаунтов">
+          <button
+            type="button"
+            className={!includeLinkedAccounts ? 'lens-pill active' : 'lens-pill'}
+            onClick={() => setClusterModeScope(null)}
+          >
+            Только этот аккаунт
+          </button>
+          <button
+            type="button"
+            className={includeLinkedAccounts ? 'lens-pill active' : 'lens-pill'}
+            onClick={() => setClusterModeScope(scopeKey)}
+          >
+            Вся связка (+{data.linked_accounts_count} акк., только чтение)
+          </button>
+          {data.scope_mode === 'linked_cluster' && data.included_accounts ? (
+            <span className="muted-note">
+              Объединённый просмотр без слияния L0:{' '}
+              {data.included_accounts.map((acc) => acc.display_name).join(' + ')}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      <ParticipantAccountLinksCard
+        corpusId={corpusId}
+        participantId={participantId}
+        snapshotId={data.snapshot_id}
+        onSelectParticipant={(nextParticipantId) =>
+          onNavigatePlacement('participant', nextParticipantId, lens)
+        }
+      />
 
       {correctionNotice ? (
         <div className="merge-result-summary" role="status">

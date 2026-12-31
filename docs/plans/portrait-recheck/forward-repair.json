@@ -1,0 +1,23 @@
+{
+  "initial_candidate": "1a03a1982ad7018339fcea2d1dca66299042716f2271242378e8cdfe596ae0d3",
+  "probe": "1c81c2023c793acef7b5bfc5d3860a0c8c05e932840b701e2782e1f615534afd",
+  "changes": [
+    [
+      "Check-A",
+      "before changing the draft. The printed risk",
+      "before changing the draft. Use the synthetic import with 204 identities. Confirm that the marked late message is absent from the 200-row workspace and returned with its pinned revision despite a lexical cap of one. Require exactly the expected 203 tied message and revision pairs in the same order with page sizes 19 and 100. Require all 204 expected inflection matches across pages of 97, a literal wildcard match, an empty-query response, a complete absent result with no hits or onward page, and a partial capped lexical result. Reject a foreign snapshot and restart a changed query with an old cursor. An unchanged cursor remains on its original snapshot across a later edit. The original revision still matches there and the edited one does not match that phrase. Any failed assertion prevents declaring this scenario passed. The printed risk"
+    ],
+    [
+      "Check-D",
+      "For a difference between periods subtract the earlier upper bound from the later lower bound and vice versa.",
+      "Let L and U denote the lower and upper rates for a period. For the later rate minus the earlier rate the interval is `[L_later − U_earlier, U_later − L_earlier]`."
+    ],
+    [
+      "Check-E",
+      "Preserve the blind task separately",
+      "Links to later model and expansion work describe where these checks may be reused. No deferred experiment is a prerequisite for the manual release or the missingness and reader checks. Preserve the blind task separately"
+    ]
+  ],
+  "prototype": "Carry the Russian declarative form through the translation and interpretations. Scope to one retelling.",
+  "reason": "Independent verification of standalone diagnostic, interval arithmetic, modal force and dependency scope."
+}

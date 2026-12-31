@@ -1,0 +1,1906 @@
+{
+  "schema_version": 1,
+  "scope": "All original 125 requirements; no fraction treated as overall completion",
+  "requirements": [
+    {
+      "requirement_id": "BASE-00-00",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-01-00",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-01-01",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-01-02",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-01-03",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-01-04",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-02-00",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-00",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-01",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-02",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-03",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-04",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-05",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-06",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-07",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-03-08",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "BASE-04-00",
+      "disposition": "active",
+      "ledger_role": "inherited_baseline_contract",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-01",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-02",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-03",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-04",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-05",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-06",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-07",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-08",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-09",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-10",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-11",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-12",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-13",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-14",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-15",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-16",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-17",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-18",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-19",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-20",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-21",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-22",
+      "disposition": "active",
+      "ledger_role": "source_area",
+      "audit_verdict": "breadth metadata",
+      "detail": "Area coverage only; not an independently delivered or scientifically validated feature.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "PLAN-01",
+      "disposition": "active",
+      "ledger_role": "scope",
+      "audit_verdict": "partial",
+      "detail": "Broad system delivered; completion is limited by cross-cutting and domain findings; no scientific completion claim.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "GOV-01",
+      "disposition": "active",
+      "ledger_role": "governance",
+      "audit_verdict": "partial",
+      "detail": "Independent lifecycle dimensions exist; canonical mapping, deferred projection, commits, current summary and frontend counts remain incomplete.",
+      "capability_children": [
+        "GOV-01-A"
+      ],
+      "implementation_evidence": [
+        "GET /api/capabilities",
+        "capabilities.py"
+      ],
+      "tests": [
+        "test_capabilities.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "GOV-02",
+      "disposition": "active",
+      "ledger_role": "guardrail",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Loopback/privacy/source identity gates exist in model_gateway, identity, imports and ontology. No direct inventory record; cross-cutting mapping needed.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [
+        "test_importers.py",
+        "test_model_gateway.py",
+        "test_ontology.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "RUN-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Exact features/coverage and stance review fingerprints implemented; build selectors incomplete in multiple producers, identity retry failure and incompatible target-version diagnostic support remain.",
+      "capability_children": [
+        "RUN-01-B1"
+      ],
+      "implementation_evidence": [
+        "SemanticIdentityWorkbench.tsx",
+        "SemanticStateWorkbench.tsx",
+        "a31b7c9d2e40",
+        "feature_dependencies.py",
+        "semantic_identity.py@0.4.0",
+        "semantic_state.py@0.17.0",
+        "stance_trajectories.py: semantic identity and annotation-review state hashes"
+      ],
+      "tests": [
+        "SemanticIdentityWorkbench.test.tsx",
+        "SemanticStateWorkbench.test.tsx",
+        "test_feature_dependencies.py",
+        "test_semantic_state.py",
+        "test_stance_trajectories.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "RUN-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Snapshot segmentation is immutable across append/backfill/edit/ties; frozen-reference migration and consumer selectors tested. AUD-33 mapping absent.",
+      "capability_children": [
+        "RUN-02-B1"
+      ],
+      "implementation_evidence": [
+        "POST /api/corpora/{corpus_id}/segmentations",
+        "annotation_workbench.py: reference cohorts pin segmentation run/fingerprint",
+        "b42c8d0e3f51",
+        "network_sequence.py: sequence inference uses exact snapshot SegmentationMembership",
+        "outcomes.py and knowledge_flow.py: goals/outcomes/knowledge runs pin segmentation",
+        "segmentation.py",
+        "semantic_state.py: exact segmentation dependency resolved before artifact lookup"
+      ],
+      "tests": [
+        "NetworkSequenceWorkbench.test.tsx",
+        "SemanticStateWorkbench.test.tsx",
+        "test_network_sequence.py",
+        "test_segmentation.py",
+        "test_semantic_state.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "RUN-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Content-addressed population and exclusion membership is keyset-paged and reconstructed exactly; per-endpoint evidence retained.",
+      "capability_children": [
+        "RUN-03-B1"
+      ],
+      "implementation_evidence": [
+        "GET /api/population-manifests/{manifest_id}/members",
+        "POST /api/corpora/{corpus_id}/populations",
+        "experimental_dynamics.py",
+        "interaction_dynamics.py",
+        "network_sequence.py",
+        "populations.py",
+        "semantic_state.py",
+        "statistical_synthesis.py"
+      ],
+      "tests": [
+        "test_experimental_dynamics.py",
+        "test_interaction_dynamics.py",
+        "test_network_sequence.py",
+        "test_populations.py",
+        "test_semantic_state.py",
+        "test_statistical_synthesis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "OBS-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Trust-gated boundaries, completeness, unknown provenance and censoring implemented; historical profile lineage tested.",
+      "capability_children": [
+        "OBS-01-B1"
+      ],
+      "implementation_evidence": [
+        "GET /api/source-completeness-profiles/{profile_id}",
+        "POST /api/corpora/{corpus_id}/observation-profiles",
+        "e6f7a8b9c0d1",
+        "importers/base.py",
+        "observation.py"
+      ],
+      "tests": [
+        "test_knowledge_flow.py",
+        "test_observation.py",
+        "test_opportunities.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "OBS-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Shared opportunities honor membership, strict prior history, unresolved senders, ties, self-reply exclusions and prefix invariance.",
+      "capability_children": [
+        "OBS-02-B1"
+      ],
+      "implementation_evidence": [
+        "GET /api/opportunity-sets/{opportunity_set_id}/risk-sets",
+        "POST /api/corpora/{corpus_id}/opportunity-sets",
+        "f7a8b9c0d1e2",
+        "interaction_dynamics.py@0.2.0",
+        "network_sequence.py receiver-choice families",
+        "null_models.py receiver_event_population",
+        "opportunities.py",
+        "statistical_synthesis.py@0.2.0"
+      ],
+      "tests": [
+        "test_interaction_dynamics.py",
+        "test_network_sequence.py",
+        "test_null_models.py",
+        "test_opportunities.py",
+        "test_statistical_synthesis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "OBS-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Core feature, source-revision, semantic-fit, cluster and stance availability implemented; domain/control edges and explicit retrospective scopes need completion and a mapped capability child.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [
+        "test_availability.py",
+        "test_feature_dependencies.py",
+        "test_semantic_identity.py",
+        "test_semantic_state.py",
+        "test_stance_trajectories.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "OPS-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial release evidence",
+      "detail": "Conservative research caps, streaming preflight, keyset scan/cancel-resume implemented; stored million-message evidence is for older producer versions, current release gate not rerun.",
+      "capability_children": [
+        "OPS-01-D1"
+      ],
+      "implementation_evidence": [
+        "AnalysisPreflight.tsx",
+        "ConversationGraphWorkbench.tsx",
+        "LinguisticWorkbench.tsx",
+        "analysis_resources.py",
+        "conversation_graph.py",
+        "docs/plans/algorithmic-nlp-continuation/benchmarks/ops-01-analysis-scale-1m-5dc6b99.json",
+        "linguistic_analysis.py",
+        "scripts/run_analysis_scale_gate.py",
+        "snapshot_scan.py"
+      ],
+      "tests": [
+        "AnnotationWorkbench.test.tsx",
+        "ConversationGraphWorkbench.test.tsx",
+        "LinguisticWorkbench.test.tsx",
+        "RecoveryLabWorkbench.test.tsx",
+        "SemanticIdentityWorkbench.test.tsx",
+        "test_analysis_resources.py",
+        "test_conversation_graph.py",
+        "test_linguistic_analysis.py",
+        "test_snapshot_scan.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "OPS-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Immutable Parquet/binary chunks, row maps/checksums, legacy readers and lineage implemented; pgvector remains deferred.",
+      "capability_children": [
+        "OPS-02-D1"
+      ],
+      "implementation_evidence": [
+        "c0d1e2f3a4b5_add_immutable_payload_chunks.py",
+        "c1d2e3f4a5b6_fix_payload_chunk_identity.py",
+        "conversation_graph.py",
+        "docs/plans/algorithmic-nlp-continuation/ops-02-immutable-feature-storage-gate.md",
+        "linguistic_analysis.py",
+        "payload_storage.py"
+      ],
+      "tests": [
+        "test_conversation_graph.py",
+        "test_feature_dependencies.py",
+        "test_linguistic_analysis.py",
+        "test_payload_storage.py",
+        "test_semantic_state.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "FIX-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Native markup vs semantic probability separated, source-localized Unicode cues and structural evidence tested.",
+      "capability_children": [
+        "FIX-01-A"
+      ],
+      "implementation_evidence": [
+        "conversation_graph.py"
+      ],
+      "tests": [
+        "test_conversation_graph.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "FIX-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Target-bound argument abstention with adversarial answer/contrast/quotation cases and distinct NLI truth semantics.",
+      "capability_children": [
+        "FIX-02-A"
+      ],
+      "implementation_evidence": [
+        "reasoning_graph.py"
+      ],
+      "tests": [
+        "test_reasoning_graph.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "FIX-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "SciPy KM/log-log oracle, boundary-unavailable intervals, exact populations and distinct episode-cluster sensitivity implemented.",
+      "capability_children": [
+        "FIX-03-A",
+        "FIX-03-C1"
+      ],
+      "implementation_evidence": [
+        "InteractionDynamicsWorkbench.tsx",
+        "interaction_dynamics.py",
+        "interaction_dynamics.py@0.11.0"
+      ],
+      "tests": [
+        "InteractionDynamicsWorkbench.test.tsx",
+        "test_interaction_dynamics.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "FIX-04",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Pre-event responder and matched control histories, cluster intervals, ties and prefix invariance tested; linguistic validity remains provisional.",
+      "capability_children": [
+        "FIX-04-C1"
+      ],
+      "implementation_evidence": [
+        "InteractionDynamicsWorkbench.tsx",
+        "interaction_dynamics.py@0.11.0"
+      ],
+      "tests": [
+        "InteractionDynamicsWorkbench.test.tsx",
+        "test_interaction_dynamics.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "STAT-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Legal receiver nulls and exact enumeration oracle, degeneracy/caps and conversation/self exclusions implemented.",
+      "capability_children": [
+        "STAT-01-C1"
+      ],
+      "implementation_evidence": [
+        "network_sequence.py@0.10.0",
+        "null_models.py",
+        "statistical_synthesis.py@0.7.0"
+      ],
+      "tests": [
+        "test_network_sequence.py",
+        "test_null_models.py",
+        "test_statistical_synthesis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "STAT-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Declared families, Holm/BH, unavailable-member denominators and fixed Monte Carlo precision implemented.",
+      "capability_children": [
+        "STAT-02-C1"
+      ],
+      "implementation_evidence": [
+        "ExperimentalDynamicsWorkbench.tsx",
+        "NetworkSequenceWorkbench.tsx",
+        "ObservatoryOverview.tsx",
+        "SemanticStateWorkbench.tsx",
+        "SemanticThemeExplorer.tsx",
+        "StatisticalSynthesisWorkbench.tsx",
+        "experimental_dynamics.py@0.3.0",
+        "hypothesis_families.py",
+        "network_sequence.py@0.10.0",
+        "observatory.py@1.6.0",
+        "semantic_state.py@0.11.0",
+        "statistical_synthesis.py@0.7.0"
+      ],
+      "tests": [
+        "App.test.tsx",
+        "ExperimentalDynamicsWorkbench.test.tsx",
+        "NetworkSequenceWorkbench.test.tsx",
+        "SemanticStateWorkbench.test.tsx",
+        "StatisticalSynthesisWorkbench.test.tsx",
+        "test_experimental_dynamics.py",
+        "test_hypothesis_families.py",
+        "test_network_sequence.py",
+        "test_observatory.py",
+        "test_semantic_state.py",
+        "test_statistical_synthesis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "STAT-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Precise baseline names and fit/recovery guards implemented; computational guards do not assert scientific adequacy.",
+      "capability_children": [
+        "STAT-03-C1"
+      ],
+      "implementation_evidence": [
+        "InteractionDynamicsWorkbench.tsx",
+        "NetworkSequenceWorkbench.tsx",
+        "SemanticStateWorkbench.tsx",
+        "StatisticalSynthesisWorkbench.tsx",
+        "fit_eligibility.py",
+        "interaction_dynamics.py@0.10.0",
+        "network_sequence.py@0.10.0",
+        "semantic_state.py@0.11.0",
+        "statistical_synthesis.py@0.7.0"
+      ],
+      "tests": [
+        "InteractionDynamicsWorkbench.test.tsx",
+        "NetworkSequenceWorkbench.test.tsx",
+        "SemanticStateWorkbench.test.tsx",
+        "StatisticalSynthesisWorkbench.test.tsx",
+        "test_fit_eligibility.py",
+        "test_interaction_dynamics.py",
+        "test_network_sequence.py",
+        "test_semantic_state.py",
+        "test_statistical_synthesis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-01-FEATURES",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Typed candidate feature values and unavailable signals exist; producer API historical/dependency selectors are incomplete under RUN-01.",
+      "capability_children": [
+        "NLP-01-FEATURES-D1"
+      ],
+      "implementation_evidence": [
+        "ConversationGraphWorkbench.tsx",
+        "conversation_graph.py@0.8.0",
+        "types.ts"
+      ],
+      "tests": [
+        "ConversationGraphWorkbench.test.tsx",
+        "test_conversation_graph.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-03-LANGUAGE",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Script-based routing, exact spans and morphology alternatives implemented; language validation remains an evaluation task.",
+      "capability_children": [
+        "NLP-03-LANGUAGE-D1"
+      ],
+      "implementation_evidence": [
+        "LinguisticWorkbench.tsx",
+        "MethodTip.tsx",
+        "linguistic_analysis.py@0.6.0"
+      ],
+      "tests": [
+        "LinguisticWorkbench.test.tsx",
+        "test_linguistic_analysis.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "SEM-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Adjacent calendar windows, explicit representation, independent support, held-out eligibility and declared alternate windows implemented.",
+      "capability_children": [
+        "SEM-01-D1"
+      ],
+      "implementation_evidence": [
+        "MethodTip.tsx",
+        "SemanticStateWorkbench.tsx",
+        "recovery_lab.py@0.3.0 semantic_change_apd",
+        "semantic_state.py@0.15.0"
+      ],
+      "tests": [
+        "SemanticStateWorkbench.test.tsx",
+        "test_feature_dependencies.py",
+        "test_semantic_state.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "LAB-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Recovery scenarios, complete development/held-out grid manifests and frozen eligibility contracts implemented; engine-specific passes are conditional evidence.",
+      "capability_children": [
+        "LAB-01-D1"
+      ],
+      "implementation_evidence": [
+        "POST /api/corpora/{corpus_id}/recovery-lab/held-out-manifests",
+        "POST /api/corpora/{corpus_id}/recovery-lab/runs",
+        "RecoveryReport",
+        "SimulationRun",
+        "SimulationScenario",
+        "recovery_lab.py@0.3.0"
+      ],
+      "tests": [
+        "test_recovery_lab.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "LAB-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Family/control machinery implemented; reproduced stance temporal-control identity-version mismatch treats unsupported comparison as a negative observation.",
+      "capability_children": [
+        "LAB-02-D1"
+      ],
+      "implementation_evidence": [
+        "GET /api/corpora/{corpus_id}/negative-controls",
+        "GET /api/corpora/{corpus_id}/specification-families",
+        "POST /api/corpora/{corpus_id}/negative-controls",
+        "RecoveryLabWorkbench.tsx",
+        "SpecificationEvaluation",
+        "SpecificationFamily",
+        "negative_controls.py negative-control@0.1.0",
+        "semantic_state.py semantic-change-window-family@0.3.0",
+        "semantic_state.py semantic-window-boundary-family@0.1.0",
+        "specification_families.py"
+      ],
+      "tests": [
+        "RecoveryLabWorkbench.test.tsx",
+        "test_negative_controls.py",
+        "test_semantic_state.py",
+        "test_specification_families.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "LAB-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Typed score/uncertainty contracts exist; review/event identity, conflict/reversal and frozen consumption semantics require closure.",
+      "capability_children": [
+        "LAB-03-D1"
+      ],
+      "implementation_evidence": [
+        "MeasurementUncertaintyInput",
+        "conversation_graph.py measurement_uncertainty",
+        "evaluation.py calibrated_confidence probability metrics",
+        "interaction_dynamics.py measurement_sensitivity",
+        "knowledge_flow.py domain uncertainty contract",
+        "measurement_uncertainty.py",
+        "outcomes.py domain uncertainty contract",
+        "semantic_identity.py domain uncertainty contract",
+        "stance_trajectories.py measurement_uncertainty"
+      ],
+      "tests": [
+        "test_conversation_graph.py",
+        "test_evaluation_v2.py",
+        "test_interaction_dynamics.py",
+        "test_knowledge_flow.py",
+        "test_measurement_uncertainty.py",
+        "test_outcomes.py",
+        "test_semantic_identity.py",
+        "test_stance_trajectories.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "LAB-04",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Aligned topic/HMM reliability and search-aware no-change/gap diagnostics implemented; scientific estimates require bound recovery evidence.",
+      "capability_children": [
+        "LAB-04-D1"
+      ],
+      "implementation_evidence": [
+        "SemanticStateWorkbench.tsx",
+        "recovery_lab.py change-point and HMM scenarios",
+        "semantic_state.py LAB-01 held-out HMM production recovery binding",
+        "semantic_state.py TopicReliabilityReport",
+        "semantic_state.py change-point-inference@2",
+        "semantic_state.py hetaira.latent-state-reliability.v1"
+      ],
+      "tests": [
+        "SemanticStateWorkbench.test.tsx",
+        "test_recovery_lab.py",
+        "test_semantic_state.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "LAB-05",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Full overlap lineage, development-selected held-out sequences, conditional receiver GOF implemented; temporal GOF and outcome association withheld.",
+      "capability_children": [
+        "LAB-05-D1"
+      ],
+      "implementation_evidence": [
+        "NetworkSequenceWorkbench.tsx",
+        "network_sequence.py community_lineage",
+        "network_sequence.py dialogue-sequence-inference@2",
+        "network_sequence.py receiver-choice-gof@2",
+        "null_models.py opportunity-uniform-receiver-choice-gof-v1",
+        "recovery_bindings.py production RecoveryReport binding",
+        "recovery_lab.py community-planted-churn lineage recovery"
+      ],
+      "tests": [
+        "NetworkSequenceWorkbench.test.tsx",
+        "test_network_sequence.py",
+        "test_null_models.py",
+        "test_recovery_lab.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "DOM-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Immutable/reversible identities exist; reproduced deictic-time equivalence defect and missing supported review reversal/conflict workflow. Failed identity builds cannot recover through normal create.",
+      "capability_children": [
+        "DOM-01-D1"
+      ],
+      "implementation_evidence": [
+        "ConceptCluster",
+        "ConceptMention",
+        "POST /api/corpora/{corpus_id}/semantic-identity-runs",
+        "POST /api/semantic-identity/candidates/{candidate_id}/reviews",
+        "PropositionCluster",
+        "SemanticIdentityCandidate",
+        "SemanticIdentityRelation",
+        "SemanticIdentityReview",
+        "SemanticIdentityWorkbench.tsx",
+        "semantic_identity.py@0.4.0"
+      ],
+      "tests": [
+        "test_semantic_identity.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "DOM-02",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Pinned stance artifacts replay reviews/cluster versions correctly; stance/exposure temporal-control join needs compatible target-version support.",
+      "capability_children": [
+        "DOM-02-D1"
+      ],
+      "implementation_evidence": [
+        "AnalyticalArtifact:stance-trajectories",
+        "GET /api/corpora/{corpus_id}/stance-trajectories",
+        "POST /api/corpora/{corpus_id}/stance-trajectory-runs",
+        "StanceTrajectoryWorkbench.tsx",
+        "stance_trajectories.py@0.4.0"
+      ],
+      "tests": [
+        "test_stance_trajectories.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "DOM-03",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Append-only outcome objects/events/goals exist; reproduced out-of-order event-state defect and missing manual Decision creation workflow in UI.",
+      "capability_children": [
+        "DOM-03-D1"
+      ],
+      "implementation_evidence": [
+        "EpisodeGoal",
+        "OutcomeEvent",
+        "OutcomeObject",
+        "OutcomeWorkbench.tsx",
+        "POST /api/corpora/{corpus_id}/outcome-runs",
+        "POST /api/episodes/{episode_id}/goals",
+        "POST /api/outcomes/{outcome_object_id}/events",
+        "outcomes.py@0.2.0"
+      ],
+      "tests": [
+        "test_outcomes.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "DOM-04",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Events/exposure/uptake substrate exists; reproduced native reply snapshot leak; manual event review can count same reuse span twice; missing manual event/outcome selector UI.",
+      "capability_children": [
+        "DOM-04-D1"
+      ],
+      "implementation_evidence": [
+        "GET /api/corpora/{corpus_id}/knowledge-flow",
+        "KnowledgeEvent",
+        "POST /api/corpora/{corpus_id}/knowledge-events",
+        "POST /api/corpora/{corpus_id}/knowledge-flow-runs",
+        "knowledge_flow.py@0.3.0"
+      ],
+      "tests": [
+        "test_knowledge_flow.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results.",
+      "independent_evidence": "domain-independent-review.md; duplicate-uptake-reproduction.json where applicable"
+    },
+    {
+      "requirement_id": "REF-01",
+      "disposition": "active",
+      "ledger_role": "evaluation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Pilot, blind target search, acquisition restrictions and independent whole-corpus holdout infrastructure exist; actual independent data not certified.",
+      "capability_children": [
+        "REF-01-D1",
+        "REF-01-D2"
+      ],
+      "implementation_evidence": [
+        "GET /api/reference-acquisition-manifests/{manifest_id}/blind-queue/next",
+        "GET /api/reference-domain-holdouts/{manifest_id}",
+        "POST /api/annotation-sets/{annotation_set_id}/acquisition-queues",
+        "POST /api/annotation-sets/{annotation_set_id}/frozen-test-manifest",
+        "POST /api/corpora/{corpus_id}/reference-domain-holdouts",
+        "POST /api/reference-benchmarks/sanity-check-contract",
+        "PopulationManifest selector_metadata",
+        "reference_acquisition.py",
+        "reference_domain_holdout PopulationManifest selector",
+        "reference_validity.py"
+      ],
+      "tests": [
+        "test_annotation_workbench.py",
+        "test_reference_acquisition.py",
+        "test_reference_validity.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "REF-02",
+      "disposition": "active",
+      "ledger_role": "guardrail",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Frozen promotion manifests enforce existing task/NI/retrieval/selective-prediction gates; no method promoted by delivery.",
+      "capability_children": [
+        "REF-02-D1"
+      ],
+      "implementation_evidence": [
+        "POST /api/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/promotion-manifests",
+        "POST /api/reference-promotion-manifests/{manifest_id}/evaluate",
+        "ReferencePromotionManifest",
+        "ReferencePromotionResult",
+        "evaluation.py create_reference_promotion_manifest",
+        "evaluation.py evaluate_reference_promotion_manifest"
+      ],
+      "tests": [
+        "test_evaluation_v2.py",
+        "test_reference_promotion.py",
+        "test_reference_reliability.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "UI-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Shared ValidityReport, raw payload/evidence navigation/page bounds implemented; GOV-01 display and domain workflow gaps remain.",
+      "capability_children": [
+        "UI-01-A"
+      ],
+      "implementation_evidence": [
+        "App.tsx evidence navigation",
+        "ArtifactDetails.tsx",
+        "CollectionPagination.tsx",
+        "KnowledgeFlowWorkbench.tsx",
+        "OutcomeWorkbench.tsx",
+        "RecoveryLabWorkbench.tsx",
+        "SemanticIdentityWorkbench.tsx",
+        "SourceEvidenceButton.tsx",
+        "StanceTrajectoryWorkbench.tsx",
+        "api/types.ts epistemic source identity",
+        "pagedCollection.ts",
+        "validity.py"
+      ],
+      "tests": [
+        "App.test.tsx",
+        "ArtifactDetails.test.tsx",
+        "CollectionPagination.test.tsx",
+        "InteractionDynamicsWorkbench.test.tsx",
+        "KnowledgeFlowWorkbench.test.tsx",
+        "OutcomeWorkbench.test.tsx",
+        "RecoveryLabWorkbench.test.tsx",
+        "SemanticIdentityWorkbench.test.tsx",
+        "StanceTrajectoryWorkbench.test.tsx",
+        "test_validity.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "REL-01",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial release evidence",
+      "detail": "CI and nightly/operator jobs implemented; SQLite replay fresh; PostgreSQL/live operator/heavy gates not established in this audit.",
+      "capability_children": [
+        "REL-01-A"
+      ],
+      "implementation_evidence": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/reliability-gates.yml",
+        "b7c8d9e0f1a2",
+        "e16d203ab7c4",
+        "e4f5a6b7c8d9",
+        "f2a1c3d4e5f6",
+        "scripts/run_operator_corpus_gate.py",
+        "scripts/run_recovery_gate.py"
+      ],
+      "tests": [
+        "PostgreSQL upgrade-downgrade-upgrade including reasoning graph provenance",
+        "SQLite upgrade-downgrade-upgrade",
+        "legacy retrieval snapshot identity backfill preserves UNKNOWN provenance",
+        "manual operator full-corpus/local-model gate with RUN-04 environment report",
+        "nightly synthetic recovery and million-message analysis gates"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-01-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-01-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-02-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-02-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-03-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-03-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-04-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-04-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-05-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-05-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-06-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-06-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-07-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-07-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-08-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-08-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-09-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-09-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-10-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-10-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-11-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-11-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-12-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-12-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-13-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-13-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-14-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-14-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-15-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-15-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-16-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-16-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-17-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-17-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-18-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-18-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-19-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-19-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-20-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-20-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-21-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-21-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-22-BASE",
+      "disposition": "active",
+      "ledger_role": "implemented_baseline",
+      "audit_verdict": "inherited baseline contract preserved",
+      "detail": "Inherited source/baseline scope retained; tested current paths do not retroactively validate baseline artifacts.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "NLP-22-LATER",
+      "disposition": "deferred",
+      "ledger_role": "deferred_challenger",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "DEFER-LLM",
+      "disposition": "deferred",
+      "ledger_role": "negative_control",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "DEFER-CALIBRATION",
+      "disposition": "deferred",
+      "ledger_role": "negative_control",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "TEST-01",
+      "disposition": "active",
+      "ledger_role": "acceptance",
+      "audit_verdict": "partial evidence mapping",
+      "detail": "Strong executable regressions exist, but no ledger-linked tranche exit report; remaining reproduction and release gates are explicit.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [
+        "test_feature_dependencies.py",
+        "test_hypothesis_families.py",
+        "test_interaction_dynamics.py",
+        "test_knowledge_flow.py",
+        "test_migration_reliability.py",
+        "test_network_sequence.py",
+        "test_null_models.py",
+        "test_opportunities.py",
+        "test_outcomes.py",
+        "test_populations.py",
+        "test_reasoning_graph.py",
+        "test_recovery_lab.py",
+        "test_segmentation.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "RUN-04",
+      "disposition": "active",
+      "ledger_role": "implementation",
+      "audit_verdict": "partial",
+      "detail": "Environment capture and attempt comparison are implemented/tested; production replay requested under incompatible environment lacks an integrated repeat-execution/output-publication path.",
+      "capability_children": [
+        "RUN-04-B1"
+      ],
+      "implementation_evidence": [
+        "GET /api/analysis-runs/{run_id}/executions",
+        "POST /api/analysis-runs/{run_id}/executions/compare",
+        "alembic/versions/d5e6f7a8b9c0_add_execution_environment_provenance.py",
+        "execution_provenance.py",
+        "models.py"
+      ],
+      "tests": [
+        "test_execution_provenance.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "DEFER-CAUSAL",
+      "disposition": "deferred",
+      "ledger_role": "negative_control",
+      "audit_verdict": "intentionally deferred",
+      "detail": "Preserve exact deferred scope/unlock procedure; no activation or completion requested.",
+      "capability_children": [],
+      "implementation_evidence": [],
+      "tests": [],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "REF-03",
+      "disposition": "active",
+      "ledger_role": "evaluation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Immutable recurring blind sentinels, washout, missed cycles and codebook/reviewer separation tested; real sentinel work not performed.",
+      "capability_children": [
+        "REF-03-D1"
+      ],
+      "implementation_evidence": [
+        "AnnotationWorkbenchService.advance_reference_drift_protocol",
+        "AnnotationWorkbenchService.create_reference_drift_protocol",
+        "GET /api/annotation-sets/{annotation_set_id}/blind-queue/next",
+        "GET /api/reference-drift-protocols/{protocol_id}/summary",
+        "POST /api/reference-drift-protocols/{protocol_id}/advance",
+        "POST /api/reference-drift-protocols/{protocol_id}/missed-checks",
+        "ReferenceDriftAssignment",
+        "ReferenceDriftCheck",
+        "ReferenceDriftProtocol"
+      ],
+      "tests": [
+        "test_reference_reliability.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "REF-04",
+      "disposition": "active",
+      "ledger_role": "evaluation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Required split manifests validate connected groups, identity versions and limitations; Foundation memberships preserved.",
+      "capability_children": [
+        "REF-04-D1"
+      ],
+      "implementation_evidence": [
+        "AnnotationWorkbenchService.freeze_split_unit_policies",
+        "AnnotationWorkbenchService.snapshot_inherited_split_unit_policies",
+        "POST /api/annotation-sets/{annotation_set_id}/split-unit-policies",
+        "ReferenceAcquisitionService.create_active_learning_queue",
+        "SplitUnitPolicy",
+        "evaluation.py create_chronological_evaluation_manifest",
+        "split_policies.validate_split_policy_integrity"
+      ],
+      "tests": [
+        "test_annotation_workbench.py",
+        "test_reference_acquisition.py",
+        "test_reference_promotion.py",
+        "test_reference_reliability.py",
+        "test_reference_validity.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    },
+    {
+      "requirement_id": "REF-05",
+      "disposition": "active",
+      "ledger_role": "evaluation",
+      "audit_verdict": "regression-backed bounded implementation",
+      "detail": "Chronological reports bind producer/content/policy/codebook, holdouts and cluster uncertainty; unsupported slices persist.",
+      "capability_children": [
+        "REF-05-D1"
+      ],
+      "implementation_evidence": [
+        "ChronologicalEvaluationManifest",
+        "ChronologicalEvaluationResult",
+        "POST /api/chronological-evaluation-manifests/{manifest_id}/evaluate",
+        "evaluation.py connected-group bootstrap uncertainty",
+        "evaluation.py create_chronological_evaluation_manifest",
+        "evaluation.py evaluate_chronological_manifest",
+        "reference_validity.py reference_domain_holdout"
+      ],
+      "tests": [
+        "test_evaluation_v2.py",
+        "test_reference_reliability.py"
+      ],
+      "evidence_scope": "Repository static inspection and fresh existing regression suites where listed; not exhaustive behavioral proof for every normative clause. Domain independent review and fresh check logs qualify results."
+    }
+  ]
+}

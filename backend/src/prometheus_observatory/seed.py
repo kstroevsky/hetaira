@@ -95,7 +95,12 @@ def _telegram_payload(english: bool = False) -> bytes:
 
 def seed_demo(session: Session) -> None:
     if session.scalar(select(func.count()).select_from(Corpus)):
-        russian = session.scalar(select(Corpus).where(Corpus.language == "ru"))
+        russian = session.scalar(
+            select(Corpus).where(
+                Corpus.name == "Архив команды · 2024–2026",
+                Corpus.language == "ru",
+            )
+        )
         if russian is not None:
             run = session.scalar(
                 select(AnalysisRun).where(

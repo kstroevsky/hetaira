@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, BookmarkPlus, Compass, GitBranch, MessageSquare, Users } from 'lucide-react'
+import { AlertTriangle, BookmarkPlus, Compass, GitBranch, Link2, MessageSquare, Users } from 'lucide-react'
 import { useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
@@ -9,6 +9,7 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -40,6 +41,11 @@ type GroupPortraitPanelProps = {
     lens: InterpretationLens | '',
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
+}
+
+function fmtInt(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return value.toLocaleString('ru-RU')
 }
 
 function fmtPct(value: number | null | undefined): string {
@@ -87,6 +93,9 @@ export function GroupPortraitPanel({
     corpusId,
     date: '',
   })
+  const [reviewerOpenScope, setReviewerOpenScope] = useState<string | null>(null)
+  const currentScopeKey = `${corpusId}:${snapshotId ?? 'latest'}`
+  const reviewerOpen = reviewerOpenScope === currentScopeKey
   const splitDate = splitDateState.corpusId === corpusId ? splitDateState.date : ''
   const splitAtIso = splitDate ? `${splitDate}T00:00:00Z` : undefined
 
@@ -155,28 +164,48 @@ export function GroupPortraitPanel({
       </div>
 
       {onLensChange ? (
-        <div className="lens-switcher" role="tablist" aria-label="Линзы портрета группы">
-          <button
-            type="button"
-            className={lens === '' ? 'lens-pill active' : 'lens-pill'}
-            onClick={() => onLensChange('')}
-          >
-            Все линзы
-          </button>
-          {ALL_LENSES.map((item) => {
-            const hasClaims = (data?.live_claims.available_lenses ?? []).includes(item)
-            return (
-              <button
-                key={item}
-                type="button"
-                className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasClaims ? ' has-data' : ''}`}
-                onClick={() => onLensChange(item)}
-              >
-                {LENS_LABELS[item]}
-              </button>
-            )
-          })}
-        </div>
+        <>
+          <div className="lens-switcher" role="tablist" aria-label="Линзы портрета группы">
+            <button
+              type="button"
+              className={lens === '' ? 'lens-pill active' : 'lens-pill'}
+              onClick={() => onLensChange('')}
+            >
+              Все линзы
+            </button>
+            {ALL_LENSES.map((item) => {
+              const claimCount = data?.live_claims.lens_counts?.[item] ?? 0
+              const leadCount = data?.lead_lens_counts?.[item] ?? 0
+              const count = claimCount + leadCount
+              const hasData =
+                count > 0 || (data?.live_claims.available_lenses ?? []).includes(item)
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasData ? ' has-data' : ''}`}
+                  onClick={() => onLensChange(item)}
+                >
+                  {LENS_LABELS[item]}
+                  {data ? (
+                    <span className="lens-count-badge" aria-hidden="true">
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+          {lens &&
+          data &&
+          (data.live_claims.lens_counts?.[lens] ?? 0) === 0 &&
+          data.discovery_leads.length === 0 ? (
+            <p className="lens-empty-inline-note" role="status">
+              Линзы фильтруют сохранённые выводы и точки входа: в линзе «{LENS_LABELS[lens]}» их
+              пока 0, поэтому ниже показана общая описательная сводка снимка.
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       {portraitQuery.isError ? (
@@ -192,29 +221,49 @@ export function GroupPortraitPanel({
         <>
           <div className="portrait-coverage-strip" role="region" aria-label="Покрытие снимка">
             <span>
-              Сообщений: <strong>{coverage.total_messages}</strong> (установленных авторов:{' '}
-              {coverage.resolved_sender_messages})
+              Сообщений: <strong>{fmtInt(coverage.total_messages)}</strong> (установленных авторов:{' '}
+              {fmtInt(coverage.resolved_sender_messages)})
             </span>
             <span>
-              Участников в снимке: <strong>{coverage.resolved_participants_count}</strong>
+              Участников в снимке: <strong>{fmtInt(coverage.resolved_participants_count)}</strong>
             </span>
             <span>
-              Явных ответов: <strong>{coverage.explicit_replies_in_snapshot}</strong>
+              Явных ответов: <strong>{fmtInt(coverage.explicit_replies_in_snapshot)}</strong>
             </span>
             <span>
-              Ненайденных целей ответа: <strong>{coverage.missing_reply_targets_count}</strong>
+              Ненайденных целей ответа: <strong>{fmtInt(coverage.missing_reply_targets_count)}</strong>
             </span>
             <span>
               Цензурировано на хвосте ({coverage.censor_window_hours}ч):{' '}
-              <strong>{coverage.right_censored_messages_count}</strong>
+              <strong>{fmtInt(coverage.right_censored_messages_count)}</strong>
             </span>
             {coverage.unresolved_sender_messages > 0 ? (
               <span className="portrait-warn-badge">
                 <AlertTriangle aria-hidden="true" size={14} /> Без установленного автора:{' '}
-                {coverage.unresolved_sender_messages} (исключены из персональных таблиц)
+                {fmtInt(coverage.unresolved_sender_messages)} (исключены из персональных таблиц)
+                <button
+                  type="button"
+                  className="portrait-warn-action"
+                  onClick={() =>
+                    setReviewerOpenScope((prev) =>
+                      prev === currentScopeKey ? null : currentScopeKey,
+                    )
+                  }
+                >
+                  <Link2 aria-hidden="true" size={12} />{' '}
+                  {reviewerOpen ? 'Скрыть сверку' : 'Разобрать / связать'}
+                </button>
               </span>
             ) : null}
           </div>
+          {reviewerOpen ? (
+            <UnresolvedSendersReviewer
+              corpusId={corpusId}
+              snapshotId={data.snapshot_id}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+              onClose={() => setReviewerOpenScope(null)}
+            />
+          ) : null}
           <p className="muted-note portrait-archive-note">{coverage.archive_bounded_note}</p>
 
           {/* Period Comparison: Kitagawa + Missingness Bounds + Continuing Cohort */}
@@ -366,8 +415,7 @@ export function GroupPortraitPanel({
                 <div key={w.opening_turn.message_id} className="portrait-turn-snippet">
                   <div className="portrait-turn-meta">
                     <strong>{w.participant_name}</strong>
-                    <span>откликов: {w.replies_count}</span>
-                    <span className="atlas-pill">в границах снимка</span>
+                    <span className="atlas-pill">откликов: {w.replies_count}</span>
                   </div>
                   <p>{w.opening_turn.excerpt}</p>
                   <div className="portrait-turn-actions">
@@ -476,10 +524,10 @@ export function GroupPortraitPanel({
                 <thead>
                   <tr>
                     <th>Участник</th>
-                    <th>Сообщ.</th>
-                    <th>Вопр.</th>
-                    <th>Исх. / Вх. ответы</th>
-                    <th>Доля отклика</th>
+                    <th className="num-cell">Сообщ.</th>
+                    <th className="num-cell">Вопр.</th>
+                    <th className="num-cell">Исх. / Вх. ответы</th>
+                    <th className="num-cell">Доля отклика</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -488,20 +536,28 @@ export function GroupPortraitPanel({
                       <td>
                         <button
                           type="button"
-                          className="link-inline"
+                          className="table-name-link"
                           onClick={() =>
                             onNavigatePlacement('participant', row.participant_id, lens)
                           }
                         >
                           {row.display_name}
                         </button>
+                        {(row.linked_accounts_count ?? 0) > 0 ? (
+                          <span
+                            className="linked-account-mini-badge"
+                            title={`Отмечено связанных аккаунтов: ${row.linked_accounts_count}`}
+                          >
+                            <Link2 aria-hidden="true" size={10} /> +{row.linked_accounts_count} акк.
+                          </span>
+                        ) : null}
                       </td>
-                      <td>{row.messages_sent}</td>
-                      <td>{row.questions_asked}</td>
-                      <td>
-                        {row.replies_sent} / {row.replies_received}
+                      <td className="num-cell">{fmtInt(row.messages_sent)}</td>
+                      <td className="num-cell">{fmtInt(row.questions_asked)}</td>
+                      <td className="num-cell">
+                        {fmtInt(row.replies_sent)} / {fmtInt(row.replies_received)}
                       </td>
-                      <td>
+                      <td className="num-cell">
                         {fmtPct(row.incoming_reply_rate_confirmed)}
                         {row.unresolved_outcome_messages > 0
                           ? ` .. ${fmtPct(row.incoming_reply_rate_upper_bound)}`

@@ -252,20 +252,78 @@ def snapshot_availability(session: Session, snapshot_id: str) -> SnapshotAvailab
     snapshot = session.get(CorpusSnapshot, snapshot_id)
     if snapshot is None:
         raise LookupError("corpus snapshot not found")
-    rows = list(
-        session.execute(
-            select(Message, MessageRevision, Conversation)
-            .join(
-                SnapshotMessageRevision,
-                SnapshotMessageRevision.message_id == Message.id,
-            )
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            .order_by(Message.resolved_timestamp, Message.id)
+    statement = (
+        select(
+            MessageRevision.id.label("revision_id"),
+            Message.resolved_timestamp.label("resolved_timestamp"),
+            MessageRevision.edited_at.label("edited_at"),
+            MessageRevision.created_at.label("created_at"),
+            MessageRevision.revision_number.label("revision_number"),
+            MessageRevision.revision_kind.label("revision_kind"),
+            Message.source_tombstone.label("source_tombstone"),
+            Conversation.platform.label("platform"),
         )
+        .join(
+            SnapshotMessageRevision,
+            SnapshotMessageRevision.message_id == Message.id,
+        )
+        .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+        .order_by(Message.resolved_timestamp, Message.id)
+        .execution_options(stream_results=True, yield_per=2000)
     )
-    if not rows:
+    revision_ids: list[str] = []
+    unknown: list[str] = []
+    support_start: datetime | None = None
+    support_end: datetime | None = None
+    max_exact_input: datetime | None = None
+    max_observed_bound: datetime | None = None
+
+    for row in session.execute(statement):
+        event_at = utc(row.resolved_timestamp)
+        if event_at is None:
+            raise ValueError("message is missing its resolved event timestamp")
+        edited_at = utc(row.edited_at)
+        first_observed_at = utc(row.created_at)
+        revision_ids.append(row.revision_id)
+
+        if support_start is None or event_at < support_start:
+            support_start = event_at
+        if support_end is None or event_at > support_end:
+            support_end = event_at
+
+        if edited_at is not None:
+            evidence_available_at: datetime | None = max(event_at, edited_at)
+            upper_bound_at: datetime | None = evidence_available_at
+            is_known = True
+        elif (
+            row.platform == "telegram"
+            and row.revision_number == 1
+            and row.revision_kind == "original"
+            and not row.source_tombstone
+        ):
+            evidence_available_at = event_at
+            upper_bound_at = event_at
+            is_known = True
+        else:
+            evidence_available_at = None
+            upper_bound_at = first_observed_at
+            is_known = False
+
+        if not is_known:
+            unknown.append(row.revision_id)
+        elif evidence_available_at is not None and (
+            max_exact_input is None or evidence_available_at > max_exact_input
+        ):
+            max_exact_input = evidence_available_at
+
+        if upper_bound_at is not None and (
+            max_observed_bound is None or upper_bound_at > max_observed_bound
+        ):
+            max_observed_bound = upper_bound_at
+
+    if not revision_ids:
         return SnapshotAvailability(
             snapshot_id=snapshot.id,
             input_availability_status=KNOWN,
@@ -276,28 +334,16 @@ def snapshot_availability(session: Session, snapshot_id: str) -> SnapshotAvailab
             revision_ids=[],
             unknown_revision_ids=[],
         )
-    availabilities = [
-        _revision_availability(revision, message, conversation)
-        for message, revision, conversation in rows
-    ]
-    unknown = [item.revision_id for item in availabilities if item.status != KNOWN]
-    exact_inputs = [
-        item.evidence_available_at
-        for item in availabilities
-        if item.evidence_available_at is not None
-    ]
-    observed_bounds = [item.upper_bound_at for item in availabilities if item.upper_bound_at]
-    support = [item.event_at for item in availabilities]
     return SnapshotAvailability(
         snapshot_id=snapshot.id,
         input_availability_status=KNOWN if not unknown else UNKNOWN,
-        max_input_available_at=max(exact_inputs) if not unknown and exact_inputs else None,
-        support_start_at=min(support),
-        support_end_at=max(support),
+        max_input_available_at=max_exact_input if not unknown else None,
+        support_start_at=support_start,
+        support_end_at=support_end,
         retrospective_observed_by=(
-            max(observed_bounds) if observed_bounds else utc(snapshot.created_at)
+            max_observed_bound if max_observed_bound is not None else utc(snapshot.created_at)
         ),
-        revision_ids=[item.revision_id for item in availabilities],
+        revision_ids=revision_ids,
         unknown_revision_ids=unknown,
     )
 

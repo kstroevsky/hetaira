@@ -15,7 +15,7 @@ frontend/dist/
 frontend/coverage/
 *.tsbuildinfo
 playwright-report/
-output/playwright/
+output/
 .playwright-cli/
 test-results/
 .codegraph/

@@ -1,0 +1,26 @@
+{
+  "candidate": "e9812f3408c508d847fff6758d02d72ab8c7007f8d46bff7964b0118ba858cd6",
+  "findings": [
+    "F1 missing standalone probe",
+    "R1–R6 dependency mapping"
+  ],
+  "replacement": "Reproduce the [synthetic probe](plans/portrait-revision/probe.py) from the repository root with PYTHONPATH=backend/src and the backend virtual environment. Require one participant facet, original late emoji phrase despite a small lexical cap, a full first page of inflected matches, every tied message exactly once across all pages, restart on query change, the original phrase only in the earlier snapshot after editing, and distinct empty, complete-with-no-hits and truncated results. Fail on any discrepancy",
+  "mapping": {
+    "P0.1": "B082",
+    "P0.2": "B090",
+    "P0.3": "B096",
+    "P0.4": "B122",
+    "P0.5": "B128",
+    "P1.1": "B156",
+    "P1.2": "B162",
+    "P1.3": "B168",
+    "P1.4": "B174",
+    "P1.5": "B180",
+    "P1.6": "B188",
+    "M1": "B204",
+    "P2.1": "B214",
+    "P2.2": "B215",
+    "P2.3": "B216"
+  },
+  "probe": "a917b099c472875ca9bb2e5fbada4cc2aea70a18f826d704a6b9a6058c6ea633"
+}

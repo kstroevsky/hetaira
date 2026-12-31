@@ -1,0 +1,462 @@
+{
+  "backend/tests/test_availability.py": [
+    "test_telegram_edit_timestamp_controls_revision_availability",
+    "test_source_without_edit_evidence_does_not_backdate_exported_text",
+    "test_as_of_snapshot_uses_captured_prior_revision_instead_of_later_edit"
+  ],
+  "backend/tests/test_semantic_identity.py": [
+    "test_exact_identity_preserves_semantic_qualifiers_and_is_order_stable",
+    "test_matching_surface_with_unresolved_context_is_not_exact_identity",
+    "test_provisional_identity_reference_cannot_impersonate_an_accepted_cluster",
+    "test_semantic_identity_request_contract_requires_explicit_embedding_selection",
+    "test_semantic_identity_run_preserves_source_spans_and_keeps_similarity_provisional",
+    "test_only_reviewed_equivalence_unions_identity_and_review_history_is_append_only",
+    "test_concept_equivalence_is_reviewed_and_split_history_is_reversible",
+    "test_cluster_split_appends_versions_and_keeps_old_targets_resolvable",
+    "test_original_proposition_mentions_are_immutable"
+  ],
+  "backend/tests/test_negative_controls.py": [
+    "test_knowledge_negative_controls_execute_on_frozen_population_and_bind_to_family",
+    "test_unrelated_control_requires_predeclared_pairs",
+    "test_unrelated_control_excludes_prior_target_uptake",
+    "test_temporal_reversal_covers_future_exposure_predicting_past_stance",
+    "test_reply_controls_bind_existing_production_outputs_only_for_verified_snapshot_population",
+    "test_missing_topic_and_timing_estimators_remain_explicitly_unavailable"
+  ],
+  "backend/tests/test_reference_reliability.py": [
+    "test_new_reference_requires_policy_and_connected_groups_cannot_leak",
+    "test_foundation_split_policy_adapter_preserves_frozen_membership",
+    "test_reference_drift_repeat_is_hidden_immutable_and_not_extra_gold",
+    "test_missed_reference_drift_cycle_is_retained_as_incomplete",
+    "test_reference_drift_recurs_by_cycle_without_serving_stale_work",
+    "test_reference_drift_legacy_cycle_zero_remains_readable_before_backfill",
+    "test_reference_drift_summary_separates_codebook_and_reviewer_changes",
+    "test_chronological_evaluation_freezes_design_and_keeps_unsupported_slices",
+    "test_chronological_evaluation_binds_whole_corpus_holdout_and_group_uncertainty",
+    "test_chronological_manifest_pins_prediction_content_and_forbids_retuning",
+    "test_chronological_manifest_rejects_missing_policy_and_invented_defaults",
+    "test_reference_reliability_api_contract_exposes_typed_frozen_inputs"
+  ],
+  "backend/tests/test_network_sequence.py": [
+    "test_excitation_moment_baseline_is_not_presented_as_fitted_hawkes_model",
+    "test_receiver_choice_null_conditions_on_sender_time_and_varies_receiver_totals",
+    "test_receiver_choice_null_never_generates_self_receiver_from_malformed_risk_set",
+    "test_community_lineage_aligns_permuted_local_ids_and_preserves_full_overlap",
+    "test_community_lineage_keeps_split_merge_events_and_member_changes",
+    "test_community_lineage_ties_zero_overlap_and_calendar_gaps_do_not_force_identity",
+    "test_community_lineage_applies_frozen_jaccard_threshold",
+    "test_network_sequence_binds_passed_community_recovery_contract",
+    "test_sequence_rule_metrics_use_eligible_episode_support_and_rule_denominators",
+    "test_sequence_inference_mines_development_and_tests_frozen_patterns",
+    "test_sequence_shuffle_null_preserves_each_episode_act_marginals",
+    "test_sequence_family_does_not_mine_patterns_from_held_out_episodes",
+    "test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards",
+    "test_network_motifs_use_the_shared_opportunity_constrained_null"
+  ],
+  "backend/tests/test_segmentation.py": [
+    "test_import_builds_exact_revision_segmentation_and_replays_it",
+    "test_append_creates_new_run_without_extending_old_membership_or_end_time",
+    "test_late_arrival_preserves_legacy_rows_and_builds_new_snapshot_run",
+    "test_equal_timestamps_use_stable_message_identity_order",
+    "test_edit_creates_new_revision_membership_without_rewriting_old_run",
+    "test_segmentation_rows_are_immutable"
+  ],
+  "backend/tests/test_object_store.py": [
+    "test_concurrent_content_addressed_writes_are_atomic"
+  ],
+  "backend/tests/test_statistical_synthesis.py": [
+    "test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model",
+    "test_dyad_family_identity_does_not_depend_on_observed_receiver_labels"
+  ],
+  "backend/tests/test_hypothesis_families.py": [
+    "test_holm_matches_trusted_reference_values",
+    "test_bh_fdr_matches_trusted_reference_values_and_exposes_q_values",
+    "test_unavailable_member_stays_in_holm_multiplicity_denominator",
+    "test_unavailable_member_stays_in_bh_multiplicity_denominator",
+    "test_none_correction_disables_discovery_and_promotion_flags",
+    "test_bh_fdr_requires_recorded_dependence_assessment",
+    "test_discovery_only_family_is_empty_and_cannot_promote_discoveries",
+    "test_monte_carlo_draws_scale_with_family_threshold_and_refuse_silent_cap_weakening"
+  ],
+  "backend/tests/test_capabilities.py": [
+    "test_capability_inventory_keeps_lifecycle_dimensions_independent"
+  ],
+  "backend/tests/test_populations.py": [
+    "test_snapshot_population_reconstructs_exact_membership_page_by_page",
+    "test_same_population_inputs_reuse_one_immutable_manifest",
+    "test_exclusions_are_content_addressed_and_keep_explicit_reasons",
+    "test_population_rejects_revision_outside_selected_snapshot",
+    "test_object_store_read_path_rejects_non_digest_traversal"
+  ],
+  "backend/tests/test_feature_dependencies.py": [
+    "test_registry_resolves_one_exact_completed_feature_set",
+    "test_registry_can_select_an_exact_feature_producer_run",
+    "test_registry_refuses_manifest_until_all_producer_runs_complete",
+    "test_manifest_records_input_fit_support_and_computation_availability",
+    "test_predictive_resolution_rejects_future_or_unknown_feature_availability",
+    "test_predictive_resolution_can_use_available_prefix_of_larger_feature_set",
+    "test_predictive_resolution_checks_fit_provenance_even_when_available_at_is_known",
+    "test_learned_feature_set_requires_explicit_fit_population_identity",
+    "test_producer_hash_cannot_alias_a_different_model_revision",
+    "test_predictive_resolution_rejects_fit_support_from_after_prediction_time",
+    "test_predictive_resolution_allows_late_computation_of_historical_inputs",
+    "test_registry_never_mixes_producers_or_silently_selects_an_ambiguous_set",
+    "test_registry_rejects_incompatible_dimensions",
+    "test_semantic_state_pins_missing_embedding_request_and_keeps_tfidf_separate",
+    "test_changed_feature_coverage_creates_a_new_manifest_identity",
+    "test_semantic_state_consumes_only_the_exact_resolved_feature_set",
+    "test_committed_feature_manifest_is_immutable",
+    "test_manifest_reuses_features_from_the_completed_producer_run",
+    "test_committed_feature_values_cannot_drift_after_hashing",
+    "test_tfidf_request_rejects_embedding_selectors",
+    "test_api_specs_preserve_exact_feature_run_selectors",
+    "test_semantic_state_prediction_time_requires_explicit_timezone"
+  ],
+  "backend/tests/test_episode_microscope.py": [
+    "test_episode_microscope_exposes_propositions_stance_and_source_evidence"
+  ],
+  "backend/tests/test_snapshot_scan.py": [
+    "test_snapshot_scan_checkpoint_binds_manifest_and_full_cursor",
+    "test_snapshot_scan_rejects_manifest_drift_and_legacy_offset",
+    "test_snapshot_scan_uses_keyset_order_index_without_sqlite_temp_sort"
+  ],
+  "backend/tests/test_evaluation_v2.py": [
+    "test_relation_evaluators_require_matching_endpoints",
+    "test_matching_preserves_duplicate_same_label_spans",
+    "test_v2_evaluation_uses_final_task_judgments_and_explicit_absence",
+    "test_v2_evaluation_uses_only_calibrated_confidence_for_probability_metrics"
+  ],
+  "backend/tests/test_observation.py": [
+    "test_telegram_profile_keeps_unknown_cutoff_and_explicit_evidence",
+    "test_trustworthy_source_boundary_controls_censoring_and_prior_history",
+    "test_conflicting_documented_cutoff_falls_back_without_overriding_observed_data",
+    "test_known_zero_is_distinct_from_unavailable_whatsapp_structure",
+    "test_html_service_evidence_does_not_become_membership_coverage",
+    "test_inherited_conversation_uses_the_source_snapshot_that_supplied_it",
+    "test_observation_artifacts_are_idempotent_and_immutable",
+    "test_missing_legacy_source_lineage_stays_unknown"
+  ],
+  "backend/tests/test_validity.py": [
+    "test_legacy_result_gets_explicit_unassessed_validity",
+    "test_validity_report_rejects_unknown_contract_fields",
+    "test_resolved_validity_uses_current_execution_status_without_promoting_science",
+    "test_validated_report_rejects_failed_optional_dimension"
+  ],
+  "backend/tests/test_reference_promotion.py": [
+    "test_promotion_manifest_freezes_real_human_baseline_and_preserved_gates",
+    "test_promotion_accepts_protocol_required_multi_human_reference_without_full_ab_coverage",
+    "test_promotion_manifest_rejects_one_human_reference_protocol",
+    "test_probabilistic_promotion_requires_selective_prediction_evidence",
+    "test_synthesis_gate_preserves_russian_query_count_and_recall_thresholds",
+    "test_promotion_manifest_detects_producer_mutation_before_evaluation"
+  ],
+  "backend/tests/test_execution_provenance.py": [
+    "test_running_and_terminal_transitions_capture_one_execution_attempt",
+    "test_resume_creates_a_new_attempt_without_changing_logical_identity",
+    "test_changed_thread_environment_changes_provenance_not_run_identity",
+    "test_dependency_and_numeric_backend_changes_are_distinct_execution_provenance",
+    "test_two_new_runs_share_one_pending_environment_manifest",
+    "test_environment_manifest_is_immutable",
+    "test_execution_attempt_identity_and_history_are_immutable",
+    "test_legacy_execution_without_recoverable_environment_is_explicitly_unknown",
+    "test_resume_captures_the_environment_at_each_actual_attempt",
+    "test_replay_comparison_separates_environment_bitwise_and_numerical_claims",
+    "test_default_compatibility_requires_separate_execution_for_changed_runtime"
+  ],
+  "backend/tests/test_analysis.py": [
+    "test_foundational_analysis_is_evidence_linked_and_idempotent",
+    "test_identical_snapshot_content_produces_snapshot_scoped_analysis_run",
+    "test_reciprocity_ignores_implicit_and_non_reply_relations",
+    "test_multi_proposition_reply_abstains_instead_of_selecting_first_target"
+  ],
+  "backend/tests/test_retrieval_planner.py": [
+    "test_retrieval_returns_traceable_exact_evidence",
+    "test_retrieval_never_leaks_new_revision_into_older_snapshot",
+    "test_causal_plan_requires_identification_design"
+  ],
+  "backend/tests/test_payload_storage.py": [
+    "test_dense_payload_round_trip_uses_ordered_revision_row_map",
+    "test_dense_payload_reader_keeps_legacy_json_compatible",
+    "test_dense_payload_binary_fallback_round_trip_without_analytics_extra",
+    "test_payload_reader_rejects_corruption_and_row_map_drift",
+    "test_dense_payload_reader_rejects_cross_linked_chunk_metadata",
+    "test_structured_payload_round_trip_and_legacy_annotation_reader",
+    "test_payload_chunk_metadata_is_immutable_after_commit",
+    "test_payload_chunk_identity_includes_ordered_revision_row_map",
+    "test_payload_chunk_identity_rejects_metadata_reinterpretation"
+  ],
+  "backend/tests/test_workspace.py": [
+    "test_workspace_message_loading_is_bounded_but_total_comes_from_snapshot"
+  ],
+  "backend/tests/test_knowledge_flow.py": [
+    "test_knowledge_flow_request_contract_requires_complete_source_spans_and_zoned_time",
+    "test_reply_interaction_is_not_concept_exposure_and_reuse_can_remain_unknown",
+    "test_observed_concept_exposure_requires_concept_specific_evidence",
+    "test_acknowledgment_does_not_create_endorsement",
+    "test_transmission_requires_source_recipient_attribution_not_temporal_order",
+    "test_introduced_is_window_scoped_and_preserves_origin_alternatives",
+    "test_reviewed_introduction_judgments_do_not_duplicate_population_anchors",
+    "test_reuse_preserves_multiple_competing_prior_sources",
+    "test_uptake_denominators_separate_exposure_strata_and_repeat_use",
+    "test_uptake_population_excludes_prior_source_actor_and_post_censor_reuse",
+    "test_decision_incorporation_requires_reached_unreversed_pinned_decision_and_span",
+    "test_knowledge_event_is_immutable",
+    "test_old_knowledge_run_replays_pinned_identity_after_cluster_revision"
+  ],
+  "backend/tests/test_specification_families.py": [
+    "test_family_is_idempotent_budgeted_and_immutable",
+    "test_unavailable_member_requires_complete_requested_run_identity",
+    "test_family_instances_are_content_addressed_within_one_population",
+    "test_frozen_family_preserves_declarations_and_cannot_be_refrozen",
+    "test_evaluation_reports_all_members_effect_range_and_no_winner",
+    "test_run_identity_changes_are_rejected_and_placebo_failure_is_diagnostic",
+    "test_negative_control_run_binding_requires_null_and_legal_shuffle_blocks",
+    "test_effect_ranges_are_never_pooled_across_effect_groups"
+  ],
+  "backend/tests/test_codebooks.py": [
+    "test_same_codebook_release_with_different_artifact_fails"
+  ],
+  "backend/tests/test_fit_eligibility.py": [
+    "test_failed_structural_check_blocks_scientific_eligibility_after_convergence",
+    "test_unavailable_nonblocking_check_preserves_diagnostic_only_recovery_gate",
+    "test_numerically_unavailable_fit_keeps_fit_failure_reason_and_structural_diagnostics"
+  ],
+  "backend/tests/test_stance_trajectories.py": [
+    "test_stance_trajectory_request_contract_does_not_invent_time_support",
+    "test_stance_trajectories_use_observed_endpoints_and_explicit_time_support",
+    "test_later_stance_review_changes_artifact_identity_and_old_artifact_replays",
+    "test_agreement_graph_is_unavailable_without_declared_time_support",
+    "test_abstained_endpoint_and_observed_unsigned_position_remain_distinct",
+    "test_unresolved_stance_preserves_abstain_dispute_and_weighted_alternatives",
+    "test_attributed_epistemic_view_is_not_promoted_to_speaker_position",
+    "test_quoted_stance_cue_is_not_promoted_to_speaker_position",
+    "test_cluster_revision_creates_new_artifact_and_old_target_version_remains_replayable"
+  ],
+  "backend/tests/test_russian_rules.py": [
+    "test_negative_agreement_is_only_disagreement",
+    "test_positive_agreement_remains_detected"
+  ],
+  "backend/tests/test_measurement_uncertainty.py": [
+    "test_uncalibrated_evidence_never_becomes_probability",
+    "test_calibrated_probability_requires_calibration_identity",
+    "test_domain_review_contract_never_turns_human_confirmation_into_probability",
+    "test_domain_dispute_preserves_alternatives_without_sampling_claim",
+    "test_sampling_requires_legal_correlated_joint_or_conditional_contract",
+    "test_sampling_contract_rejects_independent_edge_style_sampling",
+    "test_sampling_contract_is_verified_against_actual_alternative_states",
+    "test_measurement_alternative_ids_are_unique",
+    "test_sensitivity_report_does_not_invent_materiality_or_posterior_interval",
+    "test_materiality_is_only_evaluated_against_supplied_threshold",
+    "test_required_sensitivity_specifications_cannot_be_silently_omitted"
+  ],
+  "backend/tests/test_model_gateway.py": [
+    "test_local_only_policy_blocks_external_calls",
+    "test_pseudonymization_preserves_stable_identity",
+    "test_local_adapter_accepts_only_literal_http_loopback",
+    "test_local_adapter_accepts_ipv4_and_ipv6_loopback",
+    "test_embedding_adapter_uses_the_same_literal_loopback_boundary",
+    "test_linguistic_adapter_requires_literal_loopback_and_pinned_revision",
+    "test_pair_classifier_requires_literal_loopback_and_pinned_revision",
+    "test_pseudonymization_builds_complete_map_before_redacting",
+    "test_model_policy_cannot_exceed_persisted_corpus_policy",
+    "test_remote_models_are_disabled_for_this_deployment"
+  ],
+  "backend/tests/test_analysis_resources.py": [
+    "test_preflight_advertises_sizes_caps_and_conservative_classes",
+    "test_every_analysis_run_type_has_a_resource_profile",
+    "test_small_n_preflight_refuses_over_limit_without_truncation",
+    "test_derived_runs_require_explicit_effective_input_accounting",
+    "test_api_preflight_bounds_selected_annotation_workload_to_snapshot",
+    "test_small_n_service_refuses_before_creating_analysis_run",
+    "test_streaming_preflight_refuses_unbounded_batch_or_window"
+  ],
+  "backend/tests/test_reference_validity.py": [
+    "test_domain_holdout_is_whole_corpus_immutable_and_blocks_active_acquisition",
+    "test_active_acquisition_prevents_retroactive_domain_holdout",
+    "test_public_benchmark_contract_is_sanity_only_and_rejects_private_upload"
+  ],
+  "backend/tests/test_annotation_workbench.py": [
+    "test_new_blind_reference_defaults_to_typed_split_policy",
+    "test_new_legacy_review_set_pins_snapshot_segmentation",
+    "test_new_blind_reference_rejects_explicit_legacy_split_contract",
+    "test_blind_task_judgments_require_explicit_final_completion",
+    "test_present_judgment_preserves_duplicate_labels_at_different_spans",
+    "test_reference_sampling_scans_snapshot_and_context_resolves_reply_target",
+    "test_reference_sampling_pins_segmentation_across_later_segmentation_runs",
+    "test_blind_queue_never_assigns_b_to_the_same_a_annotator",
+    "test_canonical_reference_pilot_requires_all_80_eligible_anchors",
+    "test_independent_judgments_require_distinct_humans_and_abstain_has_no_labels",
+    "test_russian_reference_candidate_eligibility",
+    "test_gold_v1_enforces_deterministic_double_annotation_cohort",
+    "test_annotation_set_requires_review_before_cryptographic_freeze",
+    "test_adjudication_supersedes_without_destroying_original_annotation",
+    "test_manual_annotation_rejects_out_of_bounds_evidence",
+    "test_frozen_gold_set_evaluates_versioned_analysis_run"
+  ],
+  "backend/tests/test_observatory.py": [
+    "test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint",
+    "test_observatory_discovers_episode_themes_with_source_evidence"
+  ],
+  "backend/tests/test_opportunities.py": [
+    "test_observed_history_excludes_future_and_equal_time_participants",
+    "test_single_choice_risk_set_is_preserved_as_uninformative_denominator",
+    "test_history_is_scoped_to_conversation",
+    "test_self_reply_is_recorded_as_excluded_observed_event",
+    "test_equal_time_reply_outside_proxy_set_is_reported_without_injection",
+    "test_unresolved_actor_is_excluded_from_person_level_opportunity",
+    "test_recent_activity_is_a_distinct_frozen_sensitivity_policy",
+    "test_trustworthy_membership_history_drives_event_time_risk_sets",
+    "test_opportunity_set_is_idempotent_pageable_and_immutable",
+    "test_earlier_risk_sets_are_prefix_invariant_after_future_append"
+  ],
+  "backend/tests/test_importers.py": [
+    "test_telegram_import_preserves_reply_and_mixed_text",
+    "test_whatsapp_import_preserves_multiline_message",
+    "test_source_revision_is_immutable",
+    "test_reimport_is_idempotent_and_snapshots_have_exact_membership",
+    "test_changed_export_appends_revision_and_preserves_older_snapshot",
+    "test_sqlite_foreign_keys_are_enforced",
+    "test_two_conversations_in_one_namespace_share_participant_identity",
+    "test_renamed_incremental_telegram_export_reuses_source_and_extends_segmentation",
+    "test_interrupted_import_resumes_from_durable_checkpoint_without_duplicates"
+  ],
+  "backend/tests/test_migration_reliability.py": [
+    "test_retrieval_snapshot_identity_backfill_stays_honest_across_sqlite_replay",
+    "test_retrieval_snapshot_identity_backfill_stays_honest_across_postgres_replay"
+  ],
+  "backend/tests/test_recovery_lab.py": [
+    "test_reference_scenarios_cover_required_recovery_conditions",
+    "test_simulation_run_is_idempotent_immutable_and_execution_provenanced",
+    "test_short_unknown_and_deferred_engines_withhold_interpretation",
+    "test_recovery_reports_measure_error_coverage_location_and_aligned_states",
+    "test_null_and_community_recovery_keep_family_and_label_metrics",
+    "test_community_recovery_freezes_lineage_policy_and_evaluates_resolution_sensitivity",
+    "test_community_recovery_contract_refuses_unfrozen_or_unexplored_policy",
+    "test_contract_freeze_separates_development_from_one_time_held_out_evaluation",
+    "test_contract_binds_complete_development_grid_to_one_held_out_manifest",
+    "test_semantic_apd_recovery_freezes_support_minima_and_passes_held_out_grid",
+    "test_sample_eligibility_failure_is_not_misreported_as_recovery_failure",
+    "test_contract_freeze_never_invents_recovery_thresholds",
+    "test_stationary_change_point_scenario_exercises_search_aware_no_change_null",
+    "test_change_point_calendar_gap_is_explicitly_withheld"
+  ],
+  "backend/tests/test_outcomes.py": [
+    "test_deterministic_candidates_do_not_turn_reply_silence_or_acceptance_into_outcomes",
+    "test_human_decision_reversal_is_append_only_and_preserves_first_event",
+    "test_disputed_competing_endpoint_is_retained_without_becoming_accepted_truth",
+    "test_explicit_unknown_is_distinct_from_missing_outcome_observation",
+    "test_outcome_transition_requires_source_or_explicit_evidence",
+    "test_outcome_endpoint_must_belong_to_pinned_identity_run",
+    "test_episode_goal_history_allows_multiple_goals_and_goal_changes",
+    "test_old_outcome_run_replays_pinned_identity_after_cluster_revision",
+    "test_outcome_rows_are_immutable"
+  ],
+  "backend/tests/test_experimental_dynamics.py": [
+    "test_experimental_information_and_affect_keep_epistemic_boundaries",
+    "test_transfer_entropy_family_retains_pairs_that_fail_transition_guard"
+  ],
+  "backend/tests/test_conversation_graph.py": [
+    "test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate",
+    "test_candidate_reply_tendency_uses_only_strictly_prior_timestamps",
+    "test_candidate_features_pin_available_linguistic_and_dialogue_dependencies",
+    "test_discourse_rule_evidence_keeps_repeated_unicode_cues_minimal",
+    "test_structural_discourse_rule_does_not_fabricate_highlighted_evidence",
+    "test_discourse_cue_offsets_hash_exact_mixed_script_text_after_emoji",
+    "test_negative_agreement_is_not_also_an_acceptance_relation",
+    "test_lexical_graph_abstains_for_empty_source_text",
+    "test_graph_run_can_cancel_before_execution_and_resume_idempotently",
+    "test_default_graph_artifact_never_publishes_incomplete_run",
+    "test_machine_graph_proposal_accepts_human_review_without_becoming_gold",
+    "test_conversation_graph_reference_uses_single_final_and_full_conversation_groups",
+    "test_full_conversation_search_is_independent_of_candidate_horizon",
+    "test_frozen_single_human_reference_reports_endpoint_metrics",
+    "test_candidate_generation_recall_is_independent_of_ranked_result_limit",
+    "test_graph_records_empty_and_missing_context_without_crossing_time_horizon",
+    "test_response_history_excludes_equal_timestamp_messages_across_batches",
+    "test_non_prior_source_native_target_stays_out_of_candidate_inference",
+    "test_encoder_reranks_full_candidate_universe_beyond_lexical_result_limit",
+    "test_encoder_failure_preserves_completed_baseline",
+    "test_local_encoder_challenger_caches_features_and_keeps_scores_uncalibrated",
+    "test_encoder_storage_revision_does_not_reuse_legacy_json_feature_identity",
+    "test_discourse_proposals_do_not_expand_across_all_ranked_candidates"
+  ],
+  "backend/tests/test_ontology.py": [
+    "test_evidence_span_requires_both_offsets",
+    "test_causal_status_requires_l4"
+  ],
+  "backend/tests/test_null_models.py": [
+    "test_receiver_event_population_excludes_policy_mismatches_for_all_consumers",
+    "test_receiver_null_exact_oracle_and_rejection_sampler_share_legal_worlds",
+    "test_receiver_null_never_pools_receiver_labels_across_conversations",
+    "test_receiver_null_refuses_immobile_risk_sets_instead_of_reporting_evidence",
+    "test_receiver_null_returns_unavailable_when_proposal_cap_cannot_supply_draws",
+    "test_receiver_null_forbids_self_assignment_even_with_malformed_risk_sets",
+    "test_exact_oracle_handles_many_duplicate_receiver_labels_without_factorial_expansion"
+  ],
+  "backend/tests/test_linguistic_analysis.py": [
+    "test_morphology_entities_and_coreference_are_evidence_linked_and_provisional",
+    "test_language_routing_preserves_mixed_spans_and_morphology_ambiguity",
+    "test_coreference_history_excludes_equal_timestamp_messages_across_batches",
+    "test_linguistic_run_can_cancel_and_resume_from_its_checkpoint",
+    "test_default_linguistic_artifact_never_publishes_incomplete_run",
+    "test_pinned_local_parser_output_is_validated_and_persisted",
+    "test_invalid_local_parser_offsets_fail_only_the_optional_stage"
+  ],
+  "backend/tests/test_telegram_html.py": [
+    "test_html_parser_preserves_joined_sender_reply_service_and_missing_media",
+    "test_html_directory_is_content_addressed_and_importable"
+  ],
+  "backend/tests/test_reasoning_graph.py": [
+    "test_reasoning_graph_uses_propositions_and_keeps_nli_independent",
+    "test_local_nli_is_persisted_as_a_non_truth_challenger",
+    "test_ambiguous_multi_proposition_endpoints_remain_candidates_without_edges",
+    "test_discourse_or_quoted_cues_cannot_create_argument_edges",
+    "test_unquoted_negative_agreement_is_an_attack_not_a_conflicting_signal",
+    "test_unrelated_clause_cue_cannot_license_argument_edge",
+    "test_standalone_cue_on_inferred_reply_pair_is_not_target_bound",
+    "test_inferred_reply_argument_candidate_is_retained_without_relation_edge"
+  ],
+  "backend/tests/test_semantic_state.py": [
+    "test_semantic_state_challengers_expose_disagreement_and_unlabeled_states",
+    "test_semantic_state_reports_unavailable_models_for_small_corpus",
+    "test_semantic_state_retains_calendar_gap_in_change_point_population",
+    "test_semantic_change_keeps_empty_calendar_month_with_unknown_coverage",
+    "test_semantic_change_never_compares_across_conversations",
+    "test_semantic_change_exposes_independent_support_and_participant_composition",
+    "test_semantic_change_applies_frozen_held_out_support_minima",
+    "test_latent_state_recovery_binding_applies_frozen_hmm_eligibility",
+    "test_semantic_window_sensitivities_use_frozen_boundaries_without_fallback",
+    "test_predictive_semantic_state_is_prefix_invariant_after_future_append",
+    "test_predictive_semantic_state_blocks_unknown_revision_availability",
+    "test_topic_reliability_resamples_conversation_blocks_and_aligns_topics",
+    "test_topic_reliability_preserves_baseline_fit_failures",
+    "test_search_aware_change_point_test_allows_no_change_and_withholds_gaps",
+    "test_latent_state_reliability_compares_baseline_challengers_and_posteriors",
+    "test_latent_state_reliability_withholds_short_histories",
+    "test_latent_state_reliability_withholds_degenerate_latent_challengers"
+  ],
+  "backend/tests/test_reference_acquisition.py": [
+    "test_active_learning_membership_is_deterministic_immutable_and_signal_blind",
+    "test_active_learning_requires_frozen_split_policy_before_selection",
+    "test_active_learning_rejects_unit_split_drift_after_policy_freeze",
+    "test_active_learning_cannot_contaminate_test_and_frozen_test_ignores_scores"
+  ],
+  "backend/tests/test_interaction_dynamics.py": [
+    "test_receiver_choice_converged_fit_remains_diagnostic_until_recovery_validation",
+    "test_kaplan_meier_greenwood_matches_scipy_log_log_reference",
+    "test_kaplan_meier_log_log_boundaries_are_explicitly_unavailable",
+    "test_clustered_survival_sensitivity_resamples_frozen_episode_clusters",
+    "test_clustered_survival_sensitivity_refuses_single_cluster_precision",
+    "test_clustered_survival_sensitivity_refuses_incomplete_episode_membership",
+    "test_interaction_dynamics_reports_units_controls_censoring_and_missingness",
+    "test_receiver_choice_sensitivity_pins_candidate_policy_and_keeps_review_specs_unavailable",
+    "test_response_survival_pins_proposal_population_before_cache_lookup",
+    "test_response_survival_refuses_ambiguous_proposal_annotation_runs",
+    "test_response_survival_requires_proposal_annotation_version",
+    "test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set",
+    "test_coordination_is_prefix_invariant_when_future_messages_are_appended",
+    "test_coordination_reports_why_a_pre_event_control_cannot_be_matched",
+    "test_coordination_matches_pre_target_controls_and_bootstraps_complete_episodes",
+    "test_coordination_baseline_excludes_equal_timestamp_messages"
+  ]
+}

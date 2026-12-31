@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "base_sha256": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e",
+  "changes": [
+    {
+      "feedback_id": "Check-A",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-A"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Evidence before interpretation"
+        ]
+      ],
+      "required_literals": [
+        "A result count belongs to its search policy",
+        "before changing the draft. Use the synthetic import with 204 identities. Confirm that the marked late message is absent from the 200-row workspace and returned with its pinned revision despite a lexical cap of one. Require exactly the expected 203 tied message and revision pairs in the same order with page sizes 19 and 100. Require all 204 expected inflection matches across pages of 97, a literal wildcard match, an empty-query response, a complete absent result with no hits or onward page, and a partial capped lexical result. Reject a foreign snapshot and restart a changed query with an old cursor. An unchanged cursor remains on its original snapshot across a later edit. The original revision still matches there and the edited one does not match that phrase. Any failed assertion prevents declaring this scenario passed. The printed risk"
+      ],
+      "allowed_new_numeric_tokens": [
+        "204",
+        "200",
+        "203",
+        "19",
+        "100",
+        "97"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve representation and observation scope",
+      "depends_on": [
+        "R1",
+        "R2",
+        "B082",
+        "B090",
+        "B128"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-B",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-B"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Separate the parts of a conversation"
+        ]
+      ],
+      "required_literals": [
+        "Keep separate link judgments"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Distinguish speaker, addressed party, content and participation",
+      "depends_on": [
+        "R2",
+        "R5",
+        "B122",
+        "B168",
+        "B174"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-C",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-C"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Make the portraits testable"
+        ]
+      ],
+      "required_literals": [
+        "Ask what would change the reading"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Add contrasting reader tasks on existing cases",
+      "depends_on": [
+        "R3",
+        "R4",
+        "R5",
+        "B096",
+        "B156",
+        "B162",
+        "B168",
+        "B174"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-D",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-D"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Test inference under missing evidence"
+        ]
+      ],
+      "required_literals": [
+        "Run a missingness challenge",
+        "Let L and U denote the lower and upper rates for a period. For the later rate minus the earlier rate the interval is `[L_later − U_earlier, U_later − L_earlier]`."
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Check historical coverage, aggregation and leakage",
+      "depends_on": [
+        "R4",
+        "R6",
+        "B204",
+        "B220",
+        "B222"
+      ],
+      "status": "active",
+      "forbidden_literals": [
+        "and vice versa"
+      ]
+    },
+    {
+      "feedback_id": "Check-E",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-E"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Account for the reader and the cost"
+        ]
+      ],
+      "required_literals": [
+        "Preserve the blind task",
+        "Links to later model and expansion work describe where these checks may be reused. No deferred experiment is a prerequisite for the manual release or the missingness and reader checks. Preserve the blind task separately"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Check reviewer independence and reader learning",
+      "depends_on": [
+        "R3",
+        "R6",
+        "B180",
+        "B204",
+        "B220"
+      ],
+      "status": "active"
+    },
+    {
+      "feedback_id": "Check-F",
+      "operation": "ADD",
+      "requirement_ids": [
+        "Proposal-F"
+      ],
+      "payload_source": "Follow-up request to double-check prior report and improve vision and plan from additional studies, prototypes and original approaches. Proposed additions only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Conditional experiments after the manual path"
+        ]
+      ],
+      "required_literals": [
+        "Keep the source index and reviewed interpretations independently searchable"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Stage retrieval, selection, historical and group experiments",
+      "depends_on": [
+        "R1",
+        "R5",
+        "R6",
+        "B188",
+        "B214",
+        "B215",
+        "B216"
+      ],
+      "status": "deferred"
+    }
+  ],
+  "dependency_semantics": "Scope references to inherited records. Only the stated sequencing and gating clauses impose prerequisites. Deferred items never block the manual milestone."
+}

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { GitMerge, Play } from 'lucide-react'
 
 import { createReasoningRun, fetchReasoningGraph } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -13,6 +14,8 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
     queryFn: () => fetchReasoningGraph(corpusId),
     retry: false,
   })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'reasoning-graph' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const create = useMutation({
     mutationFn: () => createReasoningRun(corpusId),
     onSuccess: () => client.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] }),
@@ -24,7 +27,11 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
         <h1>Граф аргументации ещё не рассчитан</h1>
         <p>Компоненты и связи будут построены из версионированных пропозиций и графа ответа.</p>
         <AnalysisPreflight corpusId={corpusId} runType="reasoning-graph" />
-        <button type="button" onClick={() => create.mutate()} disabled={create.isPending}>
+        <button
+          type="button"
+          onClick={() => create.mutate()}
+          disabled={create.isPending || blockedByPreflight}
+        >
           <Play /> {create.isPending ? 'Анализируем…' : 'Построить reasoning graph'}
         </button>
       </main>

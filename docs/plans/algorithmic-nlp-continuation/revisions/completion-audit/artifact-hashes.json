@@ -1,0 +1,17 @@
+{
+  "base.md": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "candidate.md": "1efdfb10277e1421be446e10a5fac07dccedc4a27e4a452454959d68afb3c9e3",
+  "source-ledger.json": "82f2b36bfd94af88afdd29ba411184cbd2a2b91ef2aff821c2eeb1cd6c078a83",
+  "base-ledger.json": "14f52ac581aae3d15ee8b8702291989a78f550db3b181c1c29bcc1a080869538",
+  "target-ledger.json": "58ee18df998d05f6889bc8e39fb3806db2a965b6634e1dd2f884542a6296e6d3",
+  "delta.json": "91f263738c136e88769d791cba432e30c456e15edeeb830c799c42bd3d8f63c0",
+  "repair-delta.json": "75ae420c0872707f5cf331041096768c86605f4b7a6469bae9308dec816a082d",
+  "mechanical-verification.json": "1b1a909e5c510d0183a6edafe56dcc0b13b76d6cd759f53b35404ab267a2890e",
+  "semantic-verification.json": "8a422b0db064da7e8a1cb65efe223a8c47d4ce72538acd6515138411d61fe291",
+  "independent-verification.json": "55fa76ee13c6a2986d0451661db16934d5cff866ccb6b173cf77543f1141f938",
+  "fresh-checks.json": "dd209d9d6125e7bca70db246ce1b6d3555c8771c8d274d3dc9f12169af9e9197",
+  "domain-independent-review.md": "a3971a0b2b0e5811b12a4b7d36d1cf484ac0e6c73d48ee206281baf784d293db",
+  "requirement-matrix.json": "6ff962bd9e8657ec165a0b321924e66352c39a8472486ea1f3ac621874a76b7f",
+  "duplicate-uptake-reproduction.json": "443bf55a738bb9dd730555717755dc0c44db86a990ba8091e262dad6dddfadbe",
+  "inherited.patch": "fbaad15b039fe6179eb8e09108f1c111d02eab6bb4fd55c147acd56019638ba4"
+}

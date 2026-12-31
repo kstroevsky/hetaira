@@ -1,0 +1,123 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+
+import { fetchRecalculationStatus, triggerCorpusRecalculation } from '../api/client'
+
+const RUN_TYPE_LABELS: Record<string, string> = {
+  'deterministic-foundation': 'Базовый разбор',
+  'linguistic-analysis': 'Лингвистика',
+  'conversation-graph': 'Граф диалога',
+  'observatory-overview': 'Многомерный обзор',
+  'reasoning-graph': 'Аргументы',
+  'semantic-identity': 'Идентичность',
+  'stance-trajectories': 'Позиции',
+  'outcome-events': 'Исходы',
+  'knowledge-flow': 'Потоки знаний',
+  'interaction-dynamics': 'Динамика',
+  'semantic-state-dynamics': 'Состояния',
+  'network-sequence-dynamics': 'Сети',
+  'statistical-synthesis': 'Статистика',
+  'experimental-information-affect': 'Эксперименты',
+}
+
+function labelRunType(rt: string): string {
+  return RUN_TYPE_LABELS[rt] ?? rt
+}
+
+type RecalculationBannerProps = {
+  corpusId: string
+  snapshotId?: string
+}
+
+export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBannerProps) {
+  const queryClient = useQueryClient()
+  const prevStatusRef = useRef<string | null>(null)
+
+  const statusQuery = useQuery({
+    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+    enabled: Boolean(corpusId),
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 1500 : false),
+  })
+
+  const data = statusQuery.data
+
+  useEffect(() => {
+    const currStatus = data?.status ?? null
+    if (prevStatusRef.current === 'running' && currStatus && currStatus !== 'running') {
+      // Auto-refresh every analytical & portrait query as soon as recalculation completes.
+      void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['linguistic-analysis', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['stance-trajectories', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['outcomes', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-flow', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['semantic-state', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['network-sequence', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['workspace'] })
+    }
+    prevStatusRef.current = currStatus
+  }, [corpusId, data?.status, queryClient])
+
+  const triggerMutation = useMutation({
+    mutationFn: () =>
+      triggerCorpusRecalculation(corpusId, {
+        snapshot_id: snapshotId ?? null,
+        sync: false,
+        reason: 'manual_stale_refresh',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
+    },
+  })
+
+  if (!data) return null
+
+  const isRunning = data.status === 'running'
+  const hasStale = !isRunning && data.stale_run_types.length > 0
+
+  if (!isRunning && !hasStale) return null
+
+  if (isRunning) {
+    const done = data.completed_run_types.length
+    const total = Math.max(data.queued_run_types.length, 1)
+    return (
+      <div className="recalc-banner running" role="status" aria-live="polite">
+        <RefreshCw aria-hidden="true" size={14} className="spin-icon" />
+        <span>
+          Автоматический пересчёт расчётов после структурных изменений ({done}/{total}
+          {data.current_run_type ? ` · сейчас: ${labelRunType(data.current_run_type)}` : ''})…
+          Данные обновятся автоматически.
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="recalc-banner stale" role="status">
+      <AlertTriangle aria-hidden="true" size={14} />
+      <span>
+        После недавних изменений авторов/связей устарели расчёты:{' '}
+        <strong>{data.stale_run_types.map(labelRunType).join(', ')}</strong>.
+      </span>
+      <button
+        type="button"
+        className="secondary-small"
+        disabled={triggerMutation.isPending}
+        onClick={() => triggerMutation.mutate()}
+      >
+        <RefreshCw aria-hidden="true" size={12} />{' '}
+        {triggerMutation.isPending ? 'Запуск…' : 'Пересчитать всё'}
+      </button>
+    </div>
+  )
+}

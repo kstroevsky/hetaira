@@ -49,6 +49,7 @@ from .investigations import (
 )
 from .knowledge_flow import KnowledgeFlowService
 from .linguistic_analysis import LinguisticAnalysisService
+from .local_semantic import LocalSemanticService
 from .models import (
     AnalysisRun,
     AnalyticalArtifact,
@@ -77,6 +78,7 @@ from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .portraits import PortraitService
 from .reasoning_graph import ReasoningGraphService
+from .recalculation import RecalculationService
 from .recovery_lab import RecoveryLabService
 from .reference_acquisition import (
     ACTIVE_LEARNING_SELECTOR,
@@ -106,9 +108,15 @@ from .schemas import (
     ContinuingThreadCreate,
     ContinuingThreadLinkReviewRequest,
     ConversationGraphRunCreate,
+    CorpusAccountLinksRead,
     CorpusCreate,
+    CorpusDateSliceCreate,
+    CorpusDateSlicePreviewRead,
+    CorpusDateSliceRead,
+    CorpusDeleteRead,
     CorpusRead,
     CorpusSnapshotRead,
+    CorpusUpdate,
     DependencyInvalidationCreate,
     DomainAnalysisRunSummaryRead,
     EpisodeGoalCreate,
@@ -126,6 +134,8 @@ from .schemas import (
     KnowledgeEventCreate,
     KnowledgeFlowRunCreate,
     LinguisticRunCreate,
+    LocalSemanticSearchCreate,
+    LocalSemanticSearchResponseRead,
     ManualAnnotationCreate,
     MeasurementAnalysisPayloadResponse,
     MergeImportResult,
@@ -141,12 +151,18 @@ from .schemas import (
     OutcomeEventCreate,
     OutcomeObjectCreate,
     OutcomeRunCreate,
+    ParticipantAccountLinkCreate,
+    ParticipantAccountLinkRead,
+    ParticipantAccountLinkRevoke,
+    ParticipantAccountLinksRead,
     ParticipantIdentityCorrectionCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
     PublicBenchmarkSanityCheckCreate,
     ReasoningRunCreate,
+    RecalculationStatusRead,
+    RecalculationTriggerCreate,
     RecoveryContractCreate,
     RecoveryHeldOutManifestCreate,
     RecoveryLabRunCreate,
@@ -178,11 +194,16 @@ from .schemas import (
     StanceTrajectoryRunCreate,
     StatisticalSynthesisRunCreate,
     TaskJudgmentSubmit,
+    ThreadSuggestionsResponseRead,
+    UnresolvedSenderLinkCreate,
+    UnresolvedSenderLinkRead,
+    UnresolvedSendersResponseRead,
     WorkspaceResponse,
 )
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
+from .slicing import CorpusSliceService
 from .source_reader import SourceReaderService, SourceRevisionMismatchError
 from .specification_families import SpecificationFamilyService
 from .stance_trajectories import StanceTrajectoryService
@@ -959,8 +980,8 @@ def get_risk_sets(
 
 
 @router.get("/corpora", response_model=list[CorpusRead])
-def list_corpora(session: Session = Depends(get_session)) -> list[Corpus]:
-    return list(session.scalars(select(Corpus).order_by(Corpus.created_at)))
+def list_corpora(session: Session = Depends(get_session)) -> list[CorpusRead]:
+    return [CorpusRead(**item) for item in CorpusSliceService(session).list_corpora_with_stats()]
 
 
 @router.post("/corpora", response_model=CorpusRead, status_code=201)
@@ -969,6 +990,36 @@ def create_corpus(payload: CorpusCreate, session: Session = Depends(get_session)
     session.add(corpus)
     session.commit()
     return corpus
+
+
+@router.patch("/corpora/{corpus_id}", response_model=CorpusRead)
+def rename_corpus(
+    corpus_id: str,
+    payload: CorpusUpdate,
+    session: Session = Depends(get_session),
+) -> CorpusRead:
+    try:
+        return CorpusRead(**CorpusSliceService(session).rename_corpus(corpus_id, payload.name))
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.delete("/corpora/{corpus_id}", response_model=CorpusDeleteRead)
+def delete_corpus(
+    corpus_id: str,
+    confirm: bool = False,
+    session: Session = Depends(get_session),
+) -> CorpusDeleteRead:
+    try:
+        return CorpusDeleteRead(
+            **CorpusSliceService(session).delete_corpus(corpus_id, confirm=confirm)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/snapshots", response_model=list[CorpusSnapshotRead])
@@ -999,6 +1050,58 @@ def list_corpus_snapshots(
         )
         for idx, row in enumerate(rows)
     ]
+
+
+@router.get(
+    "/corpora/{corpus_id}/date-slice/preview",
+    response_model=CorpusDateSlicePreviewRead,
+)
+def preview_corpus_date_slice(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    date_from: str | None = None,
+    date_to_exclusive: str | None = None,
+    session: Session = Depends(get_session),
+) -> CorpusDateSlicePreviewRead:
+    try:
+        return CorpusDateSlicePreviewRead(
+            **CorpusSliceService(session).preview_date_slice(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                date_from=date_from,
+                date_to_exclusive=date_to_exclusive,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/date-slice",
+    status_code=201,
+    response_model=CorpusDateSliceRead,
+)
+def create_corpus_date_slice(
+    corpus_id: str,
+    payload: CorpusDateSliceCreate,
+    session: Session = Depends(get_session),
+) -> CorpusDateSliceRead:
+    try:
+        return CorpusDateSliceRead(
+            **CorpusSliceService(session).create_date_slice(
+                corpus_id,
+                snapshot_id=payload.snapshot_id,
+                date_from=payload.date_from,
+                date_to_exclusive=payload.date_to_exclusive,
+                name=payload.name,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 def _safe_upload_suffix(filename: str) -> str:
@@ -1150,6 +1253,8 @@ def create_conversation_graph_run(
             candidate_limit=payload.candidate_limit,
             result_limit=payload.result_limit,
             execute=payload.execute,
+            mode=payload.mode,
+            force=payload.force,
         )
         return service.run_payload(run.id)
     except LookupError as error:
@@ -3322,7 +3427,7 @@ def correct_participant_identity(
     session: Session = Depends(get_session),
 ) -> dict:
     try:
-        return InvestigationService(session).correct_participant_identity(
+        result = InvestigationService(session).correct_participant_identity(
             corpus_id,
             participant_id,
             display_name=payload.display_name,
@@ -3330,9 +3435,284 @@ def correct_participant_identity(
             actor=payload.actor,
             idempotency_key=payload.idempotency_key,
         )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            trigger_reason="participant_identity_correction",
+        )
+        return result
     except Exception as error:
         _handle_investigation_error(error)
         raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/unresolved-senders",
+    response_model=UnresolvedSendersResponseRead,
+)
+def list_unresolved_senders(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    sample_limit: int = 5,
+    session: Session = Depends(get_session),
+) -> UnresolvedSendersResponseRead:
+    try:
+        return UnresolvedSendersResponseRead(
+            **ParticipantIdentityService(session).list_unresolved_senders(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                sample_limit=sample_limit,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/unresolved-senders/link",
+    status_code=201,
+    response_model=UnresolvedSenderLinkRead,
+)
+def link_unresolved_sender(
+    corpus_id: str,
+    payload: UnresolvedSenderLinkCreate,
+    session: Session = Depends(get_session),
+) -> UnresolvedSenderLinkRead:
+    try:
+        result = ParticipantIdentityService(session).link_unresolved_sender(
+            corpus_id,
+            source_sender_name=payload.source_sender_name,
+            target_participant_id=payload.target_participant_id,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
+            idempotency_key=payload.idempotency_key,
+        )
+        if not result.get("idempotent_replay"):
+            RecalculationService(session).trigger_after_structural_change(
+                corpus_id,
+                snapshot_id=result.get("snapshot_id"),
+                trigger_reason="unresolved_sender_link",
+            )
+        return UnresolvedSenderLinkRead(**result)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/account-links",
+    response_model=CorpusAccountLinksRead,
+)
+def list_corpus_account_links(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    include_revoked: bool = False,
+    session: Session = Depends(get_session),
+) -> CorpusAccountLinksRead:
+    try:
+        return CorpusAccountLinksRead(
+            **ParticipantIdentityService(session).list_corpus_account_links(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                include_revoked=include_revoked,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/participants/{participant_id}/account-links",
+    response_model=ParticipantAccountLinksRead,
+)
+def list_participant_account_links(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinksRead:
+    try:
+        return ParticipantAccountLinksRead(
+            **ParticipantIdentityService(session).list_participant_account_links(
+                corpus_id,
+                participant_id,
+                snapshot_id=snapshot_id,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/account-links",
+    status_code=201,
+    response_model=ParticipantAccountLinkRead,
+)
+def create_account_link(
+    corpus_id: str,
+    payload: ParticipantAccountLinkCreate,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinkRead:
+    try:
+        result = ParticipantIdentityService(session).create_account_link(
+            corpus_id,
+            participant_a_id=payload.participant_a_id,
+            participant_b_id=payload.participant_b_id,
+            relation_kind=payload.relation_kind,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
+        )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            trigger_reason="account_link_created",
+        )
+        return ParticipantAccountLinkRead(**result)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/account-links/{link_id}/revoke",
+    response_model=ParticipantAccountLinkRead,
+)
+def revoke_account_link(
+    corpus_id: str,
+    link_id: str,
+    payload: ParticipantAccountLinkRevoke,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinkRead:
+    try:
+        result = ParticipantIdentityService(session).revoke_account_link(
+            corpus_id,
+            link_id,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
+        )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            trigger_reason="account_link_revoked",
+        )
+        return ParticipantAccountLinkRead(**result)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/recalculation-status",
+    response_model=RecalculationStatusRead,
+)
+def get_recalculation_status(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> RecalculationStatusRead:
+    try:
+        return RecalculationStatusRead(
+            **RecalculationService(session).status(corpus_id, snapshot_id=snapshot_id)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/recalculate",
+    response_model=RecalculationStatusRead,
+)
+def trigger_recalculation(
+    corpus_id: str,
+    payload: RecalculationTriggerCreate | None = None,
+    session: Session = Depends(get_session),
+) -> RecalculationStatusRead:
+    spec = payload or RecalculationTriggerCreate()
+    try:
+        service = RecalculationService(session)
+        if spec.sync:
+            return RecalculationStatusRead(
+                **service.recalculate_sync(
+                    corpus_id,
+                    snapshot_id=spec.snapshot_id,
+                    trigger_reason=spec.reason,
+                )
+            )
+        service.trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=spec.snapshot_id,
+            trigger_reason=spec.reason,
+        )
+        return RecalculationStatusRead(
+            **service.status(corpus_id, snapshot_id=spec.snapshot_id)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-search",
+    response_model=LocalSemanticSearchResponseRead,
+)
+def local_semantic_search(
+    corpus_id: str,
+    payload: LocalSemanticSearchCreate,
+    session: Session = Depends(get_session),
+) -> LocalSemanticSearchResponseRead:
+    try:
+        return LocalSemanticSearchResponseRead(
+            **LocalSemanticService(session).semantic_search(
+                corpus_id,
+                query=payload.query,
+                snapshot_id=payload.snapshot_id,
+                participant_id=payload.participant_id,
+                limit=payload.limit,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/thread-suggestions",
+    response_model=ThreadSuggestionsResponseRead,
+)
+def get_thread_suggestions(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    max_suggestions: int = 8,
+    session: Session = Depends(get_session),
+) -> ThreadSuggestionsResponseRead:
+    try:
+        return ThreadSuggestionsResponseRead(
+            **LocalSemanticService(session).suggest_continuing_threads(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                max_suggestions=max_suggestions,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/live-claims")
@@ -3608,6 +3988,7 @@ def get_participant_portrait(
     snapshot_id: str | None = None,
     lens: str | None = None,
     censor_window_hours: float = 24.0,
+    include_linked_accounts: bool = False,
     session: Session = Depends(get_session),
 ) -> dict:
     try:
@@ -3617,6 +3998,7 @@ def get_participant_portrait(
             snapshot_id=snapshot_id,
             lens=lens,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
     except Exception as error:
         _handle_investigation_error(error)

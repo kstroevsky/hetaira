@@ -54,7 +54,11 @@ from .ontology import CausalStatus, EpistemicLevel, RunStatus
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "observatory-overview@1.6.0"
+ANALYSIS_VERSION = "observatory-overview@1.7.0"
+MAX_LEXICAL_VOCAB_TRACKED = 50_000
+MAX_LATENCY_RESERVOIR = 20_000
+MAX_SEMANTIC_WINDOWS = 1_500
+MAX_LEMMA_CACHE = 50_000
 WORD_PATTERN = re.compile(r"[а-яё]{4,}", re.IGNORECASE)
 RUSSIAN_STOPWORDS = {
     "более",
@@ -578,14 +582,16 @@ class ObservatoryBuilder:
                 Message.sent_at,
                 Message.message_type,
                 Message.reply_to_external_id,
-                Message.raw_metadata,
+                Message.raw_metadata["sender_identity_basis"].as_string().label(
+                    "sender_identity_basis"
+                ),
                 MessageRevision.text,
             )
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
             .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
             .order_by(Message.sent_at, Message.id)
-            .execution_options(yield_per=1000)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for row in self.session.execute(statement):
             message_count += 1
@@ -595,7 +601,7 @@ class ObservatoryBuilder:
             unresolved_sender_messages += int(
                 row.message_type == "message"
                 and row.sender_id is None
-                and (row.raw_metadata or {}).get("sender_identity_basis") == "unresolved_sender_run"
+                and row.sender_identity_basis == "unresolved_sender_run"
             )
             reply_marked += int(row.reply_to_external_id is not None)
             empty_messages += int(not row.text.strip())
@@ -607,6 +613,19 @@ class ObservatoryBuilder:
                 participant_sample.setdefault(row.sender_id, row.id)
             unique_tokens = sorted(set(tokens(row.text)))
             token_documents.update(unique_tokens)
+            if len(token_documents) > MAX_LEXICAL_VOCAB_TRACKED:
+                singletons = [term for term, cnt in token_documents.items() if cnt <= 1]
+                for term in singletons:
+                    del token_documents[term]
+                if len(token_documents) > MAX_LEXICAL_VOCAB_TRACKED:
+                    keep = dict(
+                        sorted(
+                            token_documents.items(),
+                            key=lambda item: (-item[1], item[0]),
+                        )[: MAX_LEXICAL_VOCAB_TRACKED // 2]
+                    )
+                    token_documents.clear()
+                    token_documents.update(keep)
         if task is not None:
             task.progress = 0.25
             task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
@@ -625,6 +644,8 @@ class ObservatoryBuilder:
         reply_sent: Counter[str] = Counter()
         reply_received: Counter[str] = Counter()
         reply_latencies: list[float] = []
+        valid_latency_seen = 0
+        latency_rng = random.Random(42)
         response_count = 0
         reply_statement = (
             select(
@@ -643,7 +664,8 @@ class ObservatoryBuilder:
                 ResponseRelation.explicit.is_(True),
                 ResponseRelation.relation_type == "REPLIES_TO",
             )
-            .execution_options(yield_per=1000)
+            .order_by(Message.sent_at, Message.id, ResponseRelation.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for row in self.session.execute(reply_statement):
             response_count += 1
@@ -653,7 +675,13 @@ class ObservatoryBuilder:
                 reply_received[row.target_sender] += 1
             latency = (row.source_at - row.target_at).total_seconds() / 60
             if 0 <= latency <= 60 * 24 * 30:
-                reply_latencies.append(latency)
+                valid_latency_seen += 1
+                if len(reply_latencies) < MAX_LATENCY_RESERVOIR:
+                    reply_latencies.append(latency)
+                else:
+                    slot = latency_rng.randrange(valid_latency_seen)
+                    if slot < MAX_LATENCY_RESERVOIR:
+                        reply_latencies[slot] = latency
         if task is not None:
             task.progress = 0.45
             task.checkpoint = {"stage": "reply_network", "responses": response_count}
@@ -678,18 +706,61 @@ class ObservatoryBuilder:
             min(count, directed.get((target, source), 0))
             for (source, target), count in directed.items()
         )
+        missing_reply_targets = max(reply_marked - response_count, 0)
+        directed_total = sum(directed.values())
+        unreciprocated_resolved = max(directed_total - reciprocity_numerator, 0)
+        reciprocity_denom = directed_total + missing_reply_targets
+        reciprocity_lower = (
+            reciprocity_numerator / reciprocity_denom if reciprocity_denom else 0.0
+        )
+        reciprocity_upper = (
+            min(
+                1.0,
+                (
+                    reciprocity_numerator
+                    + missing_reply_targets
+                    + min(missing_reply_targets, unreciprocated_resolved)
+                )
+                / reciprocity_denom,
+            )
+            if reciprocity_denom
+            else 0.0
+        )
         reply_structure = {
             "reply_markers": reply_marked,
             "resolved_reply_relations": response_count,
-            "missing_reply_targets": max(reply_marked - response_count, 0),
+            "missing_reply_targets": missing_reply_targets,
             "resolved_reply_rate": response_count / message_count if message_count else 0,
             "target_resolution_rate": response_count / reply_marked if reply_marked else 0,
             "weighted_dyadic_reciprocity": (
-                reciprocity_numerator / sum(directed.values()) if directed else 0
+                reciprocity_numerator / directed_total if directed_total else 0
             ),
             "median_response_minutes": percentile(reply_latencies, 0.5),
             "p90_response_minutes": percentile(reply_latencies, 0.9),
-            "valid_latency_sample": len(reply_latencies),
+            "valid_latency_sample": valid_latency_seen,
+            "reply_latency_sampling": {
+                "sampled": valid_latency_seen > len(reply_latencies),
+                "sample_size": len(reply_latencies),
+                "total_valid_latencies": valid_latency_seen,
+                "max_sample": MAX_LATENCY_RESERVOIR,
+                "seed": 42,
+            },
+            "missingness_bounds": {
+                "missing_reply_targets": missing_reply_targets,
+                "resolved_reply_rate_lower": (
+                    response_count / message_count if message_count else 0.0
+                ),
+                "resolved_reply_rate_upper": (
+                    reply_marked / message_count if message_count else 0.0
+                ),
+                "dyadic_reciprocity_lower": reciprocity_lower,
+                "dyadic_reciprocity_upper": reciprocity_upper,
+                "method": "exact_worst_best_case_manski_v1",
+                "note": (
+                    "Нижняя и верхняя границы учитывают явные ответы с отсутствующей "
+                    "целью (удалённой до экспорта) без домысливания пропущенных сообщений."
+                ),
+            },
         }
         lexical = self._lexical(
             snapshot,
@@ -697,21 +768,20 @@ class ObservatoryBuilder:
         )
         semantic_themes = self._semantic_themes(corpus, snapshot, temporal)
         sessions = self._snapshot_session_count(snapshot.id)
-        attachments = list(
-            self.session.scalars(
-                select(AttachmentRef.source_metadata)
-                .join(Message, Message.id == AttachmentRef.message_id)
-                .join(
-                    SnapshotMessageRevision,
-                    SnapshotMessageRevision.message_id == Message.id,
-                )
-                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+        attachment_states: Counter[str] = Counter()
+        attachment_statement = (
+            select(AttachmentRef.source_metadata["included"].as_boolean())
+            .join(Message, Message.id == AttachmentRef.message_id)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
             )
+            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
-        attachment_states = Counter(
-            "included" if metadata.get("included", True) else "not_included"
-            for metadata in attachments
-        )
+        for included in self.session.scalars(attachment_statement):
+            key = "included" if (included is None or included) else "not_included"
+            attachment_states[key] += 1
         source = {
             "messages": message_count,
             "participants": len(participant_messages),
@@ -1000,7 +1070,7 @@ class ObservatoryBuilder:
                 SnapshotMessageRevision.revision_id == MessageRevision.id,
             )
             .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            .execution_options(yield_per=1000)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for value in self.session.scalars(statement):
             present = sorted(set(tokens(value)) & vocabulary_set)
@@ -1049,16 +1119,17 @@ class ObservatoryBuilder:
 
     def _snapshot_session_count(self, snapshot_id: str) -> int:
         gap_seconds = self.settings.default_session_gap_hours * 3600
-        rows = self.session.execute(
+        statement = (
             select(Message.conversation_id, Message.resolved_timestamp)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
             .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
             .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-        ).all()
+            .execution_options(stream_results=True, yield_per=1000)
+        )
         session_count = 0
         previous_conversation: str | None = None
         previous_timestamp: datetime | None = None
-        for conversation_id, sent_at in rows:
+        for conversation_id, sent_at in self.session.execute(statement):
             current_at = utc(sent_at)
             if (
                 conversation_id != previous_conversation
@@ -1076,7 +1147,8 @@ class ObservatoryBuilder:
         snapshot: CorpusSnapshot,
         temporal: dict[str, Any],
     ) -> dict[str, Any]:
-        episodes: dict[str, dict[str, Any]] = {}
+        # Stream episodes ordered deterministically and bound retained windows via Algorithm-R
+        # reservoir sampling so peak RAM remains O(MAX_SEMANTIC_WINDOWS) even at 1M+ messages.
         statement = (
             select(
                 Episode.id.label("episode_id"),
@@ -1102,18 +1174,34 @@ class ObservatoryBuilder:
                 Conversation.corpus_id == corpus.id,
                 Message.message_type == "message",
             )
-            .order_by(Episode.id, EpisodeMessage.ordinal)
-            .execution_options(yield_per=1000)
+            .order_by(Episode.id, EpisodeMessage.ordinal, Message.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
+        documents: list[dict[str, Any]] = []
+        structural_episode_count = 0
+        total_windows = 0
+        window_rng = random.Random(42)
+
+        def _flush_episode(ep_id: str, ep_records: list[dict[str, Any]]) -> None:
+            nonlocal structural_episode_count, total_windows
+            structural_episode_count += 1
+            for window in self._semantic_windows({ep_id: {"id": ep_id, "records": ep_records}}):
+                total_windows += 1
+                if len(documents) < MAX_SEMANTIC_WINDOWS:
+                    documents.append(window)
+                else:
+                    slot = window_rng.randrange(total_windows)
+                    if slot < MAX_SEMANTIC_WINDOWS:
+                        documents[slot] = window
+
+        current_episode_id: str | None = None
+        current_records: list[dict[str, Any]] = []
         for row in self.session.execute(statement):
-            episode = episodes.setdefault(
-                row.episode_id,
-                {
-                    "id": row.episode_id,
-                    "records": [],
-                },
-            )
-            episode["records"].append(
+            if current_episode_id is not None and row.episode_id != current_episode_id:
+                _flush_episode(current_episode_id, current_records)
+                current_records = []
+            current_episode_id = row.episode_id
+            current_records.append(
                 {
                     "message_id": row.message_id,
                     "sender_id": row.sender_id,
@@ -1121,11 +1209,22 @@ class ObservatoryBuilder:
                     "text": row.text,
                 }
             )
-        documents = self._semantic_windows(episodes)
+        if current_episode_id is not None and current_records:
+            _flush_episode(current_episode_id, current_records)
+
+        if total_windows > len(documents):
+            documents.sort(key=lambda item: (item["start_at"], item["id"]))
+        window_sampling = {
+            "sampled": total_windows > len(documents),
+            "sampled_windows": len(documents),
+            "total_windows": total_windows,
+            "max_windows": MAX_SEMANTIC_WINDOWS,
+            "seed": 42,
+        }
         if not documents:
             return self._empty_semantic_themes(
                 "no non-empty episodes",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
             )
         lemmatized = [self._lemmatize("\n".join(episode["texts"])) for episode in documents]
         vectorizer = TfidfVectorizer(
@@ -1141,13 +1240,13 @@ class ObservatoryBuilder:
         except ValueError:
             return self._empty_semantic_themes(
                 "insufficient Russian lexical features",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
                 window_count=len(documents),
             )
         if matrix.shape[1] < 2:
             return self._empty_semantic_themes(
                 "insufficient feature variance",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
                 window_count=len(documents),
             )
         components = min(48, matrix.shape[0] - 1, matrix.shape[1] - 1)
@@ -1264,9 +1363,10 @@ class ObservatoryBuilder:
             "method": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
             "status": "provisional_semantic_navigation",
             "unit": "episode_window",
-            "structural_episode_count": len(episodes),
+            "structural_episode_count": structural_episode_count,
             "window_message_limit": 40,
             "episode_count": len(documents),
+            "window_sampling": window_sampling,
             "cluster_count": len(themes),
             "silhouette": silhouette,
             "separation_quality": separation_quality,
@@ -1342,7 +1442,8 @@ class ObservatoryBuilder:
                 if self._morph is None:
                     self._morph = pymorphy3.MorphAnalyzer()
                 lemma = self._morph.parse(lowered)[0].normal_form
-                self._lemma_cache[lowered] = lemma
+                if len(self._lemma_cache) < MAX_LEMMA_CACHE:
+                    self._lemma_cache[lowered] = lemma
             if len(lemma) >= 4 and lemma not in RUSSIAN_STOPWORDS:
                 lemmas.append(lemma)
         return " ".join(lemmas)

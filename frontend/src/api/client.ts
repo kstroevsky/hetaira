@@ -4,6 +4,8 @@ import type {
   AnnotationUnit,
   AnnotationUnitContext,
   AnalysisPreflight,
+  CorpusDateSliceCreated,
+  CorpusDateSlicePreview,
   ArchiveSearchFacets,
   ArchiveSearchRequest,
   ArchiveSearchResponse,
@@ -27,13 +29,23 @@ import type {
   ImportPlatform,
   ImportResult,
   LinguisticAnalysis,
+  LocalSemanticSearchResponse,
   MergeImportResult,
+  ParticipantAccountLinkCreatePayload,
+  ParticipantAccountLinkItem,
+  ParticipantAccountLinkRevokePayload,
+  ParticipantAccountLinksResponse,
   ParticipantIdentityCorrectionResult,
+  RecalculationStatus,
+  UnresolvedSenderLinkPayload,
+  UnresolvedSenderLinkResult,
+  UnresolvedSendersResponse,
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
   SemanticClusterSplitPayload,
   StanceTrajectoryArtifact,
+  ThreadSuggestionsResponse,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
@@ -72,7 +84,11 @@ import type {
 } from './types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
+  const headers = new Headers(init?.headers)
+  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const response = await fetch(url, init ? { ...init, headers } : undefined)
   if (!response.ok) {
     const detail = await response.text()
     throw new Error(detail || `HTTP ${response.status}`)
@@ -82,6 +98,24 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchCorpora(): Promise<Corpus[]> {
   return request('/api/corpora')
+}
+
+export function renameCorpus(corpusId: string, name: string): Promise<Corpus> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+}
+
+export function deleteCorpus(
+  corpusId: string,
+  confirm = false,
+): Promise<{ deleted_corpus_id: string; deleted_name: string; is_date_slice: boolean }> {
+  const suffix = confirm ? '?confirm=true' : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}${suffix}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function fetchCorpusSnapshots(
@@ -120,6 +154,184 @@ export function fetchAnalysisPreflight(
   if (selectedMessages !== undefined) query.set('selected_messages', String(selectedMessages))
   const suffix = query.size ? `?${query}` : ''
   return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
+}
+
+export function previewCorpusDateSlice(
+  corpusId: string,
+  params: { dateFrom?: string; dateToExclusive?: string; snapshotId?: string },
+): Promise<CorpusDateSlicePreview> {
+  const query = new URLSearchParams()
+  if (params.snapshotId) query.set('snapshot_id', params.snapshotId)
+  if (params.dateFrom) query.set('date_from', params.dateFrom)
+  if (params.dateToExclusive) query.set('date_to_exclusive', params.dateToExclusive)
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice/preview${suffix}`)
+}
+
+export function createCorpusDateSlice(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string | null
+    date_from?: string | null
+    date_to_exclusive?: string | null
+    name?: string | null
+  },
+): Promise<CorpusDateSliceCreated> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchUnresolvedSenders(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<UnresolvedSendersResponse> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/unresolved-senders${suffix}`, {
+    signal,
+  })
+}
+
+export function linkUnresolvedSender(
+  corpusId: string,
+  payload: UnresolvedSenderLinkPayload,
+): Promise<UnresolvedSenderLinkResult> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/unresolved-senders/link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchParticipantAccountLinks(
+  corpusId: string,
+  participantId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<ParticipantAccountLinksResponse | null> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/account-links${suffix}`,
+    { signal },
+  )
+  if (!response.ok) {
+    if (response.status === 404) return null
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('cluster_accounts' in parsed) ||
+    !Array.isArray((parsed as ParticipantAccountLinksResponse).links)
+  ) {
+    return null
+  }
+  return parsed as ParticipantAccountLinksResponse
+}
+
+export function createParticipantAccountLink(
+  corpusId: string,
+  payload: ParticipantAccountLinkCreatePayload,
+): Promise<ParticipantAccountLinkItem> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/account-links`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function revokeParticipantAccountLink(
+  corpusId: string,
+  linkId: string,
+  payload: ParticipantAccountLinkRevokePayload,
+): Promise<ParticipantAccountLinkItem> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/account-links/${encodeURIComponent(linkId)}/revoke`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function fetchRecalculationStatus(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<RecalculationStatus | null> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/recalculation-status${suffix}`,
+    { signal },
+  )
+  if (!response.ok) {
+    if (response.status === 404) return null
+    return null
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('calculated_run_types' in parsed) ||
+    !Array.isArray((parsed as RecalculationStatus).calculated_run_types)
+  ) {
+    return null
+  }
+  return parsed as RecalculationStatus
+}
+
+export function triggerCorpusRecalculation(
+  corpusId: string,
+  payload: { snapshot_id?: string | null; sync?: boolean; reason?: string } = {},
+): Promise<RecalculationStatus> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/recalculate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function runLocalSemanticSearch(
+  corpusId: string,
+  payload: {
+    query: string
+    snapshot_id?: string | null
+    participant_id?: string | null
+    limit?: number
+  },
+): Promise<LocalSemanticSearchResponse> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/semantic-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchThreadSuggestions(
+  corpusId: string,
+  snapshotId?: string,
+  maxSuggestions = 8,
+  signal?: AbortSignal,
+): Promise<ThreadSuggestionsResponse> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  query.set('max_suggestions', String(maxSuggestions))
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/thread-suggestions?${query.toString()}`,
+    { signal },
+  )
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
@@ -510,15 +722,23 @@ export function createConversationGraphRun(
   corpusId: string,
   includeEncoder = true,
   execute = true,
+  options?: {
+    snapshotId?: string
+    mode?: 'full' | 'explicit_streaming'
+    force?: boolean
+  },
 ): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/conversation-graph-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      snapshot_id: options?.snapshotId ?? null,
       include_encoder: includeEncoder,
       execute,
       candidate_limit: 40,
       result_limit: 5,
+      mode: options?.mode ?? 'full',
+      force: options?.force ?? false,
     }),
   })
 }
@@ -1390,7 +1610,12 @@ export async function fetchGroupPortrait(
 export async function fetchParticipantPortrait(
   corpusId: string,
   participantId: string,
-  options?: { snapshotId?: string; lens?: string; censorWindowHours?: number },
+  options?: {
+    snapshotId?: string
+    lens?: string
+    censorWindowHours?: number
+    includeLinkedAccounts?: boolean
+  },
   signal?: AbortSignal,
 ): Promise<ParticipantPortraitResponse | null> {
   const qs = new URLSearchParams()
@@ -1398,6 +1623,9 @@ export async function fetchParticipantPortrait(
   if (options?.lens) qs.set('lens', options.lens)
   if (options?.censorWindowHours !== undefined) {
     qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  if (options?.includeLinkedAccounts) {
+    qs.set('include_linked_accounts', 'true')
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   const response = await fetch(

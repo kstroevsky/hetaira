@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/portrait-revision/base.md",
+    "sha256": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113"
+  },
+  "candidate": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/hetaira-development-plan-expanded.md",
+    "sha256": "b3373add5a7ff393e6ab3bc1a73b925260ecf3a930d13af50f50415ef164c53e"
+  },
+  "delta": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/portrait-revision/delta.json",
+    "feedback_ids": [
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "F5",
+      "F6"
+    ]
+  },
+  "changed_sections": [
+    "Hetaira development plan / Choose cases that can surprise and fail",
+    "Hetaira development plan / Follow contributions across exchanges",
+    "Hetaira development plan / Read and revise one finding",
+    "Hetaira development plan / Resume the interrupted search",
+    "Hetaira development plan / Separate participation from change",
+    "Hetaira development plan / Test learning and decide what to automate"
+  ],
+  "added_sections": [
+    "Hetaira development plan / Choose cases that can surprise and fail",
+    "Hetaira development plan / Follow contributions across exchanges",
+    "Hetaira development plan / Read and revise one finding",
+    "Hetaira development plan / Resume the interrupted search",
+    "Hetaira development plan / Separate participation from change",
+    "Hetaira development plan / Test learning and decide what to automate"
+  ],
+  "removed_sections": [],
+  "relocated_sections": [],
+  "section_order": {
+    "base": [
+      "Hetaira development plan",
+      "Hetaira development plan / Product scope and priorities",
+      "Hetaira development plan / Product scope and priorities / Perspectives the product must serve",
+      "Hetaira development plan / Repository baseline and planning authority",
+      "Hetaira development plan / Architecture",
+      "Hetaira development plan / Architecture / Archive, threads, and domain objects",
+      "Hetaira development plan / Architecture / Evidence, interpretation, and presentation",
+      "Hetaira development plan / Architecture / Comparison and evidence contracts",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.1 · Corpus-wide archive search",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.2 · Shared source reading and correction",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set / Candidate investigations from the vision",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.4 · Continuing-thread pilot",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.5 · Close defects on consumed paths",
+      "Hetaira development plan / P1 · Ship the first connected experience",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.1 · Group portrait",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.2 · Participant portraits in context",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.3 · Relationship atlas, initial pair view",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.4 · Idea and debate history",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.5 · Discovery, challenge and saved investigations",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.6 · Bounded model-assisted authoring pilot",
+      "Hetaira development plan / P1 · Ship the first connected experience / Implementation sequence",
+      "Hetaira development plan / P1 · Ship the first connected experience / M1 exit · First real-archive release",
+      "Hetaira development plan / P2 · Expand what readers use",
+      "Hetaira development plan / P2 · Expand what readers use / Evaluation and research",
+      "Hetaira development plan / Implementation verification and rollout",
+      "Hetaira development plan / Decisions for the implementation kickoff",
+      "Hetaira development plan / Vision traceability"
+    ],
+    "candidate": [
+      "Hetaira development plan",
+      "Hetaira development plan / Product scope and priorities",
+      "Hetaira development plan / Product scope and priorities / Perspectives the product must serve",
+      "Hetaira development plan / Repository baseline and planning authority",
+      "Hetaira development plan / Architecture",
+      "Hetaira development plan / Architecture / Archive, threads, and domain objects",
+      "Hetaira development plan / Architecture / Evidence, interpretation, and presentation",
+      "Hetaira development plan / Architecture / Comparison and evidence contracts",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.1 · Corpus-wide archive search",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.2 · Shared source reading and correction",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.3 · Real investigation set / Candidate investigations from the vision",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.4 · Continuing-thread pilot",
+      "Hetaira development plan / P0 · Prove the cases and build the evidence path / P0.5 · Close defects on consumed paths",
+      "Hetaira development plan / P1 · Ship the first connected experience",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.1 · Group portrait",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.2 · Participant portraits in context",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.3 · Relationship atlas, initial pair view",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.4 · Idea and debate history",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.5 · Discovery, challenge and saved investigations",
+      "Hetaira development plan / P1 · Ship the first connected experience / P1.6 · Bounded model-assisted authoring pilot",
+      "Hetaira development plan / P1 · Ship the first connected experience / Implementation sequence",
+      "Hetaira development plan / P1 · Ship the first connected experience / M1 exit · First real-archive release",
+      "Hetaira development plan / P2 · Expand what readers use",
+      "Hetaira development plan / P2 · Expand what readers use / Evaluation and research",
+      "Hetaira development plan / Implementation verification and rollout",
+      "Hetaira development plan / Decisions for the implementation kickoff",
+      "Hetaira development plan / Vision traceability"
+    ],
+    "authorized_move_sections": []
+  },
+  "allowed_sections": [
+    "Hetaira development plan / Choose cases that can surprise and fail",
+    "Hetaira development plan / Follow contributions across exchanges",
+    "Hetaira development plan / Read and revise one finding",
+    "Hetaira development plan / Resume the interrupted search",
+    "Hetaira development plan / Separate participation from change",
+    "Hetaira development plan / Test learning and decide what to automate"
+  ],
+  "contract_signal_deltas": {},
+  "ledger_counts": {
+    "active": 177,
+    "deferred": 5,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/portrait-revision/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}
