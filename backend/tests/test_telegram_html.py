@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.identity import ParticipantIdentityService
-from prometheus_observatory.importers import ImportService
+from prometheus_observatory.importers import (
+    ExportInput,
+    ExportMergeService,
+    ImportService,
+    TimeBasisConflictError,
+)
+from prometheus_observatory.importers.reactions import message_reactors, normalize_reactions
 from prometheus_observatory.importers.telegram_html import TelegramHTMLParser
 from prometheus_observatory.models import (
     Corpus,
@@ -14,8 +22,10 @@ from prometheus_observatory.models import (
     Participant,
     ParticipantIdentity,
     ResponseRelation,
+    SnapshotMessageReactor,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.schemas import ImportResult
 from prometheus_observatory.workspace import WorkspaceService
 
 
@@ -291,3 +301,196 @@ def test_telegram_swift_peer_id_unpacking_aligns_html_and_json_merge(
     assert len(set(deleted_names)) == 2
     assert "Системное сообщение" not in names
 
+
+
+# The page that Telegram Desktop writes: another date, and reactions with small pictures
+
+
+def _picture(name: str) -> str:
+    letters = "".join(word[0] for word in name.split())
+    return (
+        '<div class="userpic userpic1" style="width: 20px; height: 20px">'
+        f'<div class="initials" style="line-height: 20px" title="{name}">{letters}</div></div>'
+    )
+
+
+def _reaction(emoji: str, *people: str, count: int | None = None, paid: bool = False) -> str:
+    pictures = f'<span class="userpics">{"".join(map(_picture, people))}</span>' if people else ""
+    number = f'<span class="count">{count}</span>' if count is not None else ""
+    kind = "reaction paid" if paid else "reaction"
+    return f'<span class="{kind}"><span class="emoji">{emoji}</span>{pictures}{number}</span>'
+
+
+def _desktop_message(
+    number: int,
+    title: str,
+    *,
+    sender: str | None = None,
+    forwarded: str | None = None,
+    body: str = "Текст",
+    reactions: str = "",
+) -> str:
+    name = f'<div class="from_name">{sender}</div>' if sender else ""
+    text = f'<div class="text">{body}</div>'
+    if forwarded is not None:
+        first = (
+            f'<div class="from_name">{forwarded}<span class="date details" title="{title}">'
+            " 01.02.2025 10:00:00</span></div>"
+            if forwarded
+            else ""
+        )
+        text = f'<div class="forwarded body">{first}{text}</div>'
+    joined = "" if sender else " joined"
+    return (
+        f'<div class="message default clearfix{joined}" id="message{number}"><div class="body">'
+        f'<div class="pull_right date details" title="{title}">10:00</div>{name}{text}'
+        f'<span class="reactions">{reactions}</span></div></div>'
+    )
+
+
+def _desktop_export(root: Path, *messages: str) -> Path:
+    root.mkdir()
+    (root / "messages.html").write_text(
+        "<!DOCTYPE html><html><head><title>Чат</title></head><body>"
+        f'<div class="history">{"".join(messages)}</div></body></html>',
+        encoding="utf-8",
+    )
+    return root
+
+
+def _import_html(session: Session, corpus: Corpus, export: Path) -> ImportResult:
+    stored = ContentAddressedStore(export.parent / "store").put_directory(export)
+    return ImportService(session).import_object(
+        corpus, stored, export.name, "application/x-tar", "telegram_html"
+    )
+
+
+def test_a_desktop_page_gives_the_exact_time(tmp_path: Path) -> None:
+    export = _desktop_export(
+        tmp_path / "exact",
+        _desktop_message(1, "01.02.2025 10:00:00 UTC+03:00", sender="Аня Тест"),
+        _desktop_message(2, "01.08.2025 10:00:00 UTC-03:30"),
+    )
+    first, second = TelegramHTMLParser().iter_messages(export)
+    assert first.sent_at == datetime(2025, 2, 1, 7, 0, tzinfo=UTC)
+    assert second.sent_at == datetime(2025, 8, 1, 13, 30, tzinfo=UTC)
+    assert (first.source_timezone_assumption, first.resolution_confidence) == ("UNIX_UTC", 1.0)
+
+    # One message without an offset, and the whole export stays on the local clock.
+    mixed = _desktop_export(
+        tmp_path / "mixed",
+        _desktop_message(1, "01.02.2025 10:00:00 UTC+03:00", sender="Аня Тест"),
+        _desktop_message(2, "17 June 2025, 12:00:00"),
+    )
+    first, second = TelegramHTMLParser().iter_messages(mixed)
+    assert first.sent_at == datetime(2025, 2, 1, 10, 0, tzinfo=UTC)
+    assert second.sent_at == datetime(2025, 6, 17, 12, 0, tzinfo=UTC)
+    assert {first.source_timezone_assumption, second.source_timezone_assumption} == {
+        "UTC_PLACEHOLDER_TIMEZONE_UNSPECIFIED"
+    }
+
+
+def test_a_desktop_reaction_is_not_mixed_with_names_and_numbers(tmp_path: Path) -> None:
+    three = ("Аня Тест", "Боря Тест", "Вика Тест")
+    link = '<a href = "stickers/one.tgs">\N{WAVING HAND SIGN}</a>'
+    lost = '<a href="" onclick="return ShowNotLoadedEmoji();">\N{WAVING HAND SIGN}</a>'
+    found = _reaction("👍", three[0]) + _reaction("❤", *three) + _reaction("😁", *three, count=7)
+    found += _reaction("🔥", count=5) + _reaction(link, count=2) + _reaction(lost, count=4)
+    found += _reaction("⭐", count=6, paid=True) + (
+        '<span class="reaction">👏 <span class="count">3</span></span>'
+    )
+    export = _desktop_export(
+        tmp_path / "export",
+        _desktop_message(1, "01.02.2025 10:00:00 UTC+03:00", sender="Гена Тест", reactions=found),
+    )
+    (message,) = TelegramHTMLParser().iter_messages(export)
+    reactions = normalize_reactions(message.metadata["reactions"])
+    assert {item["emoji"]: item["count"] for item in reactions} == {
+        "👍": 1,
+        "❤": 3,
+        "😁": 7,
+        "🔥": 5,
+        "stickers/one.tgs": 2,
+        "cemoji:unknown": 4,
+        "⭐": 6,
+        "👏": 3,
+    }
+    named = message_reactors(message)
+    assert [r.name for r in named if r.reaction_key == "❤"] == list(three)
+    assert {r.external_id for r in named} == {None}
+
+
+def test_a_forward_in_a_row_of_messages_stays_with_its_sender(tmp_path: Path) -> None:
+    title = "01.02.2025 10:00:00 UTC+03:00"
+    export = _desktop_export(
+        tmp_path / "export",
+        _desktop_message(1, title, sender="Аня Тест"),
+        _desktop_message(2, title, forwarded="Чужой Канал"),
+        _desktop_message(3, title, forwarded=""),
+        _desktop_message(4, title),
+    )
+    messages = list(TelegramHTMLParser().iter_messages(export))
+    assert {message.sender_name for message in messages} == {"Аня Тест"}
+    assert [message.metadata["forwarded_from"] for message in messages] == [
+        None,
+        "Чужой Канал",
+        "Чужой Канал",
+        None,
+    ]
+
+
+def test_a_name_on_a_page_counts_only_when_one_person_has_it(
+    db_session: Session, tmp_path: Path
+) -> None:
+    title = "01.02.2025 10:00:00 UTC+03:00"
+    corpus = Corpus(name="Чат", language="ru")
+    db_session.add(corpus)
+    db_session.commit()
+
+    def signed(number: int, user: str, name: str, **extra: str) -> str:
+        link = f'<a href="https://t.me/{user}">{name}</a>'
+        return _desktop_message(number, title, sender=link, **extra)
+
+    export = _desktop_export(
+        tmp_path / "export",
+        signed(1, "anna_test", "Аня Тест"),
+        signed(2, "first_boris", "Боря Тест"),
+        signed(3, "other_boris", "Боря Тест"),
+        signed(
+            4,
+            "gena_test",
+            "Гена Тест",
+            reactions=_reaction("👍", "Аня Тест", "Боря Тест", "Кто-то"),
+        ),
+    )
+    done = _import_html(db_session, corpus, export)
+    (row,) = db_session.scalars(select(SnapshotMessageReactor))
+    assert (row.reactor_external_id, row.source) == ("username:anna_test", "html_title")
+    assert row.participant_id is not None
+    assert (done.reactions.total, done.reactions.named) == (3, 1)
+
+
+def test_an_exact_page_does_not_join_an_archive_with_local_time(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Чат", language="ru")
+    db_session.add(corpus)
+    db_session.commit()
+    local = _desktop_message(1, "17 June 2025, 12:00:00", sender="Аня Тест")
+    exact = _desktop_message(1, "01.02.2025 10:00:00 UTC+03:00", sender="Аня Тест")
+    _import_html(db_session, corpus, _desktop_export(tmp_path / "local", local))
+    with pytest.raises(TimeBasisConflictError):
+        _import_html(db_session, corpus, _desktop_export(tmp_path / "exact", exact))
+
+
+def test_a_merge_puts_an_exact_and_a_local_page_on_the_local_clock(tmp_path: Path) -> None:
+    exact = _desktop_message(1, "17.06.2025 12:00:00 UTC+03:00", sender="Аня Тест", body="Да " * 9)
+    local = _desktop_message(1, "17 June 2025, 12:00:00", sender="Аня Тест", body="Да " * 9)
+    pages = [
+        ExportInput(_desktop_export(tmp_path / name, message))
+        for name, message in (("exact", exact), ("local", local))
+    ]
+    (record,) = ExportMergeService().merge(pages).messages
+    assert record.sent_at == datetime(2025, 6, 17, 12, 0, tzinfo=UTC)
+    (record,) = ExportMergeService().merge([pages[0], pages[0]]).messages
+    assert record.sent_at == datetime(2025, 6, 17, 9, 0, tzinfo=UTC)

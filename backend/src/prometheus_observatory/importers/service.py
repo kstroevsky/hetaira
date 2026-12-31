@@ -399,9 +399,9 @@ class ImportService:
         try:
             if import_run.platform in _TELEGRAM_PLATFORMS:
                 basis: TimeBasis = (
-                    telegram_time_basis(stored_path)
-                    if import_run.platform == "telegram"
-                    else "local"
+                    parser.time_basis(stored_path)
+                    if isinstance(parser, TelegramHTMLParser)
+                    else telegram_time_basis(stored_path)
                 )
                 self._check_time_basis(corpus.id, basis)
             conversation = self._conversation(

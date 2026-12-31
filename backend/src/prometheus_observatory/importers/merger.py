@@ -422,7 +422,12 @@ def _merge_time_basis(exports: list[ExportInput]) -> TimeBasis:
         path = Path(spec.path)
         try:
             platform = spec.platform or detect_export_platform(path)
-            if platform != "telegram" or telegram_time_basis(path) != "exact":
+            basis = (
+                telegram_time_basis(path)
+                if platform == "telegram"
+                else _HTML_PARSER.time_basis(path)
+            )
+            if basis != "exact":
                 return "local"
         except (
             ValueError,
@@ -687,11 +692,7 @@ class ExportMergeService:
                 meta = parser.metadata(path)
                 msg_map: dict[str, NormalizedMessage] = {}
                 dups = 0
-                messages = (
-                    parser.iter_messages(path, time_basis=time_basis)
-                    if isinstance(parser, TelegramParser)
-                    else parser.iter_messages(path)
-                )
+                messages = parser.iter_messages(path, time_basis=time_basis)
                 for msg in messages:
                     for att in msg.attachments:
                         if not isinstance(att.path, str):
