@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
+from typing import Any
 
-from sqlalchemy import delete, or_, select, union
+from sqlalchemy import JSON, delete, or_, select, union
 from sqlalchemy.orm import Session
 
+from .database import Base
 from .models import (
     ChatDictionaryEntry,
     ClaimChallengePacket,
@@ -25,6 +28,7 @@ from .models import (
     Message,
     MultiplexPairEdge,
     MultiplexRoleSignature,
+    Participant,
     ParticipantIdentity,
     PersonConsent,
     PersonCorrection,
@@ -69,6 +73,32 @@ from .models import (
     TraitResult,
 )
 
+# Message-level census and source/identity rows stay after purge_person.
+_JSON_SCRUB_SKIP_TABLES = frozenset(
+    {
+        "person_message_facts",
+        "snapshot_tone_facts",
+        "snapshot_sign_uses",
+        "lab_message_facts",
+        "snapshot_voice_facts",
+        "snapshot_irony_pairs",
+        "snapshot_frame_facts",
+        "snapshot_reply_opportunities",
+        "snapshot_talk_shapes",
+        "snapshot_lemma_shift",
+        "snapshot_reaction_cascades",
+        "snapshot_reaction_events",
+        "snapshot_message_facts",
+        "participants",
+        "participant_identities",
+        "messages",
+        "conversations",
+        "message_revisions",
+        "snapshot_message_revisions",
+        "snapshot_message_observations",
+    }
+)
+
 
 def _participant_ids(session: Session, external_ids: Collection[str]) -> list[str]:
     ids = sorted(external_ids)
@@ -86,6 +116,122 @@ def _participant_ids(session: Session, external_ids: Collection[str]) -> list[st
 
 def _delete_where(session: Session, model: type, *clauses: object) -> None:
     session.execute(delete(model).where(*clauses).execution_options(synchronize_session=False))
+
+
+def _decode_json(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+        if isinstance(decoded, (dict, list)):
+            return decoded
+    return value
+
+
+def _scrub_person_ids(value: Any, banned: set[str]) -> Any:
+    if isinstance(value, dict):
+        cleaned: dict[Any, Any] = {}
+        for key, item in value.items():
+            if isinstance(key, str) and key in banned:
+                continue
+            cleaned[key] = _scrub_person_ids(item, banned)
+        return cleaned
+    if isinstance(value, list):
+        cleaned_list: list[Any] = []
+        for item in value:
+            if isinstance(item, str) and item in banned:
+                continue
+            cleaned_list.append(_scrub_person_ids(item, banned))
+        return cleaned_list
+    if isinstance(value, str) and value in banned:
+        return None
+    return value
+
+
+def _refresh_adopter_counts(evidence: dict[str, Any]) -> None:
+    adopters = evidence.get("adopters")
+    if isinstance(adopters, list):
+        evidence["adopter_count"] = len(adopters)
+        if "n_adopters" in evidence:
+            evidence["n_adopters"] = len(adopters)
+    for key in ("first_adopters", "adopter_ids"):
+        values = evidence.get(key)
+        if isinstance(values, list) and f"{key}_count" in evidence:
+            evidence[f"{key}_count"] = len(values)
+
+
+def _corpus_ids_for_participants(session: Session, participant_ids: list[str]) -> list[str]:
+    if not participant_ids:
+        return []
+    return list(
+        session.scalars(
+            select(Participant.corpus_id)
+            .where(Participant.id.in_(participant_ids))
+            .distinct()
+            .order_by(Participant.corpus_id)
+        )
+    )
+
+
+def _json_columns(table: Any) -> list[Any]:
+    return [column for column in table.c if isinstance(column.type, JSON)]
+
+
+def _strip_purged_json_refs(session: Session, participant_ids: list[str]) -> None:
+    banned = set(participant_ids)
+    if not banned:
+        return
+    corpus_ids = _corpus_ids_for_participants(session, participant_ids)
+    if not corpus_ids:
+        return
+    session.flush()
+    for table in Base.metadata.sorted_tables:
+        if table.name in _JSON_SCRUB_SKIP_TABLES or "corpus_id" not in table.c:
+            continue
+        json_columns = _json_columns(table)
+        pk_columns = list(table.primary_key.columns)
+        if not json_columns or not pk_columns:
+            continue
+        rows = session.execute(select(table).where(table.c.corpus_id.in_(corpus_ids))).mappings()
+        for row in rows:
+            updates: dict[str, Any] = {}
+            drop_row = False
+            for column in json_columns:
+                original = row[column.name]
+                if original is None:
+                    continue
+                decoded = _decode_json(original)
+                scrubbed = _scrub_person_ids(decoded, banned)
+                if (
+                    table.name == "culture_phrase_lineages"
+                    and column.name == "evidence"
+                    and isinstance(scrubbed, dict)
+                ):
+                    scrubbed = dict(scrubbed)
+                    _refresh_adopter_counts(scrubbed)
+                if table.name == "profile_alias_discoveries" and column.name == "speaker_ids":
+                    speakers = list(scrubbed) if isinstance(scrubbed, list) else []
+                    if not speakers:
+                        drop_row = True
+                        break
+                    scrubbed = speakers
+                if scrubbed != decoded:
+                    updates[column.name] = scrubbed
+            pk_filter = [table.c[column.name] == row[column.name] for column in pk_columns]
+            if drop_row:
+                session.execute(
+                    delete(table).where(*pk_filter).execution_options(synchronize_session=False)
+                )
+                continue
+            if updates:
+                session.execute(
+                    table.update()
+                    .where(*pk_filter)
+                    .values(**updates)
+                    .execution_options(synchronize_session=False)
+                )
+    session.flush()
 
 
 def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> None:
@@ -169,6 +315,12 @@ def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> N
     _delete_where(session, PsychDayObservable, PsychDayObservable.participant_id.in_(person))
     _delete_where(session, PsychDensityParam, PsychDensityParam.participant_id.in_(person))
     _delete_where(session, PsychCapsSignature, PsychCapsSignature.participant_id.in_(person))
+    _delete_where(
+        session,
+        PsychCapsSignature,
+        PsychCapsSignature.situation_kind == "partner",
+        PsychCapsSignature.situation_key.in_(person),
+    )
     _delete_where(session, PsychIpcPerson, PsychIpcPerson.participant_id.in_(person))
     _delete_where(
         session,
@@ -259,6 +411,7 @@ def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> N
         CulturePhraseLineage,
         CulturePhraseLineage.origin_participant_id.in_(person),
     )
+    _strip_purged_json_refs(session, person)
     packet_ids = list(
         session.scalars(
             select(ClaimChallengePacket.id).where(ClaimChallengePacket.participant_id.in_(person))

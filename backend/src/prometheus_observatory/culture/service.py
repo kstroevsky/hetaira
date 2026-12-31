@@ -197,6 +197,16 @@ def list_phrase_lineages(
             origin = None
         evidence["adopters"] = adopters
         evidence["adopter_count"] = len(adopters)
+        if "n_adopters" in evidence:
+            evidence["n_adopters"] = len(adopters)
+        for key in ("first_adopters", "adopter_ids"):
+            values = evidence.get(key)
+            if isinstance(values, list):
+                evidence[key] = [
+                    person
+                    for person in values
+                    if person_visible(person, hidden, live)
+                ]
         output.append(
             {
                 "id": row.id,

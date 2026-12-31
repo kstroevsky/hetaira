@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from .person_profiles.fact_extract import DOMAINS
 
@@ -32,7 +32,7 @@ class ProfileRunCreate(StrictRequest):
 
 
 class ProfileSettingsUpdate(StrictRequest):
-    profile_off: bool | None = None
+    profile_off: StrictBool | None = None
     local_portrait_llm: bool | None = None
 
     @model_validator(mode="after")

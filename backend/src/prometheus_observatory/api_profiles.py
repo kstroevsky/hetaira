@@ -36,7 +36,6 @@ from .models import (
     ProfileCommunityAttribute,
     ProfileDisambiguationQueue,
     ProfileFactReconciliationLink,
-    ProfileFactRun,
     ProfileNilCluster,
     ProfilePeerFactClaim,
     ProfileSelfFactClaim,
@@ -288,17 +287,6 @@ def _hidden_person_ids(session: Session, corpus_id: str, snapshot_id: str) -> se
         )
     }
     return off | reserved
-
-
-def _latest_fact_run(session: Session, corpus_id: str, snapshot_id: str) -> ProfileFactRun | None:
-    return session.execute(
-        select(ProfileFactRun)
-        .where(
-            ProfileFactRun.corpus_id == corpus_id,
-            ProfileFactRun.snapshot_id == snapshot_id,
-        )
-        .order_by(ProfileFactRun.created_at.desc(), ProfileFactRun.id.desc())
-    ).scalars().first()
 
 
 def _run_payload(run: PersonProfileRun) -> dict[str, Any]:
@@ -1262,7 +1250,7 @@ def _run_multiplex_engine(
     except ImportError as error:
         raise HTTPException(409, "multiplex_engine_unavailable") from error
     runner = None
-    for name in ("run_multiplex", "run_multiplex_graph", "compute_multiplex"):
+    for name in ("build_multiplex", "run_multiplex", "run_multiplex_graph", "compute_multiplex"):
         candidate = getattr(multiplex_mod, name, None)
         if callable(candidate):
             runner = candidate

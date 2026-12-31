@@ -121,9 +121,11 @@ def profile_off_ids(session: Session, corpus_id: str) -> set[str]:
 
 
 def live_participant_ids(session: Session, corpus_id: str) -> set[str]:
-    return set(
+    hidden = hidden_person_ids(session, corpus_id)
+    live = set(
         session.scalars(select(Participant.id).where(Participant.corpus_id == corpus_id))
     )
+    return live - hidden
 
 
 def hidden_person_ids(session: Session, corpus_id: str) -> set[str]:

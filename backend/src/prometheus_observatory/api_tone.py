@@ -87,7 +87,9 @@ from .tone.voice import snapshot_irony_pairs, snapshot_voice_facts
 
 router = APIRouter(prefix="/api", tags=["tone"])
 
-_RANKING_KEYS = frozenset({"sort", "order", "rank", "ranking", "order_by", "sort_by"})
+_RANKING_KEYS = frozenset(
+    {"sort", "order", "rank", "ranking", "order_by", "sort_by", "rank_by"}
+)
 _RANKING_VALUES = frozenset({"person", "people", "participant", "sender"})
 _NOT_FOUND_MARKERS = (
     "not found",
@@ -112,6 +114,8 @@ def _refuse_person_ranking(request: Request) -> None:
     for key, value in request.query_params.multi_items():
         folded_key = key.casefold()
         folded_val = value.casefold()
+        if folded_key == "rank_by":
+            raise HTTPException(422, "sort=person is refused")
         if folded_key in _RANKING_KEYS and (
             folded_val in _RANKING_VALUES or "person" in folded_val
         ):
