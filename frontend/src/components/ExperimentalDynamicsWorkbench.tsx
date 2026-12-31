@@ -26,7 +26,13 @@ const LABEL = 'Экспериментальные модели'
 /** The method's own floor: below it a pair gets no estimate. */
 const NEEDED = 20
 
-export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }) {
+export function ExperimentalDynamicsWorkbench({
+  corpusId,
+  onOpenHowWeSpeak,
+}: {
+  corpusId: string
+  onOpenHowWeSpeak?: () => void
+}) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: ['experimental-dynamics', corpusId],
@@ -62,6 +68,13 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
       >
         <MethodError error={build.error} />
         <AnalysisPreflight corpusId={corpusId} runType="experimental-information-affect" />
+        {onOpenHowWeSpeak ? (
+          <p>
+            <button type="button" className="ov-link" onClick={onOpenHowWeSpeak}>
+              Открыть «Обзор → Как мы говорим»
+            </button>
+          </p>
+        ) : null}
       </MethodEmpty>
     )
   if (!query.data || !information)
@@ -163,6 +176,14 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
             ? 'Этот артефакт посчитан старым словарным способом. Трёхзначные оценки «Тональность» и «Напряжение» больше не показываются.'
             : 'Словарные оценки тональности и напряжения больше не считаются.'}{' '}
           Как люди говорят в этом чате, смотрите в «Обзор → Как мы говорим».
+          {onOpenHowWeSpeak ? (
+            <>
+              {' '}
+              <button type="button" className="ov-link" onClick={onOpenHowWeSpeak}>
+                Открыть «Обзор → Как мы говорим»
+              </button>
+            </>
+          ) : null}
         </NotAvailable>
         <MethodSection
           rule={false}

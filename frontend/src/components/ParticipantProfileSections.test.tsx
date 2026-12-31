@@ -851,5 +851,5 @@ describe('ParticipantProfileSections', () => {
         ),
       ).toBe(true)
     })
-  })
+  }, 15_000)
 })

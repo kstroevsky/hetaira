@@ -67,6 +67,11 @@ const loadNetworkSequence = () => import('./components/NetworkSequenceWorkbench'
 const loadStatisticalSynthesis = () => import('./components/StatisticalSynthesisWorkbench')
 const loadExperimentalDynamics = () => import('./components/ExperimentalDynamicsWorkbench')
 const loadInteractionDynamics = () => import('./components/InteractionDynamicsWorkbench')
+const loadHowWeSpeak = () => import('./components/HowWeSpeak')
+const loadParticipantProfileSections = () => import('./components/ParticipantProfileSections')
+const loadChallengePacketPanel = () => import('./components/ChallengePacketPanel')
+const loadExperimentalLabWorkbench = () => import('./components/ExperimentalLabWorkbench')
+const loadCommunityFrontierPanels = () => import('./components/CommunityFrontierPanels')
 
 export const LazyRelationshipAtlasView = lazyNamed(loadRelationshipAtlas, 'RelationshipAtlasView')
 export const LazyIdeaHistoryView = lazyNamed(loadIdeaHistory, 'IdeaHistoryView')
@@ -110,6 +115,20 @@ export const LazyExperimentalDynamicsWorkbench = lazyNamed(
 export const LazyInteractionDynamicsWorkbench = lazyNamed(
   loadInteractionDynamics,
   'InteractionDynamicsWorkbench',
+)
+export const LazyHowWeSpeak = lazyNamed(loadHowWeSpeak, 'HowWeSpeak')
+export const LazyParticipantProfileSections = lazyNamed(
+  loadParticipantProfileSections,
+  'ParticipantProfileSections',
+)
+export const LazyChallengePacketPanel = lazyNamed(loadChallengePacketPanel, 'ChallengePacketPanel')
+export const LazyExperimentalLabWorkbench = lazyNamed(
+  loadExperimentalLabWorkbench,
+  'ExperimentalLabWorkbench',
+)
+export const LazyCommunityFrontierPanels = lazyNamed(
+  loadCommunityFrontierPanels,
+  'CommunityFrontierPanels',
 )
 
 const NAV_CHUNK_LOADERS: Record<string, () => Promise<unknown>> = {

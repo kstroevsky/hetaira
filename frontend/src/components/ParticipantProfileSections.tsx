@@ -47,6 +47,11 @@ type ParticipantProfileSectionsProps = {
   participantId: string
   snapshotId: string
   onOpenSourceAnchor?: (link: SourceDeepLink) => void
+  onChallengeClaim?: (claimId: string) => void
+}
+
+function backendClaimId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
 type ProfileTab = 'habits' | 'facts' | 'portrait' | 'psych'
@@ -180,6 +185,7 @@ function FindingBlock({
   corpusId,
   snapshotId,
   onOpenSourceAnchor,
+  onChallengeClaim,
 }: {
   title: string
   empty: string
@@ -187,23 +193,36 @@ function FindingBlock({
   corpusId: string
   snapshotId: string
   onOpenSourceAnchor?: (link: SourceDeepLink) => void
+  onChallengeClaim?: (claimId: string) => void
 }) {
   return (
     <>
       <h5>{title}</h5>
       {rows.length === 0 ? <p className="ov-note">{empty}</p> : null}
       <ul>
-        {rows.map((row) => (
-          <li key={row.id}>
-            {row.subject_key}: {row.state === 'little_data' ? 'мало данных' : row.state}
-            <SpanBadges
-              corpusId={corpusId}
-              snapshotId={snapshotId}
-              spans={spansOf(row.evidence)}
-              onOpenSourceAnchor={onOpenSourceAnchor}
-            />
-          </li>
-        ))}
+        {rows.map((row) => {
+          const claimId = backendClaimId(row.id)
+          return (
+            <li key={row.id}>
+              {row.subject_key}: {row.state === 'little_data' ? 'мало данных' : row.state}
+              <SpanBadges
+                corpusId={corpusId}
+                snapshotId={snapshotId}
+                spans={spansOf(row.evidence)}
+                onOpenSourceAnchor={onOpenSourceAnchor}
+              />
+              {claimId && onChallengeClaim ? (
+                <button
+                  type="button"
+                  className="vw-btn sm"
+                  onClick={() => onChallengeClaim(claimId)}
+                >
+                  Оспорить этот вывод
+                </button>
+              ) : null}
+            </li>
+          )
+        })}
       </ul>
     </>
   )
@@ -303,6 +322,7 @@ export function ParticipantProfileSections({
   participantId,
   snapshotId,
   onOpenSourceAnchor,
+  onChallengeClaim,
 }: ParticipantProfileSectionsProps) {
   const queryClient = useQueryClient()
   const scope = `${corpusId}:${participantId}:${snapshotId}`
@@ -770,6 +790,7 @@ export function ParticipantProfileSections({
                 corpusId={corpusId}
                 snapshotId={snapshotId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
+                onChallengeClaim={onChallengeClaim}
               />
               <FindingBlock
                 title="Шутки по знакам чата"
@@ -778,6 +799,7 @@ export function ParticipantProfileSections({
                 corpusId={corpusId}
                 snapshotId={snapshotId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
+                onChallengeClaim={onChallengeClaim}
               />
               <FindingBlock
                 title="Темы"
@@ -786,6 +808,7 @@ export function ParticipantProfileSections({
                 corpusId={corpusId}
                 snapshotId={snapshotId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
+                onChallengeClaim={onChallengeClaim}
               />
               <FindingBlock
                 title="Ситуации «если — тогда»"
@@ -794,6 +817,7 @@ export function ParticipantProfileSections({
                 corpusId={corpusId}
                 snapshotId={snapshotId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
+                onChallengeClaim={onChallengeClaim}
               />
               <FindingBlock
                 title="Пары"
@@ -802,6 +826,7 @@ export function ParticipantProfileSections({
                 corpusId={corpusId}
                 snapshotId={snapshotId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
+                onChallengeClaim={onChallengeClaim}
               />
               <h5>В этом чате</h5>
               <ul>
@@ -907,6 +932,15 @@ export function ParticipantProfileSections({
                       >
                         Подтвердить
                       </button>
+                      {backendClaimId(item.claim_id) && onChallengeClaim ? (
+                        <button
+                          type="button"
+                          className="vw-btn sm"
+                          onClick={() => onChallengeClaim(item.claim_id)}
+                        >
+                          Оспорить этот вывод
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="vw-btn sm"

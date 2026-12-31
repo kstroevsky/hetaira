@@ -395,6 +395,8 @@ function AppWorkspace() {
   const navModeRef = useRef<NavigationMode>(navMode)
   navModeRef.current = navMode
 
+  const [overviewPage, setOverviewPage] = useState<'community' | 'how-we-speak'>('community')
+  const [howWeSpeakRequest, setHowWeSpeakRequest] = useState(0)
   const [activeNav, setActiveNav] = useState(() => {
     if (initialDeepLink) return 'Корпусы'
     if (initialInvView.view === 'people') return 'Участники'
@@ -1836,6 +1838,10 @@ function AppWorkspace() {
   const handleNavChange = (nextNav: string) => {
     setOriginScope(null)
     setActiveNav(nextNav)
+    if (nextNav === 'Обзор') {
+      setOverviewPage('community')
+      setHowWeSpeakRequest(0)
+    }
     if (nextNav !== 'Корпусы') {
       setSearchActive(false)
       setFiltersOpen(false)
@@ -2263,6 +2269,12 @@ function AppWorkspace() {
               snapshotId={effectiveScopeSnapshotId || undefined}
               onOpenEvidence={openEvidence}
               onOpenGuide={handleOpenGuide}
+              page={overviewPage}
+              onPageChange={(next) => {
+                setOverviewPage(next)
+                if (next !== 'how-we-speak') setHowWeSpeakRequest(0)
+              }}
+              howWeSpeakRequest={howWeSpeakRequest}
             />
           </main>
         ) : activeNav === 'Участники' ? (
@@ -2570,7 +2582,25 @@ function AppWorkspace() {
           </LazyViewBoundary>
         ) : activeNav === 'Эксперименты' ? (
           <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
-          <LazyExperimentalDynamicsWorkbench corpusId={corpus.id} />
+          <LazyExperimentalDynamicsWorkbench
+            corpusId={corpus.id}
+            onOpenHowWeSpeak={() => {
+              setOverviewPage('how-we-speak')
+              setHowWeSpeakRequest((count) => count + 1)
+              setOriginScope(null)
+              setActiveNav('Обзор')
+              setActiveSourceLink(null)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'group',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  lens: selectedLens,
+                },
+                false,
+              )
+            }}
+          />
           </LazyViewBoundary>
         ) : (
           <main className="cs-page" data-part={corpusPart}>

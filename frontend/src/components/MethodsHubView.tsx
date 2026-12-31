@@ -2,10 +2,13 @@ import '../styles/guide.css'
 
 import { useQuery } from '@tanstack/react-query'
 import { HelpCircle } from 'lucide-react'
+import { useState } from 'react'
 
 import { fetchRecalculationStatus } from '../api/client'
+import { LazyCommunityFrontierPanels, LazyExperimentalLabWorkbench } from '../lazyViews'
 import { Figure } from './guide/parts'
 import { METHOD_GROUPS } from './Sidebar'
+import { LazyViewBoundary } from './ui/LazyViewBoundary'
 import { methodStatus, methodStatusTitle } from './ui/methodStatus'
 
 /** Which layer each method writes to; a layer reads only the layers above it. */
@@ -28,17 +31,60 @@ type MethodsHubViewProps = {
   onOpenGuide: () => void
 }
 
+type HubPage = 'map' | 'lab' | 'frontier'
+
 export function MethodsHubView({
   corpusId,
   snapshotId,
   onOpenMethod,
   onOpenGuide,
 }: MethodsHubViewProps) {
+  const [hubPage, setHubPage] = useState<HubPage>('map')
   const { data: status } = useQuery({
     queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
     queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
     enabled: Boolean(corpusId),
   })
+
+  if (hubPage === 'lab') {
+    return (
+      <div className="vw-page mt-page gd-page">
+        <div className="vw-main">
+          <p>
+            <button type="button" className="ov-link" onClick={() => setHubPage('map')}>
+              ← Методы и проверка
+            </button>
+          </p>
+          <p className="vw-chip">Выключено по умолчанию · нужно явное согласие</p>
+          <LazyViewBoundary resetKey={`${corpusId}:${snapshotId ?? 'latest'}:lab`}>
+            <LazyExperimentalLabWorkbench corpusId={corpusId} snapshotId={snapshotId} />
+          </LazyViewBoundary>
+        </div>
+      </div>
+    )
+  }
+
+  if (hubPage === 'frontier') {
+    return (
+      <div className="vw-page mt-page gd-page">
+        <div className="vw-main">
+          <p>
+            <button type="button" className="ov-link" onClick={() => setHubPage('map')}>
+              ← Методы и проверка
+            </button>
+          </p>
+          <h1>Упоминания, связи и культура чата</h1>
+          {snapshotId ? (
+            <LazyViewBoundary resetKey={`${corpusId}:${snapshotId}:frontier`}>
+              <LazyCommunityFrontierPanels corpusId={corpusId} snapshotId={snapshotId} />
+            </LazyViewBoundary>
+          ) : (
+            <p>Нужен снимок корпуса, чтобы открыть упоминания, связи и культуру чата.</p>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="vw-page mt-page gd-page">
@@ -80,6 +126,35 @@ export function MethodsHubView({
             </section>
           ))}
         </div>
+
+        <section className="gd-hub" aria-label="Дополнительные методы снимка">
+          <section aria-label="Экспериментальная лаборатория">
+            <h2>Экспериментальная лаборатория</h2>
+            <ul>
+              <li>
+                <button type="button" onClick={() => setHubPage('lab')}>
+                  <span>
+                    <b>Экспериментальная лаборатория</b>
+                    <small>Выключено по умолчанию. Сначала явное согласие, без скрытой загрузки данных.</small>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </section>
+          <section aria-label="Упоминания, связи и культура чата">
+            <h2>Упоминания, связи и культура чата</h2>
+            <ul>
+              <li>
+                <button type="button" onClick={() => setHubPage('frontier')}>
+                  <span>
+                    <b>Упоминания, связи и культура чата</b>
+                    <small>Уточнение упоминаний, пятислойный граф и память культуры с описательным ITS норм.</small>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </section>
+        </section>
 
         <div className="hx-key">
           <span className="hx-key-item">
