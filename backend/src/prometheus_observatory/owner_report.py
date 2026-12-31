@@ -28,7 +28,7 @@ from chat_rules import (
 )
 
 from .config import get_settings
-from .excluded_people import as_utc, list_excluded_ids
+from .excluded_people import as_utc, excluded_participants
 from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .models import (
     AttachmentRef,
@@ -41,7 +41,6 @@ from .models import (
     OwnerStep,
     Participant,
     ParticipantAccountLink,
-    ParticipantIdentity,
     ResponseRelation,
     SnapshotMessageObservation,
     SnapshotMessageRevision,
@@ -120,20 +119,6 @@ class OwnerAssistantInvalid(_OwnerAssistantError, ValueError):
 def profile_missing() -> OwnerAssistantConflict:
     return OwnerAssistantConflict(
         "assistant_profile_missing", "Сначала отметьте, кто вы в этом чате."
-    )
-
-
-def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
-    excluded = list_excluded_ids(session)
-    if not excluded:
-        return frozenset()
-    return frozenset(
-        session.scalars(
-            select(ParticipantIdentity.participant_id).where(
-                ParticipantIdentity.corpus_id == corpus_id,
-                ParticipantIdentity.external_id.in_(sorted(excluded)),
-            )
-        )
     )
 
 

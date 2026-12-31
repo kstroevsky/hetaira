@@ -38,7 +38,6 @@ import numpy as np
 from fastapi import Request, Response
 from sqlalchemy.orm import Session
 
-from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .models import CorpusSnapshot
 from .portraits import PortraitService
 from .read_cache import (
@@ -249,7 +248,7 @@ class FactsPackService:
             include_discourse=False,
             base_epoch=epochs.base,
         )
-        linked = active_linked_clusters(self.session, corpus_id, kinds=CONFIRMED_LINKS)
+        linked = portraits._linked_clusters(corpus_id)
         return encode_facts_pack(corpus_id, snapshot, ctx, linked), etag, snapshot
 
     def serve_pack(
@@ -281,11 +280,16 @@ class FactsPackService:
 
         cache_key = ("facts-pack-v3", db_cache_identity(self.session), etag_parts)
         l2_key = None if bypass else _hash_tokens("l2-v1", "facts-pack-v3", *etag_parts)
+
+        def _unchanged() -> bool:
+            return read_snapshot_epochs(self.session, corpus_id, snapshot).base == epochs.base
+
         l2_spec = CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
             bypass_cache=bypass,
             producer=dict,
+            verify_commit=_unchanged,
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
@@ -307,14 +311,14 @@ class FactsPackService:
                 include_discourse=False,
                 base_epoch=epochs.base,
             )
-            linked = active_linked_clusters(self.session, corpus_id, kinds=CONFIRMED_LINKS)
+            linked = portraits._linked_clusters(corpus_id)
             raw_bytes = encode_facts_pack(corpus_id, snapshot, ctx, linked)
             entry = _build_cached_entry_from_raw(raw_bytes)
             produced_fresh.append(entry)
             return entry
 
         def _verify_and_persist() -> bool:
-            ok = read_snapshot_epochs(self.session, corpus_id, snapshot).base == epochs.base
+            ok = _unchanged()
             if ok and l2_key is not None and produced_fresh:
                 _write_l2_entry(l2_spec, l2_key, produced_fresh[0])
             return ok

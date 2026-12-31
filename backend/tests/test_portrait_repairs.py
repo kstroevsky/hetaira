@@ -58,13 +58,14 @@ class Chat:
 
     def __init__(self) -> None:
         self.messages: list[dict[str, Any]] = []
+        self.start = T0
 
     def say(self, person: str, text: Any, *, reply_to: int | None = None, **extra: Any) -> int:
         ident = len(self.messages) + 1
         message = {
             "id": ident,
             "type": "message",
-            "date": (T0 + timedelta(minutes=ident)).isoformat(),
+            "date": (self.start + timedelta(minutes=ident)).isoformat(),
             "from": NAMES[person],
             "from_id": person,
             "text": text,

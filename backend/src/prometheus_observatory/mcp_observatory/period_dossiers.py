@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from chat_rules.messages import ChatMessage, order_key
 from chat_rules.questions import HOUR, is_question, question_state
 
+from ..excluded_people import excluded_participants
 from ..models import (
     Conversation,
     Message,
@@ -246,6 +247,7 @@ def load_question_index(session: Session, corpus_id: str, snapshot_id: str) -> Q
         )
         .execution_options(stream_results=True, yield_per=2000)
     )
+    hidden = excluded_participants(session, corpus_id)
     by_external: dict[tuple[str, str], str] = {}
     loaded: list[tuple[str, str | None, datetime, str, str | None, str | None, bool]] = []
     for (
@@ -259,6 +261,8 @@ def load_question_index(session: Session, corpus_id: str, snapshot_id: str) -> Q
         text,
         forwarded_from,
     ) in rows:
+        if sender_id in hidden:
+            sender_id = part_name = None
         moment = as_utc(sent_at)
         assert moment is not None
         by_external[(conversation_id, external_id or "")] = message_id

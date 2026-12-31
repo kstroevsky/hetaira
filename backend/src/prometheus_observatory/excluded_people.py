@@ -20,6 +20,8 @@ from .models import (
     ParticipantIdentity,
     new_id,
 )
+from .person_removal import purge_person
+from .read_cache import clear_all_read_caches
 
 NO_NUMBER = "У этого участника нет номера. Найдите его в архиве из JSON."
 CANNOT_VERIFY = "нельзя проверить"
@@ -55,6 +57,21 @@ def normalize_external_id(raw: str) -> str:
 
 def list_excluded_ids(session: Session) -> frozenset[str]:
     return frozenset(session.scalars(select(ExcludedPerson.external_id)))
+
+
+def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
+    """Participants of this archive who are on the exclusion list."""
+    excluded = list_excluded_ids(session)
+    if not excluded:
+        return frozenset()
+    return frozenset(
+        session.scalars(
+            select(ParticipantIdentity.participant_id).where(
+                ParticipantIdentity.corpus_id == corpus_id,
+                ParticipantIdentity.external_id.in_(sorted(excluded)),
+            )
+        )
+    )
 
 
 def excluded_after(session: Session, moment: datetime | None) -> bool:
@@ -94,6 +111,18 @@ class ExcludedPeopleService:
     def add(
         self, *, participant_id: str | None = None, external_id: str | None = None
     ) -> dict[str, Any]:
+        """Put a person on the list and take them out of what is stored, or change nothing."""
+        try:
+            result = self._add(participant_id=participant_id, external_id=external_id)
+            purge_person(self.session, {item["external_id"] for item in result["stored"]})
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+        clear_all_read_caches()
+        return result
+
+    def _add(self, *, participant_id: str | None, external_id: str | None) -> dict[str, Any]:
         if bool(participant_id) == bool(external_id):
             raise ExcludedPersonInvalid("Нужен participant_id или номер участника.")
         stored: list[dict[str, Any]] = []
@@ -121,7 +150,6 @@ class ExcludedPeopleService:
                 skipped.append(identity.external_id)
         if not numbered:
             raise ExcludedPersonInvalid(NO_NUMBER)
-        self.session.commit()
         return {"stored": stored, "skipped": skipped}
 
     def delete(self, person_id: str) -> None:
@@ -196,7 +224,7 @@ class ExcludedPeopleService:
             return _row_read(existing)
         row = ExcludedPerson(id=new_id(), external_id=external_id, checked_corpus_ids=[])
         self.session.add(row)
-        self.session.commit()
+        self.session.flush()
         return _row_read(row)
 
     def _linked_participant_ids(self, participant_id: str) -> set[str]:

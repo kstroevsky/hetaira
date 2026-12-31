@@ -36,6 +36,7 @@ from .models import (
 # Tables whose mutations invalidate each read-model epoch lane.
 _BASE_TABLES = frozenset(
     {
+        "excluded_people",
         "corpus_snapshots",
         "conversations",
         "participants",

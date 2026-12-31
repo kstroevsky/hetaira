@@ -32,6 +32,7 @@ from .atlas import (
     AtlasService,
     canonical_pair_key,
 )
+from .excluded_people import excluded_participants
 from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .investigations import (
     VALID_LENSES,
@@ -339,17 +340,7 @@ class PortraitService:
         return snap
 
     def _require_participant_exists(self, corpus_id: str, participant_id: str) -> str:
-        found = self.session.scalar(
-            select(Participant.id).where(
-                Participant.id == participant_id,
-                Participant.corpus_id == corpus_id,
-            )
-        )
-        if found is None:
-            raise InvestigationNotFoundError(
-                f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
-            )
-        return found
+        return self._require_participant(corpus_id, participant_id).id
 
     def _require_participant(self, corpus_id: str, participant_id: str) -> _LightPart:
         row = self.session.execute(
@@ -358,11 +349,17 @@ class PortraitService:
                 Participant.corpus_id == corpus_id,
             )
         ).one_or_none()
-        if row is None:
+        if row is None or row[0] in excluded_participants(self.session, corpus_id):
             raise InvestigationNotFoundError(
                 f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
             )
         return _LightPart(id=row[0], display_name=row[1])
+
+    def _linked_clusters(self, corpus_id: str) -> dict[str, set[str]]:
+        """Accounts of one person: links the user confirmed, without excluded accounts."""
+        hidden = excluded_participants(self.session, corpus_id)
+        clusters = active_linked_clusters(self.session, corpus_id, kinds=CONFIRMED_LINKS)
+        return {pid: accounts - hidden for pid, accounts in clusters.items() if pid not in hidden}
 
     def _load_revision_texts(self, revision_ids: set[str]) -> dict[str, str]:
         """Fetch MessageRevision.text ONLY for the small set of selected turn cards."""
@@ -394,7 +391,12 @@ class PortraitService:
             .where(Participant.corpus_id == corpus_id)
             .order_by(Participant.display_name.asc(), Participant.id.asc())
         ).all()
-        participants = [_LightPart(id=pid, display_name=name) for pid, name in part_rows]
+        # A message of an excluded person stays as a message of somebody who is not named.
+        hidden = excluded_participants(self.session, corpus_id)
+        hidden_message_ids: set[str] = set()
+        participants = [
+            _LightPart(id=pid, display_name=name) for pid, name in part_rows if pid not in hidden
+        ]
         part_by_id = {p.id: p for p in participants}
 
         conv_rows = self.session.execute(
@@ -468,6 +470,8 @@ class PortraitService:
                 if msg_type == "service":
                     continue
                 part = part_by_id.get(sender_id) if sender_id is not None else None
+                if sender_id in hidden:
+                    hidden_message_ids.add(msg_id)
                 conv_i = intern(conv_id)
                 sent_utc = _as_utc(sent_at)
                 msg_map[msg_id] = (
@@ -535,6 +539,8 @@ class PortraitService:
                 sent_utc = _as_utc(sent_at)
                 facts = compute_message_facts(sent_utc, rev_text or "", *own_words)
                 part = part_by_id.get(sender_id) if sender_id is not None else None
+                if sender_id in hidden:
+                    hidden_message_ids.add(msg_id)
                 conv_i = intern(conv_id)
                 msg_map[msg_id] = (
                     _LightMsg(
@@ -702,6 +708,8 @@ class PortraitService:
             "conv_titles": conv_titles,
             "participants": participants,
             "part_by_id": part_by_id,
+            "hidden_message_ids": hidden_message_ids,
+            "hidden_names": frozenset(name for pid, name in part_rows if pid in hidden),
             "edges": tuple(edges),
             "outgoing_by_msg": dict(outgoing_by_msg),
             "incoming_by_msg": dict(incoming_by_msg),
@@ -1196,8 +1204,12 @@ class PortraitService:
                 talks.append([])
             previous_at = sent_at
             talks[-1].append(mid)
-        texts = self._load_revision_texts({msg_map[mid][1].id for mid in ctx["ordered_ids"]})
+        hidden = ctx["hidden_message_ids"]
+        texts = self._load_revision_texts(
+            {msg_map[mid][1].id for mid in ctx["ordered_ids"] if mid not in hidden}
+        )
         names = {part.display_name for _msg, _rev, part in msg_map.values() if part is not None}
+        names |= ctx["hidden_names"]
         words = distinctive_words(
             [[texts.get(msg_map[mid][1].id, "") for mid in talk] for talk in talks],
             skip=frozenset(word.strip("().,").lower() for name in names for word in name.split()),
@@ -1327,6 +1339,7 @@ class PortraitService:
             .where(Participant.corpus_id == corpus_id)
             .order_by(Participant.display_name.asc(), Participant.id.asc())
         ).all()
+        hidden = excluded_participants(self.session, corpus_id)
         msg_counts: dict[str, int] = {}
         use_facts = ensure_snapshot_facts(
             self.session,
@@ -1393,9 +1406,7 @@ class PortraitService:
                 if subj_id:
                     claim_counts[subj_id] = int(cnt)
 
-        linked_clusters = active_linked_clusters(
-            self.session, corpus_id, kinds=CONFIRMED_LINKS
-        )
+        linked_clusters = self._linked_clusters(corpus_id)
         return {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
@@ -1409,6 +1420,7 @@ class PortraitService:
                     "live_claim_count": claim_counts.get(pid, 0),
                 }
                 for pid, name in part_rows
+                if pid not in hidden
             ],
         }
 
@@ -1687,9 +1699,7 @@ class PortraitService:
                 p_stats[tgt_part.id]["replies_received"] += 1
                 p_stats[tgt_part.id]["partners"].add(src_part.id)
 
-        linked_clusters = active_linked_clusters(
-            self.session, corpus_id, kinds=CONFIRMED_LINKS
-        )
+        linked_clusters = self._linked_clusters(corpus_id)
         participant_rows: list[dict[str, Any]] = []
         for st in p_stats.values():
             if st["messages_sent"] == 0 and st["replies_received"] == 0:
@@ -2506,9 +2516,7 @@ class PortraitService:
         outgoing_by_msg = ctx["outgoing_by_msg"]
         outcomes = ctx["reply_outcome_by_msg"]
 
-        linked_clusters = active_linked_clusters(
-            self.session, corpus_id, kinds=CONFIRMED_LINKS
-        )
+        linked_clusters = self._linked_clusters(corpus_id)
         cluster_ids = linked_clusters.get(participant.id, {participant.id})
         linked_accounts_count = max(len(cluster_ids) - 1, 0)
         using_cluster = bool(include_linked_accounts and linked_accounts_count > 0)
@@ -3062,9 +3070,9 @@ class PortraitService:
                 )
             partner_subject_ids = (
                 set(
-                    active_linked_clusters(
-                        self.session, corpus_id, kinds=CONFIRMED_LINKS
-                    ).get(verified_participant_id, {verified_participant_id})
+                    self._linked_clusters(corpus_id).get(
+                        verified_participant_id, {verified_participant_id}
+                    )
                 )
                 if include_linked_accounts
                 else {verified_participant_id}
@@ -3215,9 +3223,7 @@ class PortraitService:
         participant = ctx["part_by_id"].get(participant_id) or self._require_participant(
             corpus_id, participant_id
         )
-        linked_clusters = active_linked_clusters(
-            self.session, corpus_id, kinds=CONFIRMED_LINKS
-        )
+        linked_clusters = self._linked_clusters(corpus_id)
         subject_ids: set[str] = (
             set(linked_clusters.get(participant.id, {participant.id}))
             if include_linked_accounts
