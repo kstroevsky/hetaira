@@ -8,13 +8,267 @@ from sqlalchemy import delete, or_, select, union
 from sqlalchemy.orm import Session
 
 from .models import (
+    ChatDictionaryEntry,
+    ClaimChallengePacket,
+    ClaimChallengeReview,
     CorpusReadEpoch,
     CorpusSnapshot,
+    CulturePhraseLineage,
+    IdentityMergeCandidate,
+    LabArchetypeWeight,
+    LabBtScore,
+    LabClinicalWindow,
+    LabCognitiveIndicator,
+    LabCsdWindow,
+    LabRankEstimate,
+    LabSensitivityRow,
     Message,
+    MultiplexPairEdge,
+    MultiplexRoleSignature,
     ParticipantIdentity,
+    PersonConsent,
+    PersonCorrection,
+    PersonFinding,
+    PersonMeasure,
+    PersonProfileSettings,
+    PortraitTrial,
+    ProfileAliasBinding,
+    ProfileAliasDiscovery,
+    ProfileAliasPosterior,
+    ProfileCommunityAttribute,
+    ProfileDisambiguationQueue,
+    ProfileFactReconciliationLink,
+    ProfileFactReview,
+    ProfileMentionResolution,
+    ProfileNilCluster,
+    ProfilePeerFactClaim,
+    ProfileSelfFactClaim,
+    PsychCapsSignature,
+    PsychCopeAct,
+    PsychDayObservable,
+    PsychDensityParam,
+    PsychDiscourseCount,
+    PsychDiscourseHit,
+    PsychFrameAct,
+    PsychIdioDayState,
+    PsychIdioEdge,
+    PsychIdioLoop,
+    PsychIpcPair,
+    PsychIpcPerson,
+    PsychIpcTurn,
+    PsychJohariCell,
+    PsychLlmActCode,
+    PsychLoreTag,
+    PsychNarrativeEpisode,
+    PsychPairMeasure,
+    PsychQuestionnaire,
+    PsychTier2Lens,
+    ReactionGlossEntry,
     SnapshotMessageReactor,
     SnapshotReadCache,
+    TraitResult,
 )
+
+
+def _participant_ids(session: Session, external_ids: Collection[str]) -> list[str]:
+    ids = sorted(external_ids)
+    if not ids:
+        return []
+    return list(
+        session.scalars(
+            select(ParticipantIdentity.participant_id)
+            .where(ParticipantIdentity.external_id.in_(ids))
+            .distinct()
+            .order_by(ParticipantIdentity.participant_id)
+        )
+    )
+
+
+def _delete_where(session: Session, model: type, *clauses: object) -> None:
+    session.execute(delete(model).where(*clauses).execution_options(synchronize_session=False))
+
+
+def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> None:
+    """Drop derived person rows. Message-level census facts stay in place."""
+    if not participant_ids:
+        return
+    person = participant_ids
+    _delete_where(session, PersonMeasure, PersonMeasure.participant_id.in_(person))
+    _delete_where(
+        session,
+        PersonFinding,
+        or_(
+            PersonFinding.participant_id.in_(person),
+            PersonFinding.about_participant_id.in_(person),
+        ),
+    )
+    _delete_where(session, PersonProfileSettings, PersonProfileSettings.participant_id.in_(person))
+    _delete_where(session, PersonCorrection, PersonCorrection.participant_id.in_(person))
+    _delete_where(session, PortraitTrial, PortraitTrial.participant_id.in_(person))
+    self_ids = list(
+        session.scalars(
+            select(ProfileSelfFactClaim.id).where(
+                or_(
+                    ProfileSelfFactClaim.speaker_id.in_(person),
+                    ProfileSelfFactClaim.target_id.in_(person),
+                )
+            )
+        )
+    )
+    peer_ids = list(
+        session.scalars(
+            select(ProfilePeerFactClaim.id).where(
+                or_(
+                    ProfilePeerFactClaim.speaker_id.in_(person),
+                    ProfilePeerFactClaim.target_id.in_(person),
+                )
+            )
+        )
+    )
+    claim_ids = self_ids + peer_ids
+    if claim_ids:
+        _delete_where(session, ProfileFactReview, ProfileFactReview.claim_id.in_(claim_ids))
+    _delete_where(
+        session,
+        ProfileSelfFactClaim,
+        or_(
+            ProfileSelfFactClaim.speaker_id.in_(person),
+            ProfileSelfFactClaim.target_id.in_(person),
+        ),
+    )
+    _delete_where(
+        session,
+        ProfilePeerFactClaim,
+        or_(
+            ProfilePeerFactClaim.speaker_id.in_(person),
+            ProfilePeerFactClaim.target_id.in_(person),
+        ),
+    )
+    _delete_where(
+        session,
+        ProfileFactReconciliationLink,
+        ProfileFactReconciliationLink.target_id.in_(person),
+    )
+    _delete_where(session, ProfileAliasBinding, ProfileAliasBinding.participant_id.in_(person))
+    _delete_where(
+        session,
+        ProfileCommunityAttribute,
+        or_(
+            ProfileCommunityAttribute.participant_id.in_(person),
+            ProfileCommunityAttribute.about_participant_id.in_(person),
+        ),
+    )
+    consent_ids = list(
+        session.scalars(select(PersonConsent.id).where(PersonConsent.participant_id.in_(person)))
+    )
+    if consent_ids:
+        _delete_where(session, TraitResult, TraitResult.consent_id.in_(consent_ids))
+        _delete_where(session, PsychQuestionnaire, PsychQuestionnaire.consent_id.in_(consent_ids))
+    _delete_where(session, TraitResult, TraitResult.participant_id.in_(person))
+    _delete_where(session, PersonConsent, PersonConsent.participant_id.in_(person))
+    _delete_where(session, PsychDayObservable, PsychDayObservable.participant_id.in_(person))
+    _delete_where(session, PsychDensityParam, PsychDensityParam.participant_id.in_(person))
+    _delete_where(session, PsychCapsSignature, PsychCapsSignature.participant_id.in_(person))
+    _delete_where(session, PsychIpcPerson, PsychIpcPerson.participant_id.in_(person))
+    _delete_where(
+        session,
+        PsychIpcPair,
+        or_(PsychIpcPair.participant_id.in_(person), PsychIpcPair.partner_id.in_(person)),
+    )
+    _delete_where(session, PsychDiscourseHit, PsychDiscourseHit.participant_id.in_(person))
+    _delete_where(session, PsychDiscourseCount, PsychDiscourseCount.participant_id.in_(person))
+    _delete_where(
+        session,
+        PsychPairMeasure,
+        or_(
+            PsychPairMeasure.participant_id.in_(person),
+            PsychPairMeasure.partner_id.in_(person),
+        ),
+    )
+    _delete_where(session, PsychLlmActCode, PsychLlmActCode.participant_id.in_(person))
+    _delete_where(session, PsychTier2Lens, PsychTier2Lens.participant_id.in_(person))
+    _delete_where(session, PsychLoreTag, PsychLoreTag.participant_id.in_(person))
+    _delete_where(session, PsychQuestionnaire, PsychQuestionnaire.participant_id.in_(person))
+    _delete_where(session, LabClinicalWindow, LabClinicalWindow.participant_id.in_(person))
+    _delete_where(session, LabCognitiveIndicator, LabCognitiveIndicator.participant_id.in_(person))
+    _delete_where(session, LabSensitivityRow, LabSensitivityRow.participant_id.in_(person))
+    _delete_where(session, LabRankEstimate, LabRankEstimate.participant_id.in_(person))
+    _delete_where(session, LabCsdWindow, LabCsdWindow.participant_id.in_(person))
+    _delete_where(session, LabBtScore, LabBtScore.participant_id.in_(person))
+    _delete_where(session, LabArchetypeWeight, LabArchetypeWeight.participant_id.in_(person))
+    _delete_where(
+        session,
+        ProfileMentionResolution,
+        or_(
+            ProfileMentionResolution.speaker_id.in_(person),
+            ProfileMentionResolution.target_participant_id.in_(person),
+        ),
+    )
+    _delete_where(
+        session,
+        ProfileAliasPosterior,
+        or_(
+            ProfileAliasPosterior.speaker_id.in_(person),
+            ProfileAliasPosterior.candidate_id.in_(person),
+        ),
+    )
+    _delete_where(
+        session,
+        ProfileAliasDiscovery,
+        ProfileAliasDiscovery.proposed_participant_id.in_(person),
+    )
+    _delete_where(session, ProfileNilCluster, ProfileNilCluster.speaker_id.in_(person))
+    _delete_where(
+        session,
+        IdentityMergeCandidate,
+        or_(
+            IdentityMergeCandidate.participant_a_id.in_(person),
+            IdentityMergeCandidate.participant_b_id.in_(person),
+        ),
+    )
+    _delete_where(
+        session,
+        ProfileDisambiguationQueue,
+        or_(
+            ProfileDisambiguationQueue.speaker_id.in_(person),
+            ProfileDisambiguationQueue.decided_target_id.in_(person),
+        ),
+    )
+    _delete_where(session, PsychIdioDayState, PsychIdioDayState.participant_id.in_(person))
+    _delete_where(session, PsychIdioEdge, PsychIdioEdge.participant_id.in_(person))
+    _delete_where(session, PsychIdioLoop, PsychIdioLoop.participant_id.in_(person))
+    _delete_where(session, PsychNarrativeEpisode, PsychNarrativeEpisode.participant_id.in_(person))
+    _delete_where(session, PsychCopeAct, PsychCopeAct.participant_id.in_(person))
+    _delete_where(session, PsychFrameAct, PsychFrameAct.participant_id.in_(person))
+    _delete_where(session, PsychJohariCell, PsychJohariCell.participant_id.in_(person))
+    _delete_where(
+        session,
+        PsychIpcTurn,
+        or_(PsychIpcTurn.participant_id.in_(person), PsychIpcTurn.partner_id.in_(person)),
+    )
+    _delete_where(
+        session,
+        MultiplexPairEdge,
+        or_(MultiplexPairEdge.src_id.in_(person), MultiplexPairEdge.dst_id.in_(person)),
+    )
+    _delete_where(
+        session, MultiplexRoleSignature, MultiplexRoleSignature.participant_id.in_(person)
+    )
+    _delete_where(
+        session,
+        CulturePhraseLineage,
+        CulturePhraseLineage.origin_participant_id.in_(person),
+    )
+    packet_ids = list(
+        session.scalars(
+            select(ClaimChallengePacket.id).where(ClaimChallengePacket.participant_id.in_(person))
+        )
+    )
+    if packet_ids:
+        _delete_where(session, ClaimChallengeReview, ClaimChallengeReview.packet_id.in_(packet_ids))
+        _delete_where(session, ClaimChallengePacket, ClaimChallengePacket.id.in_(packet_ids))
+    _delete_where(session, ChatDictionaryEntry, ChatDictionaryEntry.participant_id.in_(person))
+    _delete_where(session, ReactionGlossEntry, ReactionGlossEntry.participant_id.in_(person))
 
 
 def purge_person(session: Session, external_ids: Collection[str]) -> None:
@@ -56,6 +310,7 @@ def purge_person(session: Session, external_ids: Collection[str]) -> None:
         .where(or_(reacted, SnapshotMessageReactor.message_id.in_(own_messages)))
         .execution_options(synchronize_session=False)
     )
+    _purge_person_scoped_rows(session, _participant_ids(session, ids))
     from .snapshot_reactors import refresh_reactor_counts
 
     for snapshot_id in affected_snapshots:

@@ -640,9 +640,7 @@ class AnalysisExecutionAttempt(Base, Timestamped):
     logical_specification_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )
-    output_content_hash: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, index=True
-    )
+    output_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     output_object_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
     replay_comparison: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     run: Mapped[AnalysisRun] = relationship()
@@ -991,9 +989,7 @@ class ReferencePromotionManifest(Base, Timestamped):
     analysis_run_id: Mapped[str] = mapped_column(
         ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
     )
-    evaluation_version: Mapped[str] = mapped_column(
-        String(40), default="reference-promotion@0.1.0"
-    )
+    evaluation_version: Mapped[str] = mapped_column(String(40), default="reference-promotion@0.1.0")
     split_policy_ids: Mapped[list[str]] = mapped_column(JSON)
     development_population_hash: Mapped[str] = mapped_column(String(64), index=True)
     heldout_population_hash: Mapped[str] = mapped_column(String(64), index=True)
@@ -1323,9 +1319,7 @@ class OutcomeEvent(Base, Timestamped):
     alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     __table_args__ = (
-        UniqueConstraint(
-            "outcome_object_id", "sequence", name="uq_outcome_event_sequence"
-        ),
+        UniqueConstraint("outcome_object_id", "sequence", name="uq_outcome_event_sequence"),
     )
 
 
@@ -1355,9 +1349,7 @@ class EpisodeGoal(Base, Timestamped):
     evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    __table_args__ = (
-        UniqueConstraint("episode_id", "sequence", name="uq_episode_goal_sequence"),
-    )
+    __table_args__ = (UniqueConstraint("episode_id", "sequence", name="uq_episode_goal_sequence"),)
 
 
 class KnowledgeEvent(Base, Timestamped):
@@ -1561,9 +1553,7 @@ class MessageFeature(Base, Timestamped):
         String(32), default="UNKNOWN", index=True
     )
     fit_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
-    fit_availability_status: Mapped[str] = mapped_column(
-        String(32), default="UNKNOWN", index=True
-    )
+    fit_availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
     available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
     support_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1613,9 +1603,7 @@ class FeatureSetManifest(Base, Timestamped):
         String(32), default="UNKNOWN", index=True
     )
     max_fit_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    fit_availability_status: Mapped[str] = mapped_column(
-        String(32), default="UNKNOWN", index=True
-    )
+    fit_availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
     available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
     support_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -2504,9 +2492,7 @@ class SnapshotReadCache(Base):
 
     __tablename__ = "snapshot_read_cache"
     cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    corpus_id: Mapped[str] = mapped_column(
-        ForeignKey("corpora.id", ondelete="CASCADE"), index=True
-    )
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
     snapshot_id: Mapped[str] = mapped_column(
         ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
     )
@@ -2815,10 +2801,7 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
                 "started_at",
                 "environment_policy",
             )
-            if any(
-                state.attrs[field].history.has_changes()
-                for field in immutable_attempt_fields
-            ):
+            if any(state.attrs[field].history.has_changes() for field in immutable_attempt_fields):
                 raise ValueError(
                     "AnalysisExecutionAttempt execution identity is immutable; "
                     "create a new attempt instead"
@@ -2843,4 +2826,89 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
 
 # Register automatic monotonic corpus_read_epochs session listeners whenever ORM models load.
 from . import read_epochs as _read_epochs  # noqa: E402,F401
-from .models_tone import SnapshotReactionEvent as SnapshotReactionEvent  # noqa: E402,F401
+from .models_profiles import (  # noqa: E402,F401
+    CorpusVisibilityPolicy,
+    ExperimentalLabRun,
+    ExperimentalLabSettings,
+    IdentityMergeCandidate,
+    LabArchetype,
+    LabArchetypeWeight,
+    LabBtScore,
+    LabClinicalWindow,
+    LabCognitiveIndicator,
+    LabCsdWindow,
+    LabMessageFact,
+    LabRankEstimate,
+    LabSensitivityRow,
+    MultiplexPairEdge,
+    MultiplexRoleSignature,
+    PersonConsent,
+    PersonCorrection,
+    PersonFinding,
+    PersonMeasure,
+    PersonMessageFact,
+    PersonProfileRun,
+    PersonProfileSettings,
+    PortraitTrial,
+    ProfileAliasBinding,
+    ProfileAliasDiscovery,
+    ProfileAliasPosterior,
+    ProfileCommunityAttribute,
+    ProfileDisambiguationQueue,
+    ProfileFactReconciliationLink,
+    ProfileFactReview,
+    ProfileFactRun,
+    ProfileMentionResolution,
+    ProfileNilCluster,
+    ProfilePeerFactClaim,
+    ProfileSelfFactClaim,
+    PsychCapsSignature,
+    PsychCopeAct,
+    PsychDayObservable,
+    PsychDensityParam,
+    PsychDiscourseCount,
+    PsychDiscourseHit,
+    PsychFrameAct,
+    PsychIdioDayState,
+    PsychIdioEdge,
+    PsychIdioLoop,
+    PsychIpcPair,
+    PsychIpcPerson,
+    PsychIpcTurn,
+    PsychJohariCell,
+    PsychLexiconManifest,
+    PsychLlmActCode,
+    PsychLoreTag,
+    PsychNarrativeEpisode,
+    PsychPairMeasure,
+    PsychQuestionnaire,
+    PsychRun,
+    PsychSettings,
+    PsychTier2Lens,
+    SignedTriadDiagnostic,
+    TraitResult,
+)
+from .models_shared import (  # noqa: E402,F401
+    ClaimChallengePacket,
+    ClaimChallengeReview,
+    ComputeWatermark,
+    CultureItsResult,
+    CultureLoreMoment,
+    CultureNormEvent,
+    CulturePhraseLineage,
+    LlmJobQueue,
+)
+from .models_tone import (  # noqa: E402,F401
+    ChatDictionaryEntry,
+    ReactionGlossEntry,
+    SnapshotFrameFact,
+    SnapshotIronyPair,
+    SnapshotLemmaShift,
+    SnapshotReactionCascade,
+    SnapshotReactionEvent,
+    SnapshotReplyOpportunity,
+    SnapshotSignUse,
+    SnapshotTalkShape,
+    SnapshotToneFact,
+    SnapshotVoiceFact,
+)

@@ -751,6 +751,17 @@ class CorpusSliceService:
                 ("snapshot_message_facts", "snapshot_id", snapshot_ids),
                 ("snapshot_message_reactors", "snapshot_id", snapshot_ids),
                 ("snapshot_reaction_events", "snapshot_id", snapshot_ids),
+                ("snapshot_tone_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_sign_uses", "snapshot_id", snapshot_ids),
+                ("person_message_facts", "snapshot_id", snapshot_ids),
+                ("lab_message_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_voice_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_irony_pairs", "snapshot_id", snapshot_ids),
+                ("snapshot_frame_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_reply_opportunities", "snapshot_id", snapshot_ids),
+                ("snapshot_talk_shapes", "snapshot_id", snapshot_ids),
+                ("snapshot_lemma_shift", "snapshot_id", snapshot_ids),
+                ("snapshot_reaction_cascades", "snapshot_id", snapshot_ids),
             ):
                 aux_tbl = Base.metadata.tables.get(aux_name)
                 if aux_tbl is None or not target_ids or not conn_inspector.has_table(aux_name):
