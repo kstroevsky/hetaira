@@ -132,6 +132,9 @@ from .schemas import (
     CorpusUpdate,
     DependencyInvalidationCreate,
     DomainAnalysisRunSummaryRead,
+    EmbeddingIndexJobRead,
+    EmbeddingIndexTriggerCreate,
+    EmbeddingStatusRead,
     EpisodeGoalCreate,
     EvidenceSetCreate,
     ExecutionReplayComparisonCreate,
@@ -3789,6 +3792,10 @@ def local_semantic_search(
     payload: LocalSemanticSearchCreate,
     session: Session = Depends(get_session),
 ) -> LocalSemanticSearchResponseRead:
+    import httpx
+
+    from .mcp_observatory.embeddings import describe_local_model_error
+
     try:
         return LocalSemanticSearchResponseRead(
             **LocalSemanticService(session).semantic_search(
@@ -3797,12 +3804,89 @@ def local_semantic_search(
                 snapshot_id=payload.snapshot_id,
                 participant_id=payload.participant_id,
                 limit=payload.limit,
+                engine_mode=payload.engine_mode,
             )
         )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except (httpx.HTTPError, RuntimeError) as error:
+        raise HTTPException(
+            503, f"Поиск по смыслу не выполнен: {describe_local_model_error(error)}."
+        ) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/embeddings/status",
+    response_model=EmbeddingStatusRead,
+)
+def get_embedding_status(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> EmbeddingStatusRead:
+    try:
+        return EmbeddingStatusRead(
+            **LocalSemanticService(session).embedding_status(
+                corpus_id, snapshot_id=snapshot_id
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/embeddings/index",
+    status_code=202,
+    response_model=EmbeddingIndexJobRead,
+)
+def trigger_embedding_index(
+    corpus_id: str,
+    payload: EmbeddingIndexTriggerCreate | None = None,
+    session: Session = Depends(get_session),
+) -> EmbeddingIndexJobRead:
+    from .mcp_observatory.embeddings import EmbeddingJobConflictError
+
+    spec = payload or EmbeddingIndexTriggerCreate()
+    try:
+        return EmbeddingIndexJobRead(
+            **LocalSemanticService(session).trigger_embedding_index(
+                corpus_id,
+                snapshot_id=spec.snapshot_id,
+                batch_size=spec.batch_size,
+                sync=spec.sync,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except EmbeddingJobConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/embeddings/jobs/{job_id}",
+    response_model=EmbeddingIndexJobRead,
+)
+def get_embedding_job(
+    corpus_id: str,
+    job_id: str,
+    session: Session = Depends(get_session),
+) -> EmbeddingIndexJobRead:
+    try:
+        return EmbeddingIndexJobRead(
+            **LocalSemanticService(session).get_embedding_job(corpus_id, job_id)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get(

@@ -1,8 +1,8 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Radar, RefreshCw } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 
-import { runLocalSemanticSearch } from '../api/client'
+import { fetchEmbeddingStatus, runLocalSemanticSearch, triggerEmbeddingIndex } from '../api/client'
 import type {
   ArchiveSearchFacets,
   ArchiveSearchHit,
@@ -18,6 +18,7 @@ import {
 } from '../archiveSearchState'
 import { ArchiveMatchRibbon } from './search/ArchiveMatchRibbon'
 import { MeaningSearch } from './search/MeaningSearch'
+import { ModelIndexStatus } from './search/ModelIndexStatus'
 import { countRu, dateTimeRu, intRu } from './ui/formatRu'
 import { Fold } from './ui/MethodFrame'
 import { QuoteItem } from './ui/ReadingKit'
@@ -182,6 +183,22 @@ export function ArchiveSearchPanel({
     if (loading) setMeaningOpen(false)
   }
   const byMeaning = meaningOpen && Boolean(corpusId)
+  const queryClient = useQueryClient()
+  const modelStatusKey = ['embedding-status', corpusId, resolvedSnapshotId]
+  const modelStatus = useQuery({
+    queryKey: modelStatusKey,
+    enabled: byMeaning,
+    queryFn: ({ signal }) => fetchEmbeddingStatus(corpusId!, resolvedSnapshotId || null, signal),
+    refetchInterval: (query) => {
+      const job = query.state.data?.latest_job?.status
+      return job === 'queued' || job === 'running' ? 2000 : false
+    },
+  })
+  const readByModel = useMutation({
+    mutationFn: () => triggerEmbeddingIndex(corpusId!, { snapshot_id: resolvedSnapshotId || null }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: modelStatusKey }),
+  })
+  const modelReady = Boolean(modelStatus.data?.configured && modelStatus.data.complete)
   // Links and pins need the snapshot the hits came from, so results of another one are dropped.
   const meaningResult =
     meaningSearch.data?.snapshot_id === resolvedSnapshotId ? meaningSearch.data : undefined
@@ -277,7 +294,9 @@ export function ArchiveSearchPanel({
               </button>
             ))}
           </div>
-          <p className="ov-note">{WAYS.find((item) => item.way === way)?.how}</p>
+          <p className="ov-note">{way === 'meaning' && modelReady
+              ? 'Сравнит смысл с помощью локальной модели: найдёт и мысль, сказанную другими словами.'
+              : WAYS.find((item) => item.way === way)?.how}</p>
         </div>
 
         {isHistoricalSnapshot ? (
@@ -294,6 +313,14 @@ export function ArchiveSearchPanel({
 
         {byMeaning ? (
           <MeaningSearch
+            modelStatus={
+              <ModelIndexStatus
+                status={modelStatus.data ?? null}
+                starting={readByModel.isPending}
+                startError={readByModel.error}
+                onStart={() => readByModel.mutate()}
+              />
+            }
             inputRef={meaningInputRef}
             query={meaningQuery}
             onQueryChange={setMeaningQuery}

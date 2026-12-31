@@ -45,6 +45,13 @@ jobs:
         env:
           PROMETHEUS_DATABASE_URL: sqlite:////tmp/hetaira-migration.db
         run: alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini downgrade base && alembic -c backend/alembic.ini upgrade head
+      - name: PostgreSQL search, portrait and MCP parity
+        env:
+          # A database of its own: the replays below need an untouched one.
+          HETAIRA_POSTGRES_TEST_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_pg_parity
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres hetaira_pg_parity
+          pytest -rs backend/tests/test_postgres_parity.py backend/tests/test_mcp_observatory_postgres_parity.py
       - name: PostgreSQL legacy retrieval identity replay
         env:
           HETAIRA_POSTGRES_MIGRATION_TEST_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test

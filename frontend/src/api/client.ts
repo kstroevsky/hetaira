@@ -26,6 +26,8 @@ import type {
   ConversationGraphRun,
   ConversationGraphEvaluation,
   DomainAnalysisRunSummary,
+  EmbeddingIndexJob,
+  EmbeddingStatusResponse,
   EvidenceSetRead,
   GroupPortraitResponse,
   ImportPlatform,
@@ -397,9 +399,35 @@ export function runLocalSemanticSearch(
     snapshot_id?: string | null
     participant_id?: string | null
     limit?: number
+    engine_mode?: 'auto' | 'dense' | 'tfidf_lsa'
   },
 ): Promise<LocalSemanticSearchResponse> {
   return request(`/api/corpora/${encodeURIComponent(corpusId)}/semantic-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchEmbeddingStatus(
+  corpusId: string,
+  snapshotId?: string | null,
+  signal?: AbortSignal,
+): Promise<EmbeddingStatusResponse> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const qs = query.toString()
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/embeddings/status${qs ? `?${qs}` : ''}`,
+    { signal },
+  )
+}
+
+export function triggerEmbeddingIndex(
+  corpusId: string,
+  payload: { snapshot_id?: string | null; batch_size?: number; sync?: boolean } = {},
+): Promise<EmbeddingIndexJob> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/embeddings/index`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

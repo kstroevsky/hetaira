@@ -134,7 +134,8 @@ describe('search by meaning', () => {
     ask('перенос релиза')
 
     expect(await screen.findByRole('heading', { name: 'К запросу близки 2 реплики' })).toBeVisible()
-    expect(JSON.parse(String(fetched.mock.calls[0][1]?.body))).toMatchObject({
+    const search = fetched.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(search?.[1]?.body))).toMatchObject({
       query: 'перенос релиза',
       snapshot_id: 's1',
     })
@@ -152,6 +153,15 @@ describe('search by meaning', () => {
       revision_id: 'r2',
       snapshot_id: 's1',
     })
+  })
+
+  it('says so when the local model could not answer', async () => {
+    answer({ hits: [hit('1', 0.33, ['перенос'])], fallback_reason: 'локальная модель недоступна' })
+    show()
+    ask('перенос релиза')
+    expect(
+      await screen.findByText('Искали по начальным формам слов: локальная модель недоступна.'),
+    ).toBeVisible()
   })
 
   it('explains an empty answer, and separately a query without comparable words', async () => {

@@ -60,13 +60,17 @@ backend/.venv/bin/python -m pytest -v \
   backend/tests/test_workspace.py
 
 backend/.venv/bin/ruff check backend/src backend/tests scripts
+
+# MCP question set: the rules alone. See docs/adaptive-mcp-observatory.md for a local model.
+backend/.venv/bin/python scripts/run_mcp_question_set.py
 ```
 
 ### Live PostgreSQL 18 Parity & Clean Migration Replay
 Ensure PostgreSQL 18 (`pgvector/pgvector:pg18`) is reachable (e.g., `127.0.0.1:55432`):
 ```bash
 HETAIRA_POSTGRES_TEST_URL="postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_pg_parity" \
-  backend/.venv/bin/python -m pytest -v backend/tests/test_postgres_parity.py
+  backend/.venv/bin/python -m pytest -v backend/tests/test_postgres_parity.py \
+  backend/tests/test_mcp_observatory_postgres_parity.py
 
 # Use a fresh empty database for clean Alembic replay:
 HETAIRA_POSTGRES_MIGRATION_TEST_URL="postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_mig_test" \

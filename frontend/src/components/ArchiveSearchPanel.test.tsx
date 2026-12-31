@@ -1443,4 +1443,159 @@ describe('P0.1 server-backed archive search frontend', () => {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     expect(document.activeElement).toBe(input)
   })
+
+  it('shows how much the local model has read, starts reading, and searches by meaning with it', async () => {
+    let indexTriggered = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (url.includes('/embeddings/status')) {
+          return new Response(
+            JSON.stringify({
+              corpus_id: 'c1',
+              snapshot_id: 'snap-11111111',
+              configured: true,
+              privacy_mode: 'LOCAL_ONLY',
+              backend: 'pgvector',
+              model: 'bge-m3',
+              model_revision: 'local',
+              context_version: 'ctx-turn-v1',
+              indexed_turns: indexTriggered ? 204 : 0,
+              total_turns: 204,
+              complete: indexTriggered,
+              reranker_configured: true,
+              reranker_model: 'BAAI/bge-reranker-v2-m3',
+              latest_job: indexTriggered
+                ? {
+                    id: 'job-1',
+                    corpus_id: 'c1',
+                    snapshot_id: 'snap-11111111',
+                    model: 'bge-m3',
+                    model_revision: 'local',
+                    context_version: 'ctx-turn-v1',
+                    status: 'completed',
+                    backend: 'pgvector',
+                    total_turns: 204,
+                    processed_turns: 204,
+                    indexed_new: 204,
+                    already_present: 0,
+                    dimensions: 1024,
+                    last_message_id: 'm1',
+                    error: null,
+                    created_at: '2025-01-01T00:00:00Z',
+                    updated_at: '2025-01-01T00:01:00Z',
+                    completed_at: '2025-01-01T00:01:00Z',
+                  }
+                : null,
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/embeddings/index') && method === 'POST') {
+          indexTriggered = true
+          return new Response(
+            JSON.stringify({
+              id: 'job-1',
+              corpus_id: 'c1',
+              snapshot_id: 'snap-11111111',
+              model: 'bge-m3',
+              model_revision: 'local',
+              context_version: 'ctx-turn-v1',
+              status: 'completed',
+              backend: 'pgvector',
+              total_turns: 204,
+              processed_turns: 204,
+              indexed_new: 204,
+              already_present: 0,
+              dimensions: 1024,
+              last_message_id: 'm1',
+              error: null,
+              created_at: '2025-01-01T00:00:00Z',
+              updated_at: '2025-01-01T00:01:00Z',
+              completed_at: '2025-01-01T00:01:00Z',
+            }),
+            { status: 202 },
+          )
+        }
+        if (url.includes('/semantic-search') && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              corpus_id: 'c1',
+              snapshot_id: 'snap-11111111',
+              query: 'выгорание',
+              query_lemmas: ['выгорание'],
+              method: 'local_contextual_dense:bge-m3+rerank:BAAI/bge-reranker-v2-m3',
+              privacy_mode: 'LOCAL_ONLY',
+              scanned_messages: 204,
+              indexed_messages: 204,
+              truncated: false,
+              dense_backend: 'pgvector',
+              dense_coverage: 1,
+              partial_index: false,
+              reranker_model: 'BAAI/bge-reranker-v2-m3',
+              hits: [
+                {
+                  message_id: 'm-sem-1',
+                  revision_id: 'rev-sem-1',
+                  snapshot_id: 'snap-11111111',
+                  external_id: '42',
+                  conversation_id: 'conv-1',
+                  conversation_title: 'Основной чат',
+                  sender_id: 'p1',
+                  sender_name: 'Анна',
+                  sender_identity_status: 'resolved',
+                  sent_at: '2025-01-05T10:00:00Z',
+                  text: 'Все уже до ручки дошли от этих споров.',
+                  score: 0.96,
+                  matched_lemmas: [],
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/archive-search/facets')) {
+          return new Response(JSON.stringify(facetsStub), { status: 200 })
+        }
+        if (url.includes('/archive-search')) {
+          return new Response(JSON.stringify(makeSearchResponse()), { status: 200 })
+        }
+        if (url.includes('/api/workspace')) {
+          return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
+        }
+        if (url.includes('/observatory')) {
+          return new Response(JSON.stringify(observatoryStub), { status: 200 })
+        }
+        if (url.includes('/api/corpora')) {
+          return new Response(JSON.stringify([corpus1]), { status: 200 })
+        }
+        return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
+      }),
+    )
+
+    renderApp()
+    const input = await screen.findByLabelText('Поиск по архиву')
+    fireEvent.change(input, { target: { value: 'тест' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'По смыслу' }))
+
+    const model = await screen.findByRole('region', { name: 'Локальная модель' })
+    expect(model).toHaveTextContent('Модель bge-m3 прочитала 0 из 204 реплик.')
+    expect(model).toHaveTextContent('Порядок уточняет BAAI/bge-reranker-v2-m3.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Прочитать архив моделью' }))
+    await waitFor(() => expect(model).toHaveTextContent('Модель bge-m3 прочитала весь архив: 204 реплики.'))
+    expect(screen.getByText(/найдёт и мысль, сказанную другими словами/)).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Тема или мысль'), { target: { value: 'выгорание' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Искать по смыслу' }))
+    expect(
+      (await screen.findAllByText('Все уже до ручки дошли от этих споров.')).length,
+    ).toBeGreaterThan(0)
+    // A place in the list is not a measure of closeness, so no percentages appear.
+    expect(screen.queryByText(/96 %/)).toBeNull()
+    expect(screen.queryByText('Порог 6 %')).toBeNull()
+  })
 })

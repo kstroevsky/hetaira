@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     local_embedding_base_url: str | None = None
     local_embedding_model: str = "intfloat/multilingual-e5-small"
     local_embedding_revision: str = "unversioned"
+    local_reranker_base_url: str | None = None
+    local_reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    local_reranker_revision: str = "local"
     local_linguistic_base_url: str | None = None
     local_linguistic_model: str = "operator-configured-russian-parser"
     local_linguistic_revision: str = "unversioned"

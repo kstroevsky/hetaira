@@ -10,6 +10,10 @@ import { archiveTalks, markWordForms } from './archiveTalks'
 
 const percent = (score: number) => Math.round(score * 100)
 
+/** Scores of the local model only give the order of hits, so they are never shown as closeness. */
+const rankedByModel = (result: LocalSemanticSearchResponse) =>
+  result.method.startsWith('local_contextual_dense')
+
 function Closeness({ score }: { score: number }) {
   return (
     <span className="sr-close">
@@ -28,6 +32,7 @@ function MarkedForms({ text, lemmas }: { text: string; lemmas: string[] }) {
 }
 
 export function MeaningSearch({
+  modelStatus,
   inputRef,
   query,
   onQueryChange,
@@ -42,6 +47,7 @@ export function MeaningSearch({
   onPin,
   onSearchWords,
 }: {
+  modelStatus?: ReactNode
   inputRef: RefObject<HTMLInputElement | null>
   query: string
   onQueryChange: (query: string) => void
@@ -76,8 +82,11 @@ export function MeaningSearch({
         }}
       />
     ) : null
-  const compared = result
-    ? `Сравнили ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.${
+  const byModel = result !== null && rankedByModel(result)
+  const compared = byModel
+    ? `Модель сравнила ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.`
+    : result
+      ? `Сравнили ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.${
         result.indexed_messages < result.scanned_messages
           ? ' У остальных нет слов, которые можно сравнить.'
           : ''
@@ -128,6 +137,8 @@ export function MeaningSearch({
         ) : null}
       </form>
 
+      {modelStatus}
+
       {error ? (
         <p className="mt-error" role="alert">
           Поиск не выполнен: {error.message}
@@ -174,7 +185,9 @@ export function MeaningSearch({
           <div className="vw-wide vw-rule">
             <div>
               <p className="vw-lead">
-                {result.query_lemmas.length
+                {byModel
+                  ? 'Модель не нашла реплик, близких к запросу.'
+                  : result.query_lemmas.length
                   ? 'Ни одна из сравнённых реплик не набрала порог 6 %.'
                   : 'В запросе нет слов, которые программа может сравнить.'}
               </p>
@@ -197,10 +210,12 @@ export function MeaningSearch({
             <div className="sr-why">
               <h2>Почему могло не найтись</h2>
               <ul>
-                <li>
-                  В архиве пишут об этом другими словами: синонимы без общих слов программа находит
-                  плохо
-                </li>
+                {byModel ? null : (
+                  <li>
+                    В архиве пишут об этом другими словами: синонимы без общих слов программа находит
+                    плохо
+                  </li>
+                )}
                 <li>Запрос слишком короткий</li>
                 <li>Реплика есть в другом снимке</li>
               </ul>
@@ -218,7 +233,34 @@ export function MeaningSearch({
         />
       )}
 
-      {result ? (
+      {result?.fallback_reason ? (
+        <p className="ov-note" role="status">
+          Искали по начальным формам слов: {result.fallback_reason}.
+        </p>
+      ) : null}
+
+      {result && byModel ? (
+        <Fold title="Как выбран порядок">
+          <dl className="ov-dl">
+            <dt>Смысл</dt>
+            <dd>Локальная модель сравнивает запрос с каждой прочитанной репликой</dd>
+            <dt>Слова</dt>
+            <dd>Реплики с совпавшими словами поднимаются выше</dd>
+            {result.reranker_model ? (
+              <>
+                <dt>Уточнение</dt>
+                <dd>Вторая локальная модель заново упорядочивает первые 50 реплик</dd>
+              </>
+            ) : null}
+            <dt>Пределы</dt>
+            <dd>25 результатов. Место в списке не показывает, насколько реплика близка</dd>
+            <dt>Метод</dt>
+            <dd>
+              <code>{result.method}</code>
+            </dd>
+          </dl>
+        </Fold>
+      ) : result ? (
         <Fold title="Как считается близость">
           <dl className="ov-dl">
               <dt>Слова и буквы</dt>
@@ -258,6 +300,7 @@ function MeaningResults({
   onPin?: (hit: LocalSemanticSearchHit) => void
 }) {
   const { hits, query_lemmas: lemmas } = result
+  const byModel = rankedByModel(result)
   const found = new Set(hits.map((hit) => hit.message_id))
   const busiest = messages
     ? archiveTalks(messages)
@@ -288,7 +331,11 @@ function MeaningResults({
                 ? `${intRu(busiest.count)} из ${countRu(hits.length, 'близкой реплики', 'близких реплик', 'близких реплик')} — из разговора ${dayRu(busiest.from)}`
                 : 'Где в архиве близкие реплики'
             }
-            sub={`Чем выше черта, тем ближе реплика к запросу. Самая высокая — ${percent(hits[0].score)} %.`}
+            sub={
+              byModel
+                ? 'Чем выше черта, тем выше реплика в списке.'
+                : `Чем выше черта, тем ближе реплика к запросу. Самая высокая — ${percent(hits[0].score)} %.`
+            }
             cap={compared}
           >
             {ribbon}
@@ -311,7 +358,11 @@ function MeaningResults({
 
       <MethodSection
         title={hits.length > 3 ? 'Три самые близкие реплики' : 'Самые близкие реплики'}
-        sub="Подчёркнуты слова, общие с запросом. Программа видит общую тему, а не позицию."
+        sub={
+          byModel
+            ? 'Модель видит общую тему, а не позицию. Общих слов с запросом может не быть.'
+            : 'Подчёркнуты слова, общие с запросом. Программа видит общую тему, а не позицию.'
+        }
       >
         <ul className="vw-quotes">
           {hits.slice(0, 3).map((hit) => (
@@ -319,7 +370,7 @@ function MeaningResults({
               key={`${hit.message_id}:${hit.revision_id}`}
               name={hit.sender_name}
               meta={`№ ${hit.external_id}, ${dateTimeRu(hit.sent_at)}`}
-              tag={<Closeness score={hit.score} />}
+              tag={byModel ? null : <Closeness score={hit.score} />}
               text={<MarkedForms text={hit.text} lemmas={hit.matched_lemmas} />}
               onOpen={() => onOpen(hit)}
               pins={onPin ? [{ label: 'В доказательства', onPin: () => onPin(hit) }] : []}
@@ -337,7 +388,11 @@ function MeaningResults({
               : 'Какие слова запроса совпали'
         }
         sub="Реплика попадает в список, даже если совпала только часть запроса."
-        cap="Близость показывает долю общего, а не вероятность, что реплика отвечает на запрос."
+        cap={
+          byModel
+            ? 'Порядок строк задала модель. Он не показывает, отвечает ли реплика на запрос.'
+            : 'Близость показывает долю общего, а не вероятность, что реплика отвечает на запрос.'
+        }
       >
         <div
           className={wide ? 'sr-table wide' : 'sr-table'}
@@ -345,15 +400,15 @@ function MeaningResults({
           aria-label="Близкие реплики и совпавшие слова"
           style={
             {
-              '--sr-cols': `minmax(0, 1fr) 176px${lemmas.map((lemma) => ` ${Math.min(130, Math.max(56, lemma.length * 8.5))}px`).join('')}`,
+              '--sr-cols': `minmax(0, 1fr)${byModel ? '' : ' 176px'}${lemmas.map((lemma) => ` ${Math.min(130, Math.max(56, lemma.length * 8.5))}px`).join('')}`,
             } as CSSProperties
           }
         >
           <div role="row" className="sr-thead">
             <span role="columnheader">Реплика</span>
-            <span role="columnheader">Близость, от 0 до 100 %</span>
+            {byModel ? null : <span role="columnheader">Близость, от 0 до 100 %</span>}
             {lemmas.map((lemma) => (
-              <span key={lemma} role="columnheader">
+              <span key={lemma} role="columnheader" className="sr-lemma">
                 {lemma}
               </span>
             ))}
@@ -366,9 +421,11 @@ function MeaningResults({
                 </button>
                 <span className="sr-line">{hit.text}</span>
               </span>
-              <span role="cell">
-                <Closeness score={hit.score} />
-              </span>
+              {byModel ? null : (
+                <span role="cell">
+                  <Closeness score={hit.score} />
+                </span>
+              )}
               {lemmas.map((lemma) => {
                 const has = hit.matched_lemmas.includes(lemma)
                 return (
@@ -389,9 +446,11 @@ function MeaningResults({
           <span className="mt-key sr-key-none">
             <i /> Искали, но его нет
           </span>
-          <span className="mt-key sr-key-limit">
-            <i /> Порог 6 %
-          </span>
+          {byModel ? null : (
+            <span className="mt-key sr-key-limit">
+              <i /> Порог 6 %
+            </span>
+          )}
         </div>
       </MethodFigure>
     </>

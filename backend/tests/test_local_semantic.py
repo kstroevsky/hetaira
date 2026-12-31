@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.api import router
@@ -20,6 +20,7 @@ from prometheus_observatory.models import (
     MessageRevision,
     Participant,
     SnapshotMessageRevision,
+    SnapshotTurnEmbedding,
     new_id,
 )
 
@@ -368,3 +369,178 @@ def test_distinctive_words_are_relative_repeated_and_skip_names() -> None:
     assert words[1] == ["метрика", "релиз"]  # used in both talks, but more often here
     assert words[2] == []  # nothing is repeated
     assert distinctive_words([talks[0]]) == [[]]  # nothing to compare with
+
+
+def test_embedding_status_indexing_and_dense_reranker_api_endpoints(
+    db_session: Session, monkeypatch
+) -> None:
+    """Verify /embeddings/status, /embeddings/index, /embeddings/jobs/{id}, and dense search API."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from prometheus_observatory.config import get_settings
+
+    a = _seed_russian_corpus(db_session, "Корпус Эмбеддинги А")
+    b = _seed_russian_corpus(db_session, "Корпус Эмбеддинги Б")
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app)
+
+    # 1. When PROMETHEUS_LOCAL_EMBEDDING_BASE_URL is unset -> honest unconfigured status & 422 index
+    settings = get_settings()
+    monkeypatch.setattr(settings, "local_embedding_base_url", None)
+    monkeypatch.setattr(settings, "local_reranker_base_url", None)
+
+    st_off = client.get(f"/api/corpora/{a['corpus_id']}/embeddings/status")
+    assert st_off.status_code == 200
+    body_off = st_off.json()
+    assert body_off["configured"] is False
+    assert body_off["total_turns"] == 6
+    assert body_off["indexed_turns"] == 0
+
+    idx_off = client.post(f"/api/corpora/{a['corpus_id']}/embeddings/index", json={"sync": True})
+    assert idx_off.status_code == 422
+
+    # 2. Stand up loopback mock Ollama (/v1/embeddings) + mock cross-encoder (/rerank)
+    def _vec(text: str) -> list[float]:
+        low = text.casefold()
+        v = [0.05, 0.05, 0.05]
+        if any(k in low for k in ("сна", "сон", "память", "sleep", "memory")):
+            v[0] += 1.0
+        if any(k in low for k in ("кофе", "парке", "прогулк", "coffee")):
+            v[1] += 1.0
+        if any(k in low for k in ("выборк", "уточнить")):
+            v[2] += 1.0
+        return v
+
+    class _LocalServer(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/v1/embeddings":
+                resp: object = {
+                    "data": [
+                        {"index": i, "embedding": _vec(t)} for i, t in enumerate(body["input"])
+                    ]
+                }
+            elif self.path == "/rerank":
+                resp = {
+                    "results": [
+                        {
+                            "index": i,
+                            "relevance_score": (4.0 if "консолидац" in d else -2.0),
+                        }
+                        for i, d in enumerate(body["documents"])
+                    ]
+                }
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = HTTPServer(("127.0.0.1", 0), _LocalServer)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(settings, "local_embedding_base_url", f"http://127.0.0.1:{port}/v1")
+        monkeypatch.setattr(settings, "local_embedding_model", "bge-m3")
+        monkeypatch.setattr(settings, "local_embedding_revision", "api-test-r1")
+        monkeypatch.setattr(settings, "local_reranker_base_url", f"http://127.0.0.1:{port}")
+        monkeypatch.setattr(settings, "local_reranker_model", "BAAI/bge-reranker-v2-m3")
+
+        # Sync indexing via POST /embeddings/index
+        idx_res = client.post(
+            f"/api/corpora/{a['corpus_id']}/embeddings/index",
+            json={"snapshot_id": a["snapshot_id"], "batch_size": 3, "sync": True},
+        )
+        assert idx_res.status_code == 202
+        job = idx_res.json()
+        assert job["status"] == "completed"
+        assert job["indexed_new"] == 6
+        assert job["total_turns"] == 6
+        assert job["dimensions"] == 3
+
+        # Job endpoint enforces strict corpus isolation (404 on corpus B)
+        job_a = client.get(f"/api/corpora/{a['corpus_id']}/embeddings/jobs/{job['id']}")
+        job_b = client.get(f"/api/corpora/{b['corpus_id']}/embeddings/jobs/{job['id']}")
+        assert job_a.status_code == 200
+        assert job_b.status_code == 404
+
+        # Status now reports complete=True + reranker_configured=True + latest_job
+        st_on = client.get(f"/api/corpora/{a['corpus_id']}/embeddings/status").json()
+        assert st_on["configured"] is True
+        assert st_on["complete"] is True
+        assert st_on["indexed_turns"] == 6
+        assert st_on["reranker_configured"] is True
+        assert st_on["reranker_model"] == "BAAI/bge-reranker-v2-m3"
+        assert st_on["latest_job"]["id"] == job["id"]
+
+        # POST /semantic-search automatically uses persisted dense + cross-encoder reranker!
+        s_dense = client.post(
+            f"/api/corpora/{a['corpus_id']}/semantic-search",
+            json={"query": "sleep and memory consolidation", "limit": 5},
+        )
+        assert s_dense.status_code == 200
+        s_body = s_dense.json()
+        assert s_body["method"] == "local_contextual_dense:bge-m3+rerank:BAAI/bge-reranker-v2-m3"
+        assert s_body["dense_backend"] == "sqlite_float32"
+        assert s_body["reranker_model"] == "BAAI/bge-reranker-v2-m3"
+        assert s_body["partial_index"] is False
+        assert s_body["hits"]
+        assert "консолидац" in s_body["hits"][0]["text"]
+
+        # Explicit engine_mode="tfidf_lsa" still bypasses dense/reranker cleanly
+        s_tfidf = client.post(
+            f"/api/corpora/{a['corpus_id']}/semantic-search",
+            json={"query": "сон память", "engine_mode": "tfidf_lsa", "limit": 5},
+        )
+        assert s_tfidf.status_code == 200
+        assert s_tfidf.json()["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
+        assert s_tfidf.json()["dense_backend"] is None
+        assert s_tfidf.json()["fallback_reason"] is None
+
+        # A partly read archive keeps the full word search: the model would hide unread turns.
+        search_url = f"/api/corpora/{a['corpus_id']}/semantic-search"
+        unread = db_session.scalars(select(SnapshotTurnEmbedding.id).limit(1)).one()
+        db_session.execute(delete(SnapshotTurnEmbedding).where(SnapshotTurnEmbedding.id == unread))
+        db_session.commit()
+        partial = client.post(search_url, json={"query": "сон память"}).json()
+        assert partial["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
+        assert partial["fallback_reason"] is None
+        forced = client.post(search_url, json={"query": "сон память", "engine_mode": "dense"})
+        assert forced.json()["partial_index"] is True
+        client.post(f"/api/corpora/{a['corpus_id']}/embeddings/index", json={"sync": True})
+
+        # Nothing read yet: refuse instead of embedding the whole archive in one request.
+        unindexed = client.post(
+            f"/api/corpora/{b['corpus_id']}/semantic-search",
+            json={"query": "сон память", "engine_mode": "dense"},
+        )
+        assert unindexed.status_code == 422
+
+        # The model goes away: the default search still answers and says how it searched.
+        monkeypatch.setattr(settings, "local_embedding_base_url", "http://127.0.0.1:1/v1")
+        down = client.post(search_url, json={"query": "сон память"})
+        assert down.status_code == 200
+        assert down.json()["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
+        assert down.json()["fallback_reason"] == "локальная модель недоступна"
+        assert down.json()["hits"]
+        forced_down = client.post(search_url, json={"query": "сон память", "engine_mode": "dense"})
+        assert forced_down.status_code == 503
+        assert "127.0.0.1" not in forced_down.json()["detail"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
