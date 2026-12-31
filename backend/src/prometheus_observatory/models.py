@@ -2446,6 +2446,8 @@ class SnapshotMessageFact(Base):
     char_count: Mapped[int] = mapped_column(Integer, nullable=False)
     length_stratum: Mapped[str] = mapped_column(String(16), nullable=False)
     is_question: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    is_forwarded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    own_char_count: Mapped[int] = mapped_column(Integer, nullable=False)
     message_type: Mapped[str] = mapped_column(String(40), default="message", nullable=False)
     external_id: Mapped[str] = mapped_column(String(240), nullable=False)
     reply_to_external_id: Mapped[str | None] = mapped_column(String(240), nullable=True)
@@ -2457,6 +2459,33 @@ class SnapshotMessageFact(Base):
             "message_id",
         ),
     )
+
+
+class SnapshotMessageReactor(Base):
+    """One named person and one reaction on one message (NOT in IMMUTABLE_MODELS).
+
+    Telegram names at most the last three people of each kind, so rows never show who reacts most.
+    A person leaves this table at once when the owner excludes them (`person_removal`).
+    """
+
+    __tablename__ = "snapshot_message_reactors"
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # The same text as `emoji` in `SnapshotMessageObservation.reactions`.
+    reaction_key: Mapped[str] = mapped_column(String(240), primary_key=True)
+    reactor_external_id: Mapped[str] = mapped_column(String(240), primary_key=True, index=True)
+    participant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id", ondelete="SET NULL"), index=True
+    )
+    reacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str] = mapped_column(String(24), nullable=False)
+    export_index: Mapped[int | None] = mapped_column(Integer)
+    # A later export counts fewer people and does not name this one.
+    may_be_withdrawn: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class SnapshotReadCache(Base):

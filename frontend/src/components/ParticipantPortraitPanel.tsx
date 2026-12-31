@@ -15,7 +15,6 @@ import {
 import type {
   EvidenceBasketItem,
   InterpretationLens,
-  MessageItem,
   ParticipantIdentityCorrectionResult,
   ParticipantSliceDimension,
   PortraitTurnCard,
@@ -27,10 +26,10 @@ import { CollapsibleFold } from './ui/EpistemicMarks'
 import { countRu, intRu, shareRu } from './ui/formatRu'
 import {
   MeanTickComparison,
-  ParticipantScoreSvg,
   PartnerReplyWings,
 } from './ui/ParticipantScoreSvg'
 import { Skel, SkeletonBox, SkeletonDetail } from './ui/Skeleton'
+import { ParticipantScorePaged } from './ParticipantScorePaged'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -46,9 +45,6 @@ type ParticipantPortraitPanelProps = {
     lens: InterpretationLens | '',
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
-  messages?: MessageItem[]
-  hasWorkspaceMessages?: boolean
-  onOpenMessage?: (messageId: string) => void
   onMarkAsMe?: () => void
   /** Goes below the portrait and waits for it, so that it is not pushed down later. */
   children?: ReactNode
@@ -77,9 +73,6 @@ export function ParticipantPortraitPanel({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onPinEvidence,
-  messages,
-  hasWorkspaceMessages = false,
-  onOpenMessage,
   onMarkAsMe,
   children,
 }: ParticipantPortraitPanelProps) {
@@ -364,10 +357,11 @@ export function ParticipantPortraitPanel({
       ? [
           {
             label: 'Вопросы',
+            sublabel: 'и просьбы о совете',
             valueLowPct: out.question_rate * 100,
             valueHighPct: out.question_rate * 100,
             baselinePct: toPct(baseline?.question_rate),
-            countText: outOf(out.questions_asked, out.questions_asked, out.messages_sent),
+            countText: outOf(out.questions_asked, out.questions_asked, out.own_messages),
           },
         ]
       : []),
@@ -382,7 +376,7 @@ export function ParticipantPortraitPanel({
             countText: outOf(
               out.substantive_messages_count,
               out.substantive_messages_count,
-              out.messages_sent,
+              out.own_messages,
             ),
           },
         ]
@@ -390,11 +384,13 @@ export function ParticipantPortraitPanel({
   ]
   // The direction is named only when the replies of unknown authors cannot reverse it.
   const rateTitle =
-    rate !== null && rateHigh !== null && others !== null && rate > others + 0.02
-      ? 'Получает ответ чаще среднего'
-      : rate !== null && rateHigh !== null && others !== null && rateHigh < others - 0.02
-        ? 'Получает ответ реже остальных'
-        : 'Рядом с остальными участниками'
+    rate === null || rateHigh === null || others === null
+      ? 'Реплики участника в числах'
+      : rate > others + 0.02
+        ? 'Получает ответ чаще обычного'
+        : rateHigh < others - 0.02
+          ? 'Получает ответ реже обычного'
+          : 'Получает ответ как обычно в этом чате'
 
   const renaming = identityCorrectionMutation.isPending
   const affected = correctionNotice?.affected_placement_count ?? 0
@@ -582,25 +578,41 @@ export function ParticipantPortraitPanel({
         </section>
       ) : null}
 
-      <ParticipantScoreSvg
+      <ParticipantScorePaged
+        key={`${scopeKey}:${data.snapshot_id}:${includeLinkedAccounts}`}
         corpusId={corpusId}
         snapshotId={data.snapshot_id}
+        includeLinkedAccounts={includeLinkedAccounts}
         participantId={participantId}
         participantName={name}
-        messages={messages}
-        hasWorkspaceMessages={hasWorkspaceMessages}
+        latest={data.score}
         topPartners={data.top_partners}
-        onOpenMessage={onOpenMessage}
+        onOpenMessage={(message) =>
+          onOpenSourceAnchor({
+            corpusId,
+            snapshotId: data.snapshot_id,
+            messageId: message.message_id,
+            revisionId: message.revision_id,
+          })
+        }
       />
 
       <div className="vw-two">
         <MeanTickComparison
           title={rateTitle}
-          subtitle="Черта показывает среднее по остальным участникам."
+          subtitle={
+            baseline
+              ? `Черта — медиана: у половины из ${countRu(baseline.people, 'другого участника', 'других участников', 'других участников')} значение меньше, у половины больше. Считаем тех, кто сам написал от ${intRu(baseline.min_own_messages)} реплик.`
+              : 'Сравнить не с кем: слишком мало других участников с достаточным числом реплик.'
+          }
           rows={rows}
           footnote={`Ответов ${intRu(out.explicit_replies_sent)}, начатых разговоров ${intRu(out.unsolicited_or_opening_messages)}.${
             out.median_message_chars !== null
               ? ` Обычная длина реплики ${countRu(out.median_message_chars, 'символ', 'символа', 'символов')}.`
+              : ''
+          }${
+            out.forwarded_messages > 0
+              ? ` Пересланных сообщений ${intRu(out.forwarded_messages)}: в вопросы и длину они не входят.`
               : ''
           }`}
         />

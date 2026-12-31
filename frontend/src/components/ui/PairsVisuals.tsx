@@ -87,6 +87,17 @@ function computeCellShade(ratio: number, isDark: boolean): { pct: string; fg: st
   return result
 }
 
+/** The left rail fits eight columns of two digits, or six of three and more. */
+const MATRIX_PEOPLE = 8
+const MATRIX_PEOPLE_LONG_COUNTS = 6
+
+/** Thousands are shortened so that a count never outgrows its cell. */
+function cellCount(count: number): string {
+  if (count < 1000) return String(count)
+  const thousands = count / 1000
+  return `${thousands < 10 ? String(Math.floor(thousands * 10) / 10).replace('.', ',') : Math.floor(thousands)}к`
+}
+
 export function DyadMatrixHeatmap({
   participants,
   pairs,
@@ -116,13 +127,18 @@ export function DyadMatrixHeatmap({
       if (pair.b_to_a_replies > maxVal) maxVal = pair.b_to_a_replies
     }
 
-    const activePeople = [...participants]
-      .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0))
-      .slice(0, 8)
+    const ranked = [...participants].sort(
+      (a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0),
+    )
+    const widest = ranked.slice(0, MATRIX_PEOPLE)
+    const longCounts = widest.some((row) =>
+      widest.some((col) => (directed.get(`${row.id}->${col.id}`) ?? 0) >= 100),
+    )
+    const activePeople = longCounts ? ranked.slice(0, MATRIX_PEOPLE_LONG_COUNTS) : widest
 
     const [selA, selB] = selectedPairKey ? selectedPairKey.split(':') : ['', '']
 
-    return { activePeople, directed, maxVal, selA, selB, truncated: participants.length > 8 }
+    return { activePeople, directed, maxVal, selA, selB, truncated: participants.length > activePeople.length }
   }, [participants, pairs, selectedPairKey])
 
   // The matrix is one Tab stop; arrows move between its cells.
@@ -173,7 +189,7 @@ export function DyadMatrixHeatmap({
     <div className="hx-dyad-matrix-wrap">
       <p className="hx-dyad-matrix-caption">
         Строка отвечает столбцу
-        {truncated ? '. Показаны 8 самых активных.' : ''}
+        {truncated ? `. Показаны ${activePeople.length} самых активных.` : ''}
       </p>
       <div
         className="hx-dyad-matrix"
@@ -247,7 +263,7 @@ export function DyadMatrixHeatmap({
                     onKeyDown={(event) => moveFrom(event, r, c)}
                     onClick={() => onSelectPair(canonicalKey)}
                   >
-                    {count > 0 ? count : '·'}
+                    {count > 0 ? cellCount(count) : '·'}
                   </button>
                 </span>
               )

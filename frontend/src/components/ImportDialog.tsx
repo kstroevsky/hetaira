@@ -5,6 +5,7 @@ import type { ImportPlatform, MergeImportResult } from '../api/types'
 import { CheckField, Dialog, Field, LocalOnlyNote } from './dialogs/Dialog'
 import { Tabs } from './ui/Tabs'
 import { FileDrop } from './dialogs/FileDrop'
+import { ReactionReport } from './ImportReport'
 import { sizeRu } from './ui/formatRu'
 
 type ImportMode = 'single' | 'merge'
@@ -461,6 +462,12 @@ export function ImportDialog({
       )}
 
       <LocalOnlyNote />
+      {!merging && platform === 'telegram' ? (
+        <p className="dl-note">
+          Экспорт делайте в Telegram Desktop: формат JSON, весь период, из медиа только стикеры. Без
+          стикеров теряются особые эмодзи в реакциях.
+        </p>
+      ) : null}
       {merging ? null : (
         <p className="dl-note">
           Исходный файл сохранится неизменным. По его SHA-256 мы создадим снимок корпуса.
@@ -492,6 +499,7 @@ export function ImportDialog({
               </div>
             ))}
           </dl>
+          {mergeResult.reactions ? <ReactionReport reactions={mergeResult.reactions} /> : null}
           {mergeResult.warnings.length > 0 ? (
             <p>
               Предупреждений: {mergeResult.warnings.length}. {mergeResult.warnings[0]}

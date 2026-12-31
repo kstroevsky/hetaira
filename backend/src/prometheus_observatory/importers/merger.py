@@ -28,12 +28,23 @@ from typing import Any
 import ijson
 from lxml import etree
 
+from ..reactions import (
+    Reactor,
+    align_custom_emoji,
+    message_reactors,
+    normalize_reactions,
+    reactions_hash,
+    read_reactors,
+    rename_reactions,
+    rename_reactors,
+    unite_reactors,
+)
 from ..text import text_hash
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
 from .telegram import TelegramParser, TimeBasis, telegram_time_basis
 from .telegram_html import PAGE_PATTERN, TelegramHTMLParser, page_order
 
-MERGE_POLICY_VERSION = "hetaira-export-merge-v1"
+MERGE_POLICY_VERSION = "hetaira-export-merge-v2"
 DELETED_ACCOUNT_NAMES = frozenset({"Deleted Account", "Удалённый аккаунт", "Удаленный аккаунт"})
 DELETED_ACCOUNT_NAMES_CF = frozenset(name.casefold() for name in DELETED_ACCOUNT_NAMES)
 GENERIC_EXPORT_TITLES_CF = frozenset(
@@ -165,6 +176,8 @@ class MergedMessageRecord:
     reply_conflict: bool = False
     media_reconciled: bool = False
     source_metadata: dict[str, Any] = field(default_factory=dict)
+    # Names of people: never part of `merge_provenance`, which is stored for good.
+    reactors: list[Reactor] = field(default_factory=list)
 
     @property
     def latest_text(self) -> str:
@@ -209,7 +222,10 @@ class MergedMessageRecord:
             "source_timezone_assumption": self.source_timezone_assumption,
             "resolution_confidence": self.resolution_confidence,
             "revisions": [rev.to_dict() for rev in self.revisions],
+            **_marks_of(self.source_metadata),
         }
+        if self.reactors:
+            merge_payload["reactors"] = [reactor.to_dict() for reactor in self.reactors]
         if self.links:
             merge_payload["links"] = list(self.links)
         if self.media:
@@ -300,6 +316,11 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _marks_of(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The marks of quotes, links and code, with the text they belong to."""
+    return {key: metadata[key] for key in ("spans", "spans_of") if metadata.get(key)}
+
+
 def _iso(dt: datetime) -> str:
     return _ensure_utc(dt).isoformat()
 
@@ -337,37 +358,6 @@ def _is_deleted_or_missing_sender_name(msg: NormalizedMessage) -> bool:
         if name_cf in FALLBACK_SENDER_NAMES_CF:
             return True
     return False
-
-
-def normalize_reactions(raw: Any) -> list[dict[str, Any]]:
-    """Canonicalize reaction lists across Telegram JSON and Telegram HTML exports."""
-    if not isinstance(raw, list):
-        return []
-    normalized: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        emoji = str(item.get("emoji") or item.get("document_id") or "").strip()
-        if not emoji:
-            continue
-        raw_count = item.get("count", 1)
-        try:
-            count = int(raw_count)
-        except (TypeError, ValueError):
-            count = 1
-        entry: dict[str, Any] = {"emoji": emoji, "count": max(count, 0)}
-        if item.get("type"):
-            entry["type"] = str(item["type"])
-        normalized.append(entry)
-    normalized.sort(key=lambda r: (r["emoji"], r["count"], r.get("type", "")))
-    return normalized
-
-
-def reactions_hash(reactions: list[dict[str, Any]]) -> str:
-    encoded = json.dumps(
-        reactions, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def detect_export_platform(path: Path) -> str:
@@ -432,7 +422,12 @@ def _merge_time_basis(exports: list[ExportInput]) -> TimeBasis:
         path = Path(spec.path)
         try:
             platform = spec.platform or detect_export_platform(path)
-            if platform != "telegram" or telegram_time_basis(path) != "exact":
+            basis = (
+                telegram_time_basis(path)
+                if platform == "telegram"
+                else _HTML_PARSER.time_basis(path)
+            )
+            if basis != "exact":
                 return "local"
         except (
             ValueError,
@@ -697,11 +692,7 @@ class ExportMergeService:
                 meta = parser.metadata(path)
                 msg_map: dict[str, NormalizedMessage] = {}
                 dups = 0
-                messages = (
-                    parser.iter_messages(path, time_basis=time_basis)
-                    if isinstance(parser, TelegramParser)
-                    else parser.iter_messages(path)
-                )
+                messages = parser.iter_messages(path, time_basis=time_basis)
                 for msg in messages:
                     for att in msg.attachments:
                         if not isinstance(att.path, str):
@@ -863,6 +854,16 @@ class ExportMergeService:
         reply_conflicts: list[dict[str, Any]] = []
         merged_records: list[MergedMessageRecord] = []
 
+        emoji_names = align_custom_emoji(
+            [
+                {
+                    eid: normalize_reactions(msg.metadata.get("reactions"))
+                    for eid, msg in exp.messages.items()
+                }
+                for exp in parsed_exports
+            ]
+        )
+
         for eid in ordered_external_ids:
             observations: list[tuple[int, NormalizedMessage]] = [
                 (i, exp.messages[eid])
@@ -873,6 +874,7 @@ class ExportMergeService:
                 eid,
                 observations,
                 parsed_exports,
+                emoji_names,
                 identity_conflicts=identity_conflicts,
                 reply_conflicts=reply_conflicts,
             )
@@ -1205,6 +1207,7 @@ class ExportMergeService:
         external_id: str,
         observations: list[tuple[int, NormalizedMessage]],
         exports: list[_ParsedExport],
+        emoji_names: list[dict[str, str]],
         *,
         identity_conflicts: list[dict[str, Any]],
         reply_conflicts: list[dict[str, Any]],
@@ -1449,7 +1452,9 @@ class ExportMergeService:
         last_rx_hash: str | None = None
         latest_reactions: list[dict[str, Any]] = []
         for idx, msg in observations:
-            rx = normalize_reactions(msg.metadata.get("reactions"))
+            rx = rename_reactions(
+                normalize_reactions(msg.metadata.get("reactions")), emoji_names[idx]
+            )
             rx_h = reactions_hash(rx)
             latest_reactions = rx
             if rx_h != last_rx_hash:
@@ -1521,6 +1526,18 @@ class ExportMergeService:
             (m for _, m in observations),
             key=lambda m: (m.resolution_confidence, m.sent_at),
         )
+        reactors = unite_reactors(
+            [
+                (
+                    idx,
+                    rename_reactors(
+                        message_reactors(msg, sent_at=best_ts_msg.sent_at), emoji_names[idx]
+                    ),
+                )
+                for idx, msg in observations
+            ],
+            latest_reactions,
+        )
         forwarded_from = next(
             (
                 str(msg.metadata["forwarded_from"])
@@ -1528,6 +1545,14 @@ class ExportMergeService:
                 if msg.metadata.get("forwarded_from")
             ),
             None,
+        )
+        marks = next(
+            (
+                _marks_of(msg.metadata)
+                for _, msg in reversed(observations)
+                if msg.metadata.get("spans_of") == revisions[-1].text_hash
+            ),
+            {},
         )
         links: list[str] = []
         for _, msg in observations:
@@ -1612,7 +1637,9 @@ class ExportMergeService:
                 "forwarded_from": forwarded_from,
                 "links": links,
                 "media": media_entries,
+                **marks,
             },
+            reactors=reactors,
         )
 
 
@@ -1787,7 +1814,9 @@ def load_merged_telegram_json(path: Path) -> MergeResult:
                     "forwarded_from": forwarded,
                     "links": links,
                     "media": media,
+                    **_marks_of(meta),
                 },
+                reactors=read_reactors(meta.get("reactors")),
             )
         )
     return MergeResult(manifest=manifest, messages=records)

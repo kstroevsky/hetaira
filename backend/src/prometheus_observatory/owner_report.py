@@ -28,8 +28,8 @@ from chat_rules import (
 )
 
 from .config import get_settings
-from .excluded_people import as_utc, list_excluded_ids
-from .identity import active_linked_clusters
+from .excluded_people import as_utc, excluded_participants
+from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .models import (
     AttachmentRef,
     Conversation,
@@ -41,7 +41,6 @@ from .models import (
     OwnerStep,
     Participant,
     ParticipantAccountLink,
-    ParticipantIdentity,
     ResponseRelation,
     SnapshotMessageObservation,
     SnapshotMessageRevision,
@@ -68,7 +67,6 @@ MIN_CASES = 10
 MIN_GROUP = 10
 CORE_SIZE = 10
 UNKNOWN_SHARE_LIMIT = 0.10
-CONFIRMED_LINKS = frozenset({"same_person_confirmed"})
 REPLAY_KEYS = ("coverage", "new_partner", "habit", "pattern")
 
 STALE_WARNING = "Архиву больше двух недель, цифры могли измениться"
@@ -121,20 +119,6 @@ class OwnerAssistantInvalid(_OwnerAssistantError, ValueError):
 def profile_missing() -> OwnerAssistantConflict:
     return OwnerAssistantConflict(
         "assistant_profile_missing", "Сначала отметьте, кто вы в этом чате."
-    )
-
-
-def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
-    excluded = list_excluded_ids(session)
-    if not excluded:
-        return frozenset()
-    return frozenset(
-        session.scalars(
-            select(ParticipantIdentity.participant_id).where(
-                ParticipantIdentity.corpus_id == corpus_id,
-                ParticipantIdentity.external_id.in_(sorted(excluded)),
-            )
-        )
     )
 
 

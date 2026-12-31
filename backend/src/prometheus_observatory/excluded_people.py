@@ -6,10 +6,10 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from .export_filter import is_numbered_external_id
+from .export_filter import is_numbered_external_id, names_in_reactions
 from .models import (
     Conversation,
     Corpus,
@@ -20,6 +20,8 @@ from .models import (
     ParticipantIdentity,
     new_id,
 )
+from .person_removal import purge_person
+from .read_cache import clear_all_read_caches
 
 NO_NUMBER = "У этого участника нет номера. Найдите его в архиве из JSON."
 CANNOT_VERIFY = "нельзя проверить"
@@ -55,6 +57,21 @@ def normalize_external_id(raw: str) -> str:
 
 def list_excluded_ids(session: Session) -> frozenset[str]:
     return frozenset(session.scalars(select(ExcludedPerson.external_id)))
+
+
+def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
+    """Participants of this archive who are on the exclusion list."""
+    excluded = list_excluded_ids(session)
+    if not excluded:
+        return frozenset()
+    return frozenset(
+        session.scalars(
+            select(ParticipantIdentity.participant_id).where(
+                ParticipantIdentity.corpus_id == corpus_id,
+                ParticipantIdentity.external_id.in_(sorted(excluded)),
+            )
+        )
+    )
 
 
 def excluded_after(session: Session, moment: datetime | None) -> bool:
@@ -94,6 +111,18 @@ class ExcludedPeopleService:
     def add(
         self, *, participant_id: str | None = None, external_id: str | None = None
     ) -> dict[str, Any]:
+        """Put a person on the list and take them out of what is stored, or change nothing."""
+        try:
+            result = self._add(participant_id=participant_id, external_id=external_id)
+            purge_person(self.session, {item["external_id"] for item in result["stored"]})
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+        clear_all_read_caches()
+        return result
+
+    def _add(self, *, participant_id: str | None, external_id: str | None) -> dict[str, Any]:
         if bool(participant_id) == bool(external_id):
             raise ExcludedPersonInvalid("Нужен participant_id или номер участника.")
         stored: list[dict[str, Any]] = []
@@ -121,7 +150,6 @@ class ExcludedPeopleService:
                 skipped.append(identity.external_id)
         if not numbered:
             raise ExcludedPersonInvalid(NO_NUMBER)
-        self.session.commit()
         return {"stored": stored, "skipped": skipped}
 
     def delete(self, person_id: str) -> None:
@@ -140,10 +168,11 @@ class ExcludedPeopleService:
         unfinished = False
         for corpus in self.session.scalars(select(Corpus).order_by(Corpus.created_at, Corpus.id)):
             count = self._message_count(corpus.id, row.external_id)
+            reactions = self._reaction_count(corpus.id, row.external_id)
             cannot_verify = self._cannot_verify(corpus.id)
             marked = corpus.id in checked
             show_note = cannot_verify and not marked
-            if count == 0 and not show_note:
+            if count == 0 and reactions == 0 and not show_note:
                 continue
             latest_label = self.session.scalar(
                 select(CorpusSnapshot.label)
@@ -161,6 +190,7 @@ class ExcludedPeopleService:
                     "corpus_id": corpus.id,
                     "corpus_name": corpus.name,
                     "message_count": count,
+                    "reaction_count": reactions,
                     "cannot_verify": show_note,
                     "cannot_verify_note": CANNOT_VERIFY if show_note else None,
                     "checked": marked,
@@ -196,7 +226,7 @@ class ExcludedPeopleService:
             return _row_read(existing)
         row = ExcludedPerson(id=new_id(), external_id=external_id, checked_corpus_ids=[])
         self.session.add(row)
-        self.session.commit()
+        self.session.flush()
         return _row_read(row)
 
     def _linked_participant_ids(self, participant_id: str) -> set[str]:
@@ -252,6 +282,22 @@ class ExcludedPeopleService:
             )
             or 0
         )
+
+    def _reaction_count(self, corpus_id: str, external_id: str) -> int:
+        """Messages whose stored export still names the person among those who reacted.
+
+        The rows of `snapshot_message_reactors` go at once. The raw data stays until the archive
+        is deleted, also when the person never wrote a message there.
+        """
+        found = self.session.execute(
+            select(Message.raw_metadata)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.corpus_id == corpus_id,
+                cast(Message.raw_metadata, Text).contains(f'"{external_id}"', autoescape=True),
+            )
+        )
+        return sum(external_id in names_in_reactions(raw) for (raw,) in found)
 
     def _cannot_verify(self, corpus_id: str) -> bool:
         rows = self.session.execute(

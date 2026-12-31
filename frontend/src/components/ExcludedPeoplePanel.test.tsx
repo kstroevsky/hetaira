@@ -60,6 +60,7 @@ beforeEach(() => {
               corpus_id: 'c-old',
               corpus_name: 'Старый архив',
               message_count: 2,
+              reaction_count: 3,
               cannot_verify: true,
               cannot_verify_note: 'нельзя проверить',
               checked: false,
@@ -100,6 +101,7 @@ it('shows the Russian checklist and the unfinished note', async () => {
   )
   fireEvent.click(screen.getByRole('button', { name: 'Удаление участника из архива' }))
   expect(await screen.findByText('Не закончено: старый архив нельзя проверить')).toBeVisible()
+  expect(screen.getByText(/сообщений: 2 · реакций: 3/)).toBeVisible()
   expect(screen.getByText('Импортируйте JSON-экспорт в новый корпус.')).toBeVisible()
   expect(screen.getByText(/резервные копии тоже остаются/)).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Удалить этот корпус' }))

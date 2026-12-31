@@ -6,18 +6,50 @@ import tarfile
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from lxml import html as lxml_html
 
+from ..reactions import CUSTOM, PAID_SIGN
 from ..text import normalize_text
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
+from .telegram import DELETED_ACCOUNT, UNIX_UTC, TimeBasis
 
 PAGE_PATTERN = re.compile(r"^messages(?P<number>\d*)\.html$")
 MESSAGE_ID_PATTERN = re.compile(r"(?:message|go_to_message)(\d+)")
 DIRECTORY_LINE_PATTERN = re.compile(r"(?:^|\n)\s*-?\s*(?P<user_id>\d{5,})\s*:\s*(?P<name>[^\n]+)")
+
+# Telegram for macOS writes "17 June 2024, 12:00:00", Telegram Desktop "17.06.2024 12:00:00
+# UTC+03:00". Old versions of Desktop leave out the offset.
+DESKTOP_DATE = re.compile(
+    r"(?P<local>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})"
+    r"(?P<utc> UTC(?:(?P<sign>[+-])(?P<hours>\d{2}):(?P<minutes>\d{2})(?::(?P<seconds>\d{2}))?)?)?"
+)
+MESSAGE_DATE = re.compile(
+    rb"""class=["'][^"']*\bpull_right date details["'][^>]*?\btitle=["']([^"']*)["']"""
+)
+
+
+def _has(name: str) -> str:
+    return f"contains(concat(' ', normalize-space(@class), ' '), ' {name} ')"
+
+
+def _message_time(title: str) -> tuple[datetime, timedelta | None]:
+    """The wall clock of a message, and its distance from UTC when the page tells it."""
+    found = DESKTOP_DATE.fullmatch(title.strip())
+    if found is None:
+        return datetime.strptime(title, "%d %B %Y, %H:%M:%S").replace(tzinfo=UTC), None
+    local = datetime.strptime(found["local"], "%d.%m.%Y %H:%M:%S").replace(tzinfo=UTC)
+    if found["utc"] is None:
+        return local, None
+    offset = timedelta(
+        hours=int(found["hours"] or 0),
+        minutes=int(found["minutes"] or 0),
+        seconds=int(found["seconds"] or 0),
+    )
+    return local, -offset if found["sign"] == "-" else offset
 
 
 def page_order(name: str) -> int:
@@ -47,13 +79,37 @@ class TelegramHTMLParser:
             title=title,
             platform=self.platform,
             source_namespace="telegram-html",
-            warnings=[
+            warnings=[]
+            if self.time_basis(path) == "exact"
+            else [
                 "Telegram HTML timestamps do not include a timezone; "
                 "UTC is a reversible placeholder."
             ],
         )
 
-    def iter_messages(self, path: Path) -> Iterator[NormalizedMessage]:
+    def _first_offset(self, path: Path) -> timedelta | None:
+        """The offset of the first message, if every message of the export has one."""
+        first: timedelta | None = None
+        for _name, page in self._pages(path):
+            for title in MESSAGE_DATE.findall(page.read()):
+                try:
+                    _local, offset = _message_time(title.decode("utf-8", "replace"))
+                except ValueError:
+                    return None
+                if offset is None:
+                    return None
+                first = offset if first is None else first
+        return first
+
+    def time_basis(self, path: Path) -> TimeBasis:
+        """One clock for the whole export, like `telegram_time_basis` for JSON."""
+        return "local" if self._first_offset(path) is None else "exact"
+
+    def iter_messages(
+        self, path: Path, *, time_basis: TimeBasis | None = None
+    ) -> Iterator[NormalizedMessage]:
+        offset = None if time_basis == "local" else self._first_offset(path)
+        exact = offset is not None
         source_directory, tswift_packed = self._scan_export_identity_context(path)
         last_sender_name = "Системное сообщение"
         last_sender_id: str | None = None
@@ -62,6 +118,7 @@ class TelegramHTMLParser:
         last_sender_run_id: str | None = None
         last_timestamp: datetime | None = None
         current_date: datetime | None = None
+        last_forwarded = DELETED_ACCOUNT
         source_index = 0
         for page_name, page in self._pages(path):
             root = self._parse(page)
@@ -76,7 +133,7 @@ class TelegramHTMLParser:
                     date_text = compact_text(node.text_content())
                     parsed_date = self._parse_date_heading(date_text)
                     if parsed_date:
-                        current_date = parsed_date
+                        current_date = parsed_date - offset if offset else parsed_date
                     continue
                 if not identifier:
                     continue
@@ -93,7 +150,10 @@ class TelegramHTMLParser:
                         sender_name="Системное сообщение",
                         sent_at=timestamp,
                         source_local_timestamp="missing in Telegram HTML service event",
-                        source_timezone_assumption="UTC_PLACEHOLDER_TIME_MISSING",
+                        # The time is borrowed from the message before, and so is its clock.
+                        source_timezone_assumption=(
+                            UNIX_UTC if exact else "UTC_PLACEHOLDER_TIME_MISSING"
+                        ),
                         resolution_confidence=0.1,
                         text=text,
                         message_type="service",
@@ -107,18 +167,18 @@ class TelegramHTMLParser:
                 )
                 if not date_titles:
                     continue
-                timestamp = datetime.strptime(date_titles[0], "%d %B %Y, %H:%M:%S").replace(
-                    tzinfo=UTC
-                )
+                timestamp, own_offset = _message_time(date_titles[0])
+                if exact and own_offset is not None:
+                    timestamp, offset = timestamp - own_offset, own_offset
                 last_timestamp = timestamp
+                # Inside a forward the name and the picture belong to the first sender.
                 name_nodes = node.xpath(
-                    ".//div[contains(concat(' ', normalize-space(@class), ' '), ' from_name ')]"
+                    f".//div[{_has('from_name')}][not(ancestor::div[{_has('forwarded')}])]"
                 )
                 if name_nodes:
                     last_sender_source_name = compact_text(name_nodes[0].text_content())
                     photo_sources = node.xpath(
-                        ".//div[contains(concat(' ', normalize-space(@class), ' '), "
-                        "' userpic_wrap ')]//img/@src"
+                        f".//div[{_has('userpic_wrap')}][not({_has('forwarded')})]//img/@src"
                     )
                     profile_links = name_nodes[0].xpath(".//a/@href")
                     last_sender_id, last_sender_identity_basis = self._sender_identity(
@@ -144,19 +204,12 @@ class TelegramHTMLParser:
                 )
                 reply_to = self._reply_target(reply_links[0]) if reply_links else None
                 reactions = [
-                    {
-                        "emoji": compact_text(reaction.text_content()),
-                        "count": self._reaction_count(reaction),
-                    }
-                    for reaction in node.xpath(
-                        ".//span[contains(concat(' ', normalize-space(@class), ' '), ' reaction ')]"
-                    )
+                    self._reaction(reaction)
+                    for reaction in node.xpath(f".//span[{_has('reaction')}]")
                 ]
                 media, attachments = self._media(node, external_id)
-                forwarded = node.xpath(
-                    ".//div[contains(concat(' ', normalize-space(@class), ' '), "
-                    "' forwarded_from ')]"
-                )
+                forwarded_from = self._forwarded_from(node, last_forwarded)
+                last_forwarded = forwarded_from or DELETED_ACCOUNT
                 links = text_nodes[0].xpath(".//a/@href") if text_nodes else []
                 yield NormalizedMessage(
                     external_id=external_id,
@@ -164,8 +217,10 @@ class TelegramHTMLParser:
                     sender_name=last_sender_name,
                     sent_at=timestamp,
                     source_local_timestamp=date_titles[0],
-                    source_timezone_assumption="UTC_PLACEHOLDER_TIMEZONE_UNSPECIFIED",
-                    resolution_confidence=0.5,
+                    source_timezone_assumption=(
+                        UNIX_UTC if exact else "UTC_PLACEHOLDER_TIMEZONE_UNSPECIFIED"
+                    ),
+                    resolution_confidence=1.0 if exact else 0.5,
                     text=text,
                     reply_to_external_id=reply_to,
                     message_type="message",
@@ -177,9 +232,7 @@ class TelegramHTMLParser:
                         "unresolved_sender_run_id": last_sender_run_id,
                         "joined_sender_inherited": "joined" in classes,
                         "reactions": reactions,
-                        "forwarded_from": (
-                            compact_text(forwarded[0].text_content()) if forwarded else None
-                        ),
+                        "forwarded_from": forwarded_from,
                         "links": links,
                         "media": media,
                     },
@@ -330,14 +383,45 @@ class TelegramHTMLParser:
         return match.group(1) if match else None
 
     @staticmethod
-    def _reaction_count(node) -> int:
-        counts = node.xpath(
-            ".//span[contains(concat(' ', normalize-space(@class), ' '), ' count ')]/text()"
-        )
+    def _forwarded_from(node, previous: str) -> str | None:
+        marks = node.xpath(f".//div[{_has('forwarded_from')}]")
+        if marks:
+            return compact_text(marks[0].text_content())
+        bodies = node.xpath(f".//div[{_has('forwarded')} and {_has('body')}]")
+        if not bodies:
+            return None
+        # The name stands before the date of the first message. In a row of forwards from one
+        # sender only the first has it.
+        names = bodies[0].xpath(f".//div[{_has('from_name')}]/text()")
+        return compact_text(names[0]) if names else previous
+
+    @staticmethod
+    def _reaction(node) -> dict[str, Any]:
+        """Read one reaction in the shape of a JSON export."""
+        people = [
+            {"from": name}
+            for title in node.xpath(f".//span[{_has('userpics')}]//@title")
+            if (name := compact_text(title))
+        ]
+        counts = node.xpath(f".//span[{_has('count')}]/text()")
         try:
-            return int(compact_text(counts[0])) if counts else 1
-        except ValueError:
-            return 1
+            count = int(compact_text(counts[0]))
+        except (IndexError, ValueError):
+            count = len(people) or 1
+        reaction: dict[str, Any] = {"count": count}
+        if people:
+            reaction["recent"] = people
+        if "paid" in (node.get("class") or "").split():
+            return {**reaction, "type": "paid", "emoji": PAID_SIGN}
+        links = node.xpath(f".//span[{_has('emoji')}]//a")
+        if links:
+            # The page shows the same hand for every custom emoji; the link tells which one it is.
+            path = (links[0].get("href") or "").strip()
+            return {**reaction, "type": CUSTOM, "document_id": path}
+        sign = node.xpath(
+            f".//text()[not(ancestor::span[{_has('userpics')} or {_has('count')}])]"
+        )
+        return {**reaction, "emoji": compact_text("".join(sign))}
 
     @staticmethod
     def _media(node, external_id: str) -> tuple[list[dict], list[NormalizedAttachment]]:

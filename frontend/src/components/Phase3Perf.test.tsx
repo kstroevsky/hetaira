@@ -8,7 +8,6 @@ import { removeDeletedCorpusQueries } from '../api/queryOptions'
 import { GroupPortraitPanel } from './GroupPortraitPanel'
 import { MetricTip, TooltipProvider } from './MetricTip'
 import { ObservatoryOverview } from './ObservatoryOverview'
-import { ParticipantScoreSvg } from './ui/ParticipantScoreSvg'
 import { WindowedList } from './ui/WindowedList'
 import * as columnarClient from '../workers/columnarClient'
 import {
@@ -34,6 +33,7 @@ function buildTestHfp1Buffer(params: {
     sentAtIso: string
     senderIdx: number
     charCount: number
+    ownCharCount?: number
     flags: number
   }>
   edges?: Array<[number, number]>
@@ -60,6 +60,7 @@ function buildTestHfp1Buffer(params: {
     32 +
     paddedMetaLen +
     nMessages * 8 +
+    nMessages * 4 +
     nMessages * 4 +
     nMessages * 4 +
     flagsPad +
@@ -89,6 +90,8 @@ function buildTestHfp1Buffer(params: {
   off += nMessages * 4
   const charArr = new Int32Array(buf, off, nMessages)
   off += nMessages * 4
+  const ownCharArr = new Int32Array(buf, off, nMessages)
+  off += nMessages * 4
   const flagsArr = new Uint8Array(buf, off, nMessages)
   off += flagsPad
   const edgeSrcArr = new Uint32Array(buf, off, edges.length)
@@ -103,6 +106,7 @@ function buildTestHfp1Buffer(params: {
     sentArr[i] = BigInt(Date.parse(params.messages[i].sentAtIso)) * 1000n
     senderArr[i] = params.messages[i].senderIdx
     charArr[i] = params.messages[i].charCount
+    ownCharArr[i] = params.messages[i].ownCharCount ?? params.messages[i].charCount
     flagsArr[i] = params.messages[i].flags
   }
   for (let i = 0; i < edges.length; i += 1) {
@@ -233,6 +237,36 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     expect(topicSlice.slice_a.eligible_messages).toBe(2)
   })
 
+  it('leaves forwarded messages and quoted text out of the text measures, not out of the replies', () => {
+    const at = (day: number) => `2025-01-0${day}T10:00:00Z`
+    const pack = parseFactsPack(
+      buildTestHfp1Buffer({
+        participants: ['p-anna', 'p-boris'],
+        messages: [
+          { sentAtIso: at(1), senderIdx: 0, charCount: 26, flags: FLAG_IS_QUESTION },
+          { sentAtIso: at(2), senderIdx: 0, charCount: 240, ownCharCount: 12, flags: 0 },
+          {
+            sentAtIso: at(3),
+            senderIdx: 0,
+            charCount: 300,
+            ownCharCount: -1,
+            flags: FLAG_HAS_OTHER_RESOLVED_REPLY,
+          },
+        ],
+      }),
+    )
+    const rest = computeParticipantSliceLocal(pack, {
+      participantId: 'p-anna',
+      dimension: 'purpose',
+      censorWindowHours: 0,
+    }).slice_b
+    expect(rest.eligible_messages).toBe(2)
+    expect(rest.own_messages).toBe(1)
+    expect(rest.substantive_count).toBe(0)
+    expect(rest.median_chars).toBe(12)
+    expect(rest.confirmed_replied_to).toBe(1)
+  })
+
   it('WindowedList renders all items natively on compact viewports (<=900px) and auto-scrolls selectedKey on desktop', () => {
     const items = Array.from({ length: 150 }, (_, i) => ({ id: `id-${i}`, label: `Участник ${i}` }))
 
@@ -293,73 +327,6 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     const listbox = screen.getByRole('listbox')
     expect(listbox).toHaveAttribute('data-windowed', 'true')
     expect(screen.getByRole('option', { name: 'Участник 140' })).toBeInTheDocument()
-  })
-
-  it('ParticipantScoreSvg loads conversation-graph on >200-message archives when messages=[] but hasWorkspaceMessages=true', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes('/conversation-graph')) {
-        return new Response(
-          JSON.stringify({
-            run: { snapshot_id: 's1', status: 'completed' },
-            messages: [
-              {
-                id: 'm1',
-                external_id: '1',
-                sender_id: 'p1',
-                sender_name: 'Анна',
-                sent_at: '2025-01-01T10:00:00Z',
-                text: 'Привет?',
-              },
-              {
-                id: 'm2',
-                external_id: '2',
-                sender_id: 'p2',
-                sender_name: 'Борис',
-                sent_at: '2025-01-01T10:05:00Z',
-                text: 'Привет!',
-              },
-            ],
-            explicit_replies: [{ source_message_id: 'm2', target_message_id: 'm1' }],
-            response_relations: [],
-            discourse_relations: [],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        )
-      }
-      return new Response('{}', { status: 404 })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <ParticipantScoreSvg
-          corpusId="c-big"
-          snapshotId="s1"
-          participantId="p1"
-          participantName="Анна"
-          messages={[]}
-          hasWorkspaceMessages
-          topPartners={[
-            {
-              participant_id: 'p2',
-              display_name: 'Борис',
-              pair_key: 'p1:p2',
-              sent_to_partner: 1,
-              received_from_partner: 1,
-            },
-          ]}
-        />
-      </QueryClientProvider>,
-    )
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('/api/corpora/c-big/conversation-graph'),
-        expect.anything(),
-      )
-    })
   })
 
   it('GroupPortraitPanel preserves split-date input focus during pending refetch and resets cleanly', async () => {
@@ -503,7 +470,6 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
           interaction_communities: [],
           top_nodes: [],
         },
-        roles: { participants: [], participant_profiles: [], communities: [], taxonomy: [] },
         lexical_evolution: { periods: [], themes: [], drifting_terms: [], emerging_terms: [] },
         semantic_themes: { themes: [], status: 'unavailable' },
         reply_structure: {

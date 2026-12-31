@@ -43,7 +43,6 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "participation",
         "reply_structure",
         "network",
-        "roles",
         "lexical_evolution",
         "semantic_themes",
         "health_primitives",
@@ -91,7 +90,7 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         semantic["change_hypothesis_family"]["id"]
     )
     assert db_session.scalar(select(func.count()).select_from(AnalyticalArtifact)) == 1
-    assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 10
+    assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 9
     measurements = list(
         db_session.scalars(
             select(MeasurementResult).where(MeasurementResult.run_id == first.run_id)

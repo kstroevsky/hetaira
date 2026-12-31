@@ -136,7 +136,10 @@ _DATA: dict[str, dict[str, Any]] = {
         "messages_with_unknown_outcome": _COUNT,
         "replies_received": _COUNT,
         "people_replying": _COUNT,
-        "others": _object({**_SPEECH, "reply_rate": _REPLY_RATE}, optional=("reply_rate",)),
+        "others": _object(
+            {**_SPEECH, "reply_rate": _REPLY_RATE, "median_of_people": _COUNT},
+            optional=("reply_rate", "median_of_people"),
+        ),
         "partners": _list(
             _object({"alias": _TEXT, "name": _TEXT, "sent": _COUNT, "received": _COUNT})
         ),

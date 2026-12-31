@@ -30,7 +30,9 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from fastapi import Request, Response
-from sqlalchemy import DateTime, and_, bindparam, case, func, inspect, select, text
+from sqlalchemy import and_, case, func, inspect, literal, select, text, true
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
@@ -40,9 +42,11 @@ from .models import (
     ContinuingThread,
     ContinuingThreadLink,
     Conversation,
+    CorpusReadEpoch,
     CorpusSnapshot,
     DependencyInvalidation,
     DiscourseRelation,
+    ExcludedPerson,
     InterpretationChallenge,
     InterpretationPlacement,
     InterpretationRevision,
@@ -92,6 +96,7 @@ class _L2WriteTask:
     etag: str
     gzip_bytes: bytes
     raw_len: int
+    base_seq: int | None  # the archive's change counter; None in a database without counters
 
 
 _L2_WRITE_QUEUE: queue.Queue[_L2WriteTask | object] = queue.Queue(maxsize=_L2_QUEUE_MAXSIZE)
@@ -479,8 +484,12 @@ def _legacy_snapshot_base_epoch(
         )
     ).one()
 
+    excluded = session.scalars(
+        select(ExcludedPerson.external_id).order_by(ExcludedPerson.external_id)
+    ).all()
+
     return _hash_tokens(
-        "base-v2",
+        "base-v3",
         corpus_id,
         snapshot.id,
         snapshot.manifest_hash,
@@ -495,6 +504,7 @@ def _legacy_snapshot_base_epoch(
         [int(rr_row[0] or 0), _ts_token(rr_row[1])],
         [int(th_row[0] or 0), _ts_token(th_row[1]), int(th_row[2] or 0)],
         [int(th_link_row[0] or 0), _ts_token(th_link_row[1])],
+        list(excluded),
     )
 
 
@@ -757,24 +767,52 @@ def _read_l2_cached_entry(spec: CachedJsonSpec, l2_key: str) -> _CachedBytesEntr
         return None
 
 
+def _l2_insert(task: _L2WriteTask, dialect_insert: Callable[[Any], Any]) -> Any:
+    """Store an answer only while its archive is unchanged.
+
+    The answer waited in a queue. Meanwhile a person may have been excluded, and what is stored
+    about them deleted: `purge_person` locks the same counter, so one of the two sees the other.
+    """
+    table = SnapshotReadCache.__table__
+    row = {
+        "cache_key": task.cache_key,
+        "corpus_id": task.corpus_id,
+        "snapshot_id": task.snapshot_id,
+        "namespace": task.namespace,
+        "etag": task.etag,
+        "payload_gzip": task.gzip_bytes,
+        "payload_size": task.raw_len,
+        "created_at": now_utc(),
+    }
+    values = select(*(literal(value, table.c[name].type) for name, value in row.items()))
+    if task.base_seq is None:
+        unchanged = true()
+    else:
+        current = (
+            select(CorpusReadEpoch.base_seq)
+            .where(CorpusReadEpoch.corpus_id == task.corpus_id)
+            .with_for_update(read=True)
+            .scalar_subquery()
+        )
+        unchanged = func.coalesce(current, 0) == task.base_seq
+    insert = dialect_insert(table).from_select(
+        list(row), values.where(unchanged), include_defaults=False
+    )
+    return insert.on_conflict_do_update(
+        index_elements=[table.c.cache_key],
+        set_={
+            name: insert.excluded[name]
+            for name in ("payload_gzip", "payload_size", "etag", "created_at")
+        },
+    )
+
+
 def _execute_l2_write_task(task: _L2WriteTask) -> None:
     engine = task.engine_ref()
     if engine is None or _is_memory_sqlite_engine(engine):
         return
     is_sqlite = engine.dialect.name == "sqlite"
     try:
-        insert_sql = text(
-            "INSERT INTO snapshot_read_cache "
-            "(cache_key, corpus_id, snapshot_id, namespace, etag, "
-            "payload_gzip, payload_size, created_at) "
-            "VALUES (:cache_key, :corpus_id, :snapshot_id, :namespace, :etag, "
-            ":payload_gzip, :payload_size, :created_at) "
-            "ON CONFLICT (cache_key) DO UPDATE SET "
-            "payload_gzip = EXCLUDED.payload_gzip, "
-            "payload_size = EXCLUDED.payload_size, "
-            "etag = EXCLUDED.etag, "
-            "created_at = EXCLUDED.created_at"
-        ).bindparams(bindparam("created_at", type_=DateTime(timezone=True)))
         prune_sql = text(
             "DELETE FROM snapshot_read_cache "
             "WHERE corpus_id = :corpus_id "
@@ -797,17 +835,7 @@ def _execute_l2_write_task(task: _L2WriteTask) -> None:
                     if not is_sqlite:
                         raw_conn.exec_driver_sql("SET LOCAL lock_timeout = '500ms'")
                     raw_conn.execute(
-                        insert_sql,
-                        {
-                            "cache_key": task.cache_key,
-                            "corpus_id": task.corpus_id,
-                            "snapshot_id": task.snapshot_id,
-                            "namespace": task.namespace,
-                            "etag": task.etag,
-                            "payload_gzip": task.gzip_bytes,
-                            "payload_size": task.raw_len,
-                            "created_at": now_utc(),
-                        },
+                        _l2_insert(task, sqlite_insert if is_sqlite else postgresql_insert)
                     )
                     if should_prune:
                         raw_conn.execute(
@@ -905,6 +933,10 @@ def _write_l2_entry(spec: CachedJsonSpec, l2_key: str, entry: _CachedBytesEntry)
     engine = getattr(bind, "engine", bind)
     if _is_memory_sqlite_engine(engine):
         return
+    # First the counter, then the check: a change between the two makes the check fail.
+    epochs = read_corpus_epochs(session, spec.l2_corpus_id)
+    if spec.verify_commit is not None and not spec.verify_commit():
+        return
     gzip_bytes = (
         entry.gzip_bytes
         if entry.gzip_bytes is not None
@@ -922,6 +954,7 @@ def _write_l2_entry(spec: CachedJsonSpec, l2_key: str, entry: _CachedBytesEntry)
                 etag=spec.etag,
                 gzip_bytes=gzip_bytes,
                 raw_len=entry.raw_len,
+                base_seq=None if epochs is None else epochs.base_seq,
             )
         )
 

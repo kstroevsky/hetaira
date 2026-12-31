@@ -32,13 +32,6 @@ const decimal = (value: number, digits: number) =>
   value.toLocaleString('ru-RU', { maximumFractionDigits: digits })
 const count = (n: number, one: string, few: string, many: string) =>
   `${number.format(n)} ${pluralRu(n, one, few, many)}`
-const roleTranslations: Record<string, string> = {
-  'broker-like': 'структурный посредник',
-  'high-volume contributor': 'активный автор',
-  'response-oriented': 'ориентирован на ответы',
-  'attention hub': 'центр внимания',
-  'occasional contributor': 'эпизодический участник',
-}
 const missingDimensionTranslations: Record<string, string> = {
   semantic_responsivity: 'семантическая отзывчивость',
   grounding: 'общее понимание',
@@ -200,7 +193,7 @@ function OverviewContent({
   onOpenEvidence: (messageId: string) => void
 }) {
   const { dimensions } = overview
-  const { temporal, participation, network, roles, lexical_evolution: lexical } = dimensions
+  const { temporal, participation, network, lexical_evolution: lexical } = dimensions
   const themes = dimensions.semantic_themes
   const reply = dimensions.reply_structure
   const source = dimensions.source
@@ -379,7 +372,7 @@ function OverviewContent({
       </CollapsibleFold>
 
       <CollapsibleFold
-        title="Сообщества и роли"
+        title="Сообщества"
         lazy
         takeaway={`${count(communities.length, 'сообщество', 'сообщества', 'сообществ')}${brokers.length ? `, чаще других между собеседниками ${brokers.join(', ')}` : ''}`}
       >
@@ -402,6 +395,9 @@ function OverviewContent({
                 </li>
               ))}
             </ul>
+          </div>
+          <div>
+            <h3>Кто в центре переписки</h3>
             <table className="ov-table">
               <thead>
                 <tr>
@@ -441,33 +437,6 @@ function OverviewContent({
               </tbody>
             </table>
             <p className="ov-note">{network.interpretation_guardrail}</p>
-          </div>
-          <div>
-            <h3>
-              Роли в обмене
-              <MetricTip title="Роли в обмене">
-                Предварительные описания по объёму, вопросам, ответам и месту в сети. Это не свойства
-                личности и не постоянные роли.
-              </MetricTip>
-            </h3>
-            <ul className="ov-roles">
-              {roles.participant_profiles.slice(0, 10).map((role) => (
-                <li key={role.participant_id}>
-                  <ParticipantIdentityPopover
-                    participantId={role.participant_id}
-                    name={role.participant}
-                    onOpenEvidence={onOpenEvidence}
-                  />
-                  <span>
-                    {role.profiles.map((profile) => roleTranslations[profile] ?? profile).join(', ')}
-                  </span>
-                  <small>
-                    {count(role.messages, 'сообщение', 'сообщения', 'сообщений')}, из них ответов{' '}
-                    {percent.format(role.reply_rate)}
-                  </small>
-                </li>
-              ))}
-            </ul>
           </div>
         </div>
       </CollapsibleFold>

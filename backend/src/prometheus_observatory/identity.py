@@ -36,6 +36,8 @@ from .models import (
 from .selectors import resolve_corpus_snapshot
 
 VALID_ACCOUNT_LINK_KINDS = frozenset({"same_person_confirmed", "same_person_suspected"})
+# Only these may join accounts in a statement about one person.
+CONFIRMED_LINKS = frozenset({"same_person_confirmed"})
 
 
 def active_linked_clusters(

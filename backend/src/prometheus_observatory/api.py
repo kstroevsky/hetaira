@@ -4311,6 +4311,30 @@ def get_participant_portrait(
         raise
 
 
+@router.get("/corpora/{corpus_id}/participants/{participant_id}/score")
+def get_participant_score(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = None,
+    page: int = Query(default=0, ge=0),
+    censor_window_hours: float = 24.0,
+    include_linked_accounts: bool = False,
+    session: Session = Depends(get_session),
+) -> Any:
+    try:
+        return PortraitService(session).get_participant_score(
+            corpus_id,
+            participant_id,
+            snapshot_id=snapshot_id,
+            page=page,
+            censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
 @router.get("/corpora/{corpus_id}/snapshots/{snapshot_id}/facts-pack")
 def get_snapshot_facts_pack(
     corpus_id: str,

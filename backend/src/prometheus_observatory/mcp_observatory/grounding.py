@@ -21,6 +21,7 @@ from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..identity import active_linked_clusters
 from ..models import Conversation, Message, Participant, SnapshotMessageRevision
 from .calendar_dates import parse_calendar_expression
@@ -366,9 +367,10 @@ def resolve_participant_fuzzy(
             steering_message="Не указано имя или алиас участника (например, @P1 или имя из чата).",
         )
 
+    hidden = excluded_participants(session, corpus_id)
     if session_state is not None:
         bound = session_state.get_participant(query)
-        if bound is not None:
+        if bound is not None and bound.participant_id not in hidden:
             return ParticipantResolution(
                 status="resolved",
                 query=query,
@@ -378,13 +380,15 @@ def resolve_participant_fuzzy(
                 linked_account_ids=bound.linked_account_ids,
             )
 
-    participants = list(
-        session.scalars(
+    participants = [
+        person
+        for person in session.scalars(
             select(Participant)
             .where(Participant.corpus_id == corpus_id)
             .order_by(Participant.display_name.asc(), Participant.id.asc())
         )
-    )
+        if person.id not in hidden
+    ]
     if not participants:
         return ParticipantResolution(
             status="not_found",

@@ -35,14 +35,17 @@ from ..models import (
     ParticipantIdentity,
     ResponseRelation,
     SnapshotMessageObservation,
+    SnapshotMessageReactor,
     SnapshotMessageRevision,
     SourceArtifact,
     new_id,
 )
 from ..object_store import ContentAddressedStore, StoredObject
-from ..schemas import ImportResult, MergeImportResult
+from ..reactions import Reactor, message_reactors
+from ..schemas import ImportResult, MergeImportResult, ReactionNamesRead
 from ..segmentation import SnapshotSegmentationService
 from ..snapshot_facts import populate_snapshot_facts_in_session
+from ..snapshot_reactors import copy_reactors, reaction_names, write_reactors
 from ..text import text_hash
 from .base import ConversationParser, NormalizedMessage
 from .merger import (
@@ -396,9 +399,9 @@ class ImportService:
         try:
             if import_run.platform in _TELEGRAM_PLATFORMS:
                 basis: TimeBasis = (
-                    telegram_time_basis(stored_path)
-                    if import_run.platform == "telegram"
-                    else "local"
+                    parser.time_basis(stored_path)
+                    if isinstance(parser, TelegramHTMLParser)
+                    else telegram_time_basis(stored_path)
                 )
                 self._check_time_basis(corpus.id, basis)
             conversation = self._conversation(
@@ -427,6 +430,7 @@ class ImportService:
                 str, tuple[list[dict[str, Any]], str | None, str, dict[str, Any]]
             ] = {}
             observed_head_sigs: dict[str, tuple[str, bool, datetime | None]] = {}
+            observed_reactors: dict[str, list[Reactor]] = {}
             obs_min_sent: datetime | None = None
             obs_max_sent: datetime | None = None
             for ordinal, item in enumerate(parser.iter_messages(stored_path), start=1):
@@ -436,6 +440,8 @@ class ImportService:
                     "observed",
                     {},
                 )
+                if named := message_reactors(item):
+                    observed_reactors[item.external_id] = named
                 observed_head_sigs[item.external_id] = _rev_sig(
                     text_hash(item.text),
                     "deleted" if item.tombstone else "original",
@@ -502,6 +508,7 @@ class ImportService:
                 conversation,
                 observed_meta=observed_meta,
                 observed_head_sigs=observed_head_sigs,
+                observed_reactors=observed_reactors,
                 incoming_coverage_windows=single_windows,
             )
             if not legacy_extended:
@@ -1178,6 +1185,7 @@ class ImportService:
                 str, tuple[list[dict[str, Any]], str | None, str, dict[str, Any]]
             ] = {}
             observed_head_sigs: dict[str, tuple[str, bool, datetime | None]] = {}
+            observed_reactors: dict[str, list[Reactor]] = {}
             obs_min_sent: datetime | None = None
             obs_max_sent: datetime | None = None
             reply_overrides: dict[str, str] = {}
@@ -1190,6 +1198,8 @@ class ImportService:
                     rec.presence_status,
                     rec.merge_provenance(),
                 )
+                if rec.reactors:
+                    observed_reactors[rec.external_id] = rec.reactors
                 head_rev = rec.revisions[-1]
                 observed_head_sigs[rec.external_id] = _rev_sig(
                     head_rev.text_hash, head_rev.revision_kind, head_rev.edited_at
@@ -1253,6 +1263,7 @@ class ImportService:
                 conversation,
                 observed_meta=observed_meta,
                 observed_head_sigs=observed_head_sigs,
+                observed_reactors=observed_reactors,
                 incoming_coverage_windows=per_export_windows,
             )
             if not legacy_extended:
@@ -1577,6 +1588,7 @@ class ImportService:
         ]
         | None = None,
         observed_head_sigs: dict[str, tuple[str, bool, datetime | None]] | None = None,
+        observed_reactors: dict[str, list[Reactor]] | None = None,
         incoming_coverage_windows: list[tuple[int | None, int | None, datetime, datetime]]
         | None = None,
     ) -> CorpusSnapshot:
@@ -1597,6 +1609,9 @@ class ImportService:
             else None
         )
         parent_obs_by_msg: dict[str, SnapshotMessageObservation] = {}
+        reactors_by_message: dict[str, list[Reactor]] = {}
+        # Messages that this import does not hold keep the names of the parent snapshot.
+        kept_from_parent: dict[str, str] = {}
         if parent is not None:
             for obs in self.session.scalars(
                 select(SnapshotMessageObservation)
@@ -1604,6 +1619,14 @@ class ImportService:
                 .execution_options(yield_per=self.settings.import_batch_size)
             ):
                 parent_obs_by_msg[obs.message_id] = obs
+            kept_from_parent = {
+                message_id: message_id
+                for message_id in self.session.scalars(
+                    select(SnapshotMessageReactor.message_id)
+                    .where(SnapshotMessageReactor.snapshot_id == parent.id)
+                    .distinct()
+                )
+            }
 
             statement = (
                 select(
@@ -1753,6 +1776,9 @@ class ImportService:
             )
             if incoming is not None:
                 rx_list, sender_name, presence_status, merge_prov = incoming
+                kept_from_parent.pop(message_id, None)
+                if named := (observed_reactors or {}).get(external_id):
+                    reactors_by_message[message_id] = named
             else:
                 prev_obs = parent_obs_by_msg.get(message_id)
                 if prev_obs is not None:
@@ -1828,6 +1854,15 @@ class ImportService:
         snapshot.manifest_hash = digest.hexdigest()
         snapshot.message_count = count
         populate_snapshot_facts_in_session(self.session, import_run.corpus_id, snapshot.id)
+        write_reactors(
+            self.session,
+            snapshot,
+            reactors_by_message,
+            platform=import_run.platform,
+            source_namespace=import_run.source_namespace,
+        )
+        if parent is not None:
+            copy_reactors(self.session, parent.id, snapshot.id, kept_from_parent)
         artifact = SourceArtifact(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -1906,7 +1941,8 @@ class ImportService:
             self.session.execute(
                 text(
                     "ANALYZE messages, message_revisions, snapshot_message_revisions, "
-                    "snapshot_message_facts, response_relations, participants"
+                    "snapshot_message_facts, snapshot_message_reactors, response_relations, "
+                    "participants"
                 )
             )
             self.session.commit()
@@ -1930,6 +1966,9 @@ class ImportService:
             imported_messages=import_run.processed_messages,
             imported_participants=import_run.imported_participants,
             warnings=import_run.warnings,
+            reactions=ReactionNamesRead(
+                **reaction_names(self.session, import_run.snapshot_id)
+            ),
         )
 
     def _latest_snapshot(self, corpus_id: str) -> CorpusSnapshot | None:

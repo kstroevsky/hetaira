@@ -444,7 +444,8 @@ def test_open_questions_use_the_shared_question_rule(tmp_path: Path) -> None:
     assert "хорошего врача" in unanswered.text
     assert "example.test" not in unanswered.text
     assert "Really" not in unanswered.text
-    assert "сообщений со знаком «?»" in overview.text
+    # The overview counts by the same rule.
+    assert "4 вопросов и просьб о совете" in overview.text
 
 
 def _import_rows(

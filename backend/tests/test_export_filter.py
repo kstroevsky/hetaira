@@ -206,6 +206,40 @@ def test_filter_strips_reaction_entries_on_kept_messages(tmp_path: Path) -> None
     assert result.removed_reaction_entries == 1
 
 
+def test_filter_cleans_the_people_a_merged_export_keeps(tmp_path: Path) -> None:
+    def named(*people: str) -> list[dict[str, object]]:
+        return [{"reaction": "👍", "from_id": who, "from": "Имя"} for who in people]
+
+    history = [
+        {"export_index": 0, "reactions": [{"emoji": "👍", "count": 2, "recent": named("user101")}]},
+        {"export_index": 1, "reactions": [{"emoji": "👍", "count": 3}]},
+    ]
+    merged = {"reactors": named("user101", "user202"), "reaction_history": history}
+    source = tmp_path / "merged.json"
+    message = {
+        "id": 1,
+        "type": "message",
+        "date": "2025-01-01T09:00:00+00:00",
+        "from_id": "user202",
+        "text": "Текст",
+        "reactions": [{"emoji": "👍", "count": 3}],
+        "hetaira_merge": merged,
+    }
+    source.write_text(
+        json.dumps({"hetaira_merge_manifest": {}, "messages": [message]}), encoding="utf-8"
+    )
+    target = tmp_path / "out.json"
+    result = write_without_people(source, target, {"user101"})
+
+    written = target.read_text(encoding="utf-8")
+    assert "user101" not in written
+    (kept,) = json.loads(written)["messages"]
+    assert kept["hetaira_merge"]["reactors"] == named("user202")
+    counts = [step["reactions"][0]["count"] for step in kept["hetaira_merge"]["reaction_history"]]
+    assert counts == [2, 3]
+    assert result.removed_reaction_entries == 2
+
+
 def test_broken_json_leaves_no_target(tmp_path: Path) -> None:
     source = tmp_path / "broken.json"
     source.write_text("{not json", encoding="utf-8")

@@ -242,6 +242,7 @@ function PlacesBlock({
               <strong>{place.corpus_name}</strong>
               {place.is_date_slice ? ' · срез' : ''}
               {` · сообщений: ${place.message_count}`}
+              {place.reaction_count ? ` · реакций: ${place.reaction_count}` : ''}
               {place.cannot_verify ? ' · нельзя проверить' : ''}
               {place.cannot_verify ? (
                 <button

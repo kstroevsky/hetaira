@@ -220,7 +220,6 @@
 .ov-turns,
 .ov-findings,
 .ov-communities,
-.ov-roles,
 .ov-changes ul,
 .ov-lexical ul {
   list-style: none;
@@ -612,22 +611,6 @@
   margin-right: 6px;
   color: var(--ink);
   font-weight: 600;
-}
-.ov-roles li {
-  display: grid;
-  gap: 2px;
-  padding: 8px 0;
-  border-top: 1px solid var(--line);
-  font-size: 14px;
-  color: var(--ink-2);
-}
-.ov-roles .participant-identity {
-  color: var(--ink);
-  font-weight: 600;
-}
-.ov-roles small {
-  font-size: 14px;
-  color: var(--ink-3);
 }
 .ov-findings {
   display: grid;

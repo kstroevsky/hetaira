@@ -10,6 +10,7 @@ import { MarkHint } from '../ui/MarkHint'
 import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
+import { layoutScore } from './scoreLayout'
 import { Skel, SkeletonBox } from '../ui/Skeleton'
 import { ScrollArea } from '../ui/ScrollArea'
 
@@ -18,7 +19,6 @@ type ExplicitReplyEdge = {
   target_message_id: string
 }
 
-const SESSION_GAP_MS = 8 * 60 * 60 * 1000
 const MONTHS_GEN = [
   'января',
   'февраля',
@@ -194,30 +194,12 @@ export function GraphHeroCharts({
     const T = 32
     const lh = 30
 
-    const xById = new Map<string, number>()
-    const heads: Array<{ x: number; label: string }> = []
-    let prevTs: number | null = null
-    let sessionCount = 0
-    for (const m of visible) {
-      const ts = new Date(m.sent_at).getTime()
-      if (prevTs === null || ts - prevTs > SESSION_GAP_MS) sessionCount += 1
-      prevTs = ts
-    }
-
-    const gap = sessionCount > 6 ? 10 : 18
-    const step = (W - L - R - Math.max(0, sessionCount - 1) * gap) / Math.max(1, visible.length)
-    let cx = L + 8
-    prevTs = null
-    for (const m of visible) {
-      const ts = new Date(m.sent_at).getTime()
-      if (prevTs === null || ts - prevTs > SESSION_GAP_MS) {
-        if (prevTs !== null) cx += gap
-        heads.push({ x: cx, label: shortDate(m.sent_at) })
-      }
-      prevTs = ts
-      xById.set(m.id, cx)
-      cx += step
-    }
+    const { x, breaks } = layoutScore(
+      visible.map((m) => new Date(m.sent_at).getTime()),
+      L + 8,
+      W - R,
+    )
+    const xById = new Map(visible.map((m, i) => [m.id, x[i]]))
 
     const laneIdx = new Map(lanes.map((l, i) => [l.key, i]))
     const yOf = (key: string) => T + 16 + (laneIdx.get(key) ?? 0) * lh
@@ -249,7 +231,7 @@ export function GraphHeroCharts({
       T,
       lh,
       lanes,
-      heads,
+      breaks,
       visible,
       xById,
       yOf,
@@ -343,18 +325,18 @@ export function GraphHeroCharts({
                 </pattern>
               </defs>
 
-              {scoreModel.heads.map((h, i) => (
+              {scoreModel.breaks.map((mark, i) => (
                 <g key={`h-${i}`}>
                   <line
-                    x1={h.x - 8}
-                    x2={h.x - 8}
+                    x1={mark.x - 4}
+                    x2={mark.x - 4}
                     y1={scoreModel.T - 6}
                     y2={scoreModel.T + scoreModel.lanes.length * scoreModel.lh}
                     stroke="var(--line)"
                   />
-                  {scoreModel.heads.length <= 8 || i % Math.ceil(scoreModel.heads.length / 7) === 0 ? (
-                    <text x={h.x - 3} y={16} fontSize="13" fontWeight="600" fill="var(--ink)">
-                      {h.label}
+                  {mark.label ? (
+                    <text x={mark.labelX} y={16} fontSize="13" fontWeight="600" fill="var(--ink)">
+                      {mark.label}
                     </text>
                   ) : null}
                 </g>

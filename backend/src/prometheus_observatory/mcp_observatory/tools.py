@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..atlas import AtlasService
-from ..identity import active_linked_clusters
+from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..investigations import compute_comparison_result
 from ..models import (
     Conversation,
@@ -1120,7 +1120,7 @@ class ObservatoryToolbox:
                 f"Снимок: {ov['total_messages']} сообщений, "
                 f"{ov['resolved_participants_count']} активных разрешённых участников, "
                 f"{ov['explicit_replies_in_snapshot']} явных ответов, "
-                f"{ov['question_messages_count']} сообщений со знаком «?»."
+                f"{ov['question_messages_count']} вопросов и просьб о совете."
             ),
             (
                 f"Пропуски и цензурирование: {ov['unresolved_sender_messages']} сообщений "
@@ -1641,9 +1641,9 @@ class ObservatoryToolbox:
 
         accounts = {res.participant_id}
         if include_linked_accounts:
-            accounts |= active_linked_clusters(self.session, self.corpus.id).get(
-                res.participant_id, set()
-            )
+            accounts |= active_linked_clusters(
+                self.session, self.corpus.id, kinds=CONFIRMED_LINKS
+            ).get(res.participant_id, set())
         if period:
             if (compare_by or "none").strip().lower() != "none":
                 return self._steering_error(
@@ -1690,6 +1690,7 @@ class ObservatoryToolbox:
             "others": {
                 "question_share": share(base.get("question_rate")),
                 "substantive_share": share(base.get("substantive_rate")),
+                "median_of_people": base["people"],
             },
             "partners": [],
         }
@@ -1697,11 +1698,17 @@ class ObservatoryToolbox:
         facts: list[str] = [
             (
                 f"Участник {res.alias} ({safe_dn}): {out['messages_sent']} сообщений "
-                f"(сообщений со знаком «?» {_pct(out.get('question_rate'))} vs база других "
-                f"{_pct(base.get('question_rate'))}; содержательных "
-                f"{_pct(out.get('substantive_rate'))} vs база "
-                f"{_pct(base.get('substantive_rate'))}; "
-                f"медиана длины {out.get('median_message_chars')} симв.)."
+                f"(из них пересланных {out['forwarded_messages']}, в доли не входят; "
+                f"вопросов {_pct(out.get('question_rate'))}, содержательных "
+                f"{_pct(out.get('substantive_rate'))}, "
+                f"медиана длины {out.get('median_message_chars')} симв.). "
+                + (
+                    f"Медиана {base['people']} других участников: вопросов "
+                    f"{_pct(base['question_rate'])}, содержательных "
+                    f"{_pct(base['substantive_rate'])}."
+                    if base["available"]
+                    else "Сравнить с медианой нельзя: мало участников с достаточным числом реплик."
+                )
             ),
             (
                 f"Входящий отклик: подтверждённая доля ответов "

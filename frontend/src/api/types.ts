@@ -2842,19 +2842,6 @@ export type ObservatoryOverview = {
       }>
       interpretation_guardrail: string
     }
-    roles: {
-      participant_profiles: Array<{
-        participant_id: string
-        participant: string
-        profiles: string[]
-        messages: number
-        mean_message_characters: number
-        question_rate: number
-        reply_rate: number
-        betweenness: number
-        status: string
-      }>
-    }
     lexical_evolution: {
       method: string
       themes: Array<{
@@ -3888,6 +3875,33 @@ export type ParticipantThreadRow = {
   total_thread_messages: number
 }
 
+export type ParticipantScoreStatus = 'answered' | 'unanswered' | 'unknown_author' | 'too_early'
+
+export type ParticipantScoreMessage = {
+  message_id: string
+  revision_id: string
+  external_id: string
+  sender_id: string | null
+  sender_name: string
+  sent_at: string
+  excerpt: string
+  own: boolean
+  status: ParticipantScoreStatus | null
+}
+
+/** The latest turns of a participant with their context; the totals cover the whole snapshot. */
+export type ParticipantScore = {
+  own_total: number
+  /** How many of the latest turns come after the ones sent here. */
+  own_offset: number
+  own_shown: number
+  own_answered: number
+  own_unanswered: number
+  own_unknown: number
+  messages: ParticipantScoreMessage[]
+  replies: Array<{ source_id: string; target_id: string }>
+}
+
 export type ParticipantPortraitResponse = {
   corpus_id: string
   snapshot_id: string
@@ -3922,6 +3936,9 @@ export type ParticipantPortraitResponse = {
   outgoing_contributions: {
     messages_sent: number
     share_of_resolved_messages: number | null
+    /** Forwards stay in `messages_sent`, but the measures of text leave them out. */
+    forwarded_messages: number
+    own_messages: number
     questions_asked: number
     question_rate: number | null
     explicit_replies_sent: number
@@ -3933,7 +3950,9 @@ export type ParticipantPortraitResponse = {
     conversations_active_in: number
     group_baseline: {
       available: boolean
-      other_resolved_messages: number
+      /** The baseline is the median of this many other people; 0 when there are too few. */
+      people: number
+      min_own_messages: number
       question_rate: number | null
       substantive_rate: number | null
       median_message_chars: number | null
@@ -3964,6 +3983,7 @@ export type ParticipantPortraitResponse = {
     unacknowledged_examples: PortraitTurnCard[]
   }
   top_partners: ParticipantPartnerRow[]
+  score: ParticipantScore
   top_threads: ParticipantThreadRow[]
   live_claims: LiveClaimsResponse
 }
@@ -3973,6 +3993,7 @@ export type ParticipantSliceDimension = 'period' | 'partner' | 'topic' | 'purpos
 export type ParticipantSliceSummary = {
   label: string
   eligible_messages: number
+  own_messages: number
   sparse_warning: boolean
   questions_count: number
   question_rate: number | null
@@ -4025,6 +4046,13 @@ export type EvidenceBasketItem = {
 
 export type ImportPlatform = 'telegram' | 'telegram_html' | 'whatsapp'
 
+export type ReactionNames = {
+  total: number
+  named: number
+  messages: number
+  messages_all_named: number
+}
+
 export type ImportResult = {
   import_run_id: string
   corpus_id: string
@@ -4034,6 +4062,7 @@ export type ImportResult = {
   imported_messages: number
   imported_participants: number
   warnings: string[]
+  reactions?: ReactionNames | null
 }
 
 export type MergeManifestCounts = {
@@ -4717,6 +4746,7 @@ export type ExcludedPersonPlace = {
   corpus_id: string
   corpus_name: string
   message_count: number
+  reaction_count?: number
   cannot_verify: boolean
   cannot_verify_note: string | null
   checked: boolean

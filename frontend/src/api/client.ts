@@ -83,6 +83,7 @@ import type {
   EpisodeMicroscope,
   ParticipantIdentityProfile,
   ParticipantPortraitResponse,
+  ParticipantScore,
   ParticipantSliceCompareResponse,
   ParticipantSliceDimension,
   RecoveryLabTemplate,
@@ -1833,6 +1834,25 @@ export async function fetchParticipantPortrait(
     return null
   }
   return parsed as ParticipantPortraitResponse
+}
+
+export async function fetchParticipantScore(
+  corpusId: string,
+  participantId: string,
+  options: { snapshotId: string; page: number; includeLinkedAccounts?: boolean },
+  signal?: AbortSignal,
+): Promise<ParticipantScore> {
+  const qs = new URLSearchParams({
+    snapshot_id: options.snapshotId,
+    page: String(options.page),
+  })
+  if (options.includeLinkedAccounts) {
+    qs.set('include_linked_accounts', 'true')
+  }
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/score?${qs.toString()}`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export async function fetchParticipantSliceCompare(

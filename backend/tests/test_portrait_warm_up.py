@@ -181,7 +181,7 @@ def _stored(factory: sessionmaker[Session]) -> set[tuple[str, str]]:
     with factory() as session:
         rows = session.execute(
             select(SnapshotReadCache.corpus_id, SnapshotReadCache.snapshot_id).where(
-                SnapshotReadCache.namespace == "group-portrait-v2"
+                SnapshotReadCache.namespace == "group-portrait-v3"
             )
         )
         return {(corpus_id, snapshot_id) for corpus_id, snapshot_id in rows}

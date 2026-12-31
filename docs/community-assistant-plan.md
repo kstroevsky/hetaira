@@ -283,7 +283,7 @@ build_digest(messages, *, me, start: Start, names, reply_to_sender, buffer_since
 
 ### 5.1 Before phase 3
 
-- **OWNER-01.** Export the chat in Telegram Desktop: open the chat, menu, "Export chat history", format **JSON**, without media, for the whole period. As far as known, JSON keeps a separate id for each deleted account, which HTML does not. One public report says that an empty name can also belong to a channel or an anonymous admin, so the label "Deleted Account" is not certain [29]. Check first that the export holds other people's messages too.
+- **OWNER-01.** Export the chat in Telegram Desktop: open the chat, menu, "Export chat history", format **JSON**, for the whole period, with **Stickers** ticked and all other media off. Without stickers Telegram Desktop writes no id for a custom emoji, so nobody can tell later which one a reaction was. The separate app Telegram for macOS does not write who reacted. As far as known, JSON keeps a separate id for each deleted account, which HTML does not. One public report says that an empty name can also belong to a channel or an anonymous admin, so the label "Deleted Account" is not certain [29]. Check first that the export holds other people's messages too.
 - **OWNER-02.** After phase 1 is in place, create a **new** corpus and import the JSON file there. Do not merge it with an older corpus of the same chat: an older file may hold messages that people have deleted since, and mixed clocks must not share one corpus (DATA-03). The owner may decide otherwise.
 - **OWNER-03.** Decide whether an older corpus of the same chat is deleted after the new one was checked. Deleting it also deletes its account links and saved studies. Date slices made from it stay, because they are separate copies. Wait until phase 3 is done, so that ASSIST-10 can carry the account links over first. Nothing in this plan deletes it by itself.
 
@@ -333,12 +333,12 @@ build_digest(messages, *, me, start: Start, names, reply_to_sender, buffer_since
 
 ### 6.5 Better question rule in the MCP answer
 
-- **DATA-10.** Do not change `SnapshotMessageFact.is_question` or its column. Portraits, the facts pack and saved results depend on the old meaning.
+- **DATA-10.** Do not change `SnapshotMessageFact.is_question` or its column. Portraits, the facts pack and saved results depend on the old meaning. *Done differently later (2026-12-31):* the portrait repairs moved all three to `chat_rules.is_question` in revision `d2e3f4a5b6c7`, which empties the facts and the stored answers.
 - **DATA-11.** Use `chat_rules.questions` in the MCP answers about open questions.
   - `QuestionIndex` loads the texts of the snapshot once, applies `is_question` and `question_state`, and keeps only ids and states. `unanswered_questions(scope, index)` receives it. `now` is the time of the last message of the archive.
   - Leave out questions without a `sender`. Count each other question once, first rule that fits: `answered_questions` (state `answered`); `questions_with_unknown_outcome` (state `answer_unknown`, or no Reply and asked in the last 24 hours of the archive); `maybe_answered_questions`; `unanswered_questions` (`open`). The four add up to `questions`. Fields that exist keep their names. Sort newest first.
   - The whole-archive focus `unanswered` uses the same function, also for its examples.
-  - The headline that counts texts with "?" is called "сообщений со знаком «?»", so that two different counts are not both called questions.
+  - The headline of the overview counts questions by the same rule and is called "вопросов и просьб о совете".
 - **DATA-12.** Gate for DATA-11: all 131 `SEEN` questions pass. If some fail only because a count follows the new rule, show the owner the old and new values before you change the expected ones. If they fail for another reason, undo DATA-11 and go on; no later phase needs it.
 
 ### 6.6 Commits of this phase
