@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { getLabSettings, mapLabErrorRu } from '../api/labClient'
 import { ExperimentalLabWorkbench } from './ExperimentalLabWorkbench'
 
 afterEach(() => {
@@ -658,4 +659,27 @@ it('resets the selected participant and hides numbers after snapshot or corpus c
   )
   expect(await screen.findByText('Галина')).toBeTruthy()
   expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('p9')
+})
+
+it('reads a non-JSON lab error body once instead of consuming the stream twice', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('лаборатория временно недоступна', { status: 503 })),
+  )
+  await expect(getLabSettings('c1')).rejects.toThrow('лаборатория временно недоступна')
+})
+
+it('maps lab HTTP and raw English errors to Russian without rewriting Cyrillic messages', () => {
+  expect(mapLabErrorRu(new Error('HTTP 404'))).toBe('Ресурс экспериментального раздела не найден.')
+  expect(mapLabErrorRu(new Error('lab_disabled'))).toBe('Экспериментальная лаборатория выключена.')
+  expect(mapLabErrorRu(new Error('snapshot_id is required'))).toBe('Нужен идентификатор снимка.')
+  expect(mapLabErrorRu(new Error('http 503'))).toBe(
+    'Не удалось выполнить запрос экспериментального раздела',
+  )
+  expect(mapLabErrorRu(new Error('laboratory temporarily unavailable'))).toBe(
+    'Не удалось выполнить запрос экспериментального раздела',
+  )
+  expect(mapLabErrorRu(new Error('лаборатория временно недоступна'))).toBe(
+    'лаборатория временно недоступна',
+  )
 })

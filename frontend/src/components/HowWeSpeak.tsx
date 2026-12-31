@@ -3,8 +3,10 @@ import { useState } from 'react'
 
 import {
   buildToneFacts,
+  createToneCensusSet,
   fetchToneArcs,
   fetchToneCascades,
+  fetchToneCensusShares,
   fetchToneChills,
   fetchToneComputeStatus,
   fetchToneDictionary,
@@ -22,6 +24,7 @@ import {
   fetchToneStance,
   fetchToneStickers,
   fetchToneVoices,
+  mapToneErrorRu,
   writeToneDictionary,
   type ToneCensusShare,
 } from '../api/toneClient'
@@ -91,6 +94,28 @@ function censusReadingState(readingCount: number, share: ToneCensusShare): strin
 function upperBoundWords(share: ToneCensusShare): string {
   const bound = share.manski_upper ?? share.primary_p95 ?? share.primary_high
   return shareWords(bound)
+}
+
+function QueryStatus({
+  pending,
+  error,
+  loadingText,
+  errorText,
+}: {
+  pending: boolean
+  error: unknown
+  loadingText: string
+  errorText: string
+}) {
+  if (pending) return <p>{loadingText}</p>
+  if (error) {
+    return (
+      <p role="alert">
+        {errorText} {mapToneErrorRu(error)}
+      </p>
+    )
+  }
+  return null
 }
 
 function CensusShareCard({
@@ -226,6 +251,14 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   const [afterEnd, setAfterEnd] = useState('2026-03-01T00:00:00Z')
   const [stanceSrc, setStanceSrc] = useState('')
   const [stanceDst, setStanceDst] = useState('')
+  const censusScope = `${corpusId}:${snapshotId}`
+  const [createdAnnotationSet, setCreatedAnnotationSet] = useState<{
+    scope: string
+    id: string
+  } | null>(null)
+  const createdAnnotationSetId =
+    createdAnnotationSet?.scope === censusScope ? createdAnnotationSet.id : null
+  const activeAnnotationSetId = createdAnnotationSetId ?? annotationSetId
 
   const statusQuery = useQuery({
     queryKey: ['tone-compute-status', corpusId, snapshotId],
@@ -236,9 +269,26 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   const factsReady = Boolean(statusQuery.data?.facts_ready)
 
   const overviewQuery = useQuery({
-    queryKey: ['tone-overview', corpusId, snapshotId, annotationSetId ?? ''],
-    queryFn: ({ signal }) => fetchToneOverview(corpusId, snapshotId, annotationSetId, signal),
+    queryKey: ['tone-overview', corpusId, snapshotId, activeAnnotationSetId ?? ''],
+    queryFn: ({ signal }) => fetchToneOverview(corpusId, snapshotId, activeAnnotationSetId, signal),
     enabled: factsReady,
+  })
+
+  const censusSharesQuery = useQuery({
+    queryKey: ['tone-census-shares', corpusId, snapshotId, activeAnnotationSetId ?? ''],
+    queryFn: ({ signal }) =>
+      fetchToneCensusShares(
+        corpusId,
+        snapshotId,
+        activeAnnotationSetId as string,
+        'tone_key',
+        'шутка',
+        signal,
+      ),
+    enabled:
+      factsReady &&
+      Boolean(activeAnnotationSetId) &&
+      (overviewQuery.data?.reading_count ?? 0) > 0,
   })
 
   const signsQuery = useQuery({
@@ -348,8 +398,52 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   const rebuild = useMutation({
     mutationFn: () => buildToneFacts(corpusId, snapshotId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tone-compute-status', corpusId, snapshotId] })
-      void queryClient.invalidateQueries({ queryKey: ['tone-overview', corpusId, snapshotId] })
+      const toneKeys = [
+        'tone-overview',
+        'tone-compute-status',
+        'tone-signs',
+        'tone-phrases',
+        'tone-dictionary',
+        'tone-reactions',
+        'tone-arcs',
+        'tone-follow-ups',
+        'tone-change',
+        'tone-lsm',
+        'tone-voices',
+        'tone-irony-pairs',
+        'tone-frames',
+        'tone-chills',
+        'tone-shapes',
+        'tone-shifts',
+        'tone-stickers',
+        'tone-cascades',
+        'tone-stance',
+        'tone-census-shares',
+      ]
+      for (const key of toneKeys) {
+        void queryClient.invalidateQueries({ queryKey: [key, corpusId, snapshotId] })
+      }
+    },
+  })
+
+  const censusSetMutation = useMutation({
+    mutationFn: (vars: { corpusId: string; snapshotId: string }) =>
+      createToneCensusSet(vars.corpusId, {
+        snapshot_id: vars.snapshotId,
+        name: 'Перепись тона',
+        target_size: 400,
+      }),
+    onSuccess: (created, vars) => {
+      setCreatedAnnotationSet({
+        scope: `${vars.corpusId}:${vars.snapshotId}`,
+        id: created.annotation_set_id,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-overview', vars.corpusId, vars.snapshotId],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-census-shares', vars.corpusId, vars.snapshotId],
+      })
     },
   })
 
@@ -380,11 +474,13 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
       void queryClient.invalidateQueries({ queryKey: ['tone-dictionary', corpusId, snapshotId] })
     },
     onError: (error: Error) => {
-      setGlossError(error.message || 'не удалось записать пометку')
+      setGlossError(mapToneErrorRu(error) || 'Не удалось записать пометку.')
     },
   })
 
   const overview = overviewQuery.data
+  const censusShare = censusSharesQuery.data?.share ?? overview?.census
+  const censusReadingCount = overview?.reading_count ?? 0
   const cueDays = overview?.cue_counts?.days ?? []
   const dayCueTotal = cueDays.reduce((sum, day) => {
     const counts = Object.values(day.cue_counts ?? {})
@@ -436,6 +532,11 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
           Пересчитать признаки тона
         </button>
       </header>
+      {rebuild.isError ? (
+        <p className="search-banner error" role="alert">
+          Не удалось пересчитать признаки тона. {mapToneErrorRu(rebuild.error)}
+        </p>
+      ) : null}
 
       <div className="hx-key" aria-label="Виды утверждений">
         <EpistemicMark kind="solid" label="посчитанный признак" showLabel />
@@ -458,11 +559,32 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
               {overviewQuery.isError ? (
                 <p role="alert">Обзор тона недоступен для этого снимка.</p>
               ) : null}
-              {overview ? (
+              {overview && censusShare ? (
                 <>
+                  <article className="ov-sec" aria-label="Набор переписи">
+                    <h3>Перепись владельца</h3>
+                    {activeAnnotationSetId ? (
+                      <p>Активный набор переписи: {activeAnnotationSetId}.</p>
+                    ) : (
+                      <p>Набор переписи ещё не выбран. Создайте его, чтобы читать долю по разметке владельца.</p>
+                    )}
+                    <button
+                      type="button"
+                      className="vw-btn"
+                      disabled={censusSetMutation.isPending}
+                      onClick={() => censusSetMutation.mutate({ corpusId, snapshotId })}
+                    >
+                      Создать набор переписи
+                    </button>
+                    {censusSetMutation.isError ? (
+                      <p role="alert">
+                        Не удалось создать набор переписи. {mapToneErrorRu(censusSetMutation.error)}
+                      </p>
+                    ) : null}
+                  </article>
                   <CensusShareCard
-                    share={overview.census}
-                    readingCount={overview.reading_count}
+                    share={censusShare}
+                    readingCount={censusReadingCount}
                   />
                   <article className="ov-sec" aria-label="Признаки по дням">
                     <h3>
@@ -514,18 +636,26 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                 <h3>
                   <EpistemicMark kind="solid" label="посчитанный признак" showLabel /> Знаки
                 </h3>
-                {signsQuery.isLoading ? <p>Загружаем знаки…</p> : null}
-                {(signsQuery.data?.items ?? []).length === 0 && !signsQuery.isLoading ? (
+                <QueryStatus
+                  pending={signsQuery.isLoading}
+                  error={signsQuery.error}
+                  loadingText="Загружаем знаки…"
+                  errorText="Знаки недоступны для этого снимка."
+                />
+                {(signsQuery.data?.items ?? []).length === 0 &&
+                !signsQuery.isLoading &&
+                !signsQuery.isError ? (
                   <p>Знаков в этом снимке нет.</p>
-                ) : (
+                ) : null}
+                {signsQuery.data && !signsQuery.isError ? (
                   <ul>
-                    {(signsQuery.data?.items ?? []).map((item) => (
+                    {(signsQuery.data.items ?? []).map((item) => (
                       <li key={`${item.sign_kind}-${item.sign_key}`}>
                         {item.sign_key} · {item.sign_kind} · {item.uses}
                       </li>
                     ))}
                   </ul>
-                )}
+                ) : null}
               </article>
               <article className="ov-sec" aria-label="Словарь владельца">
                 <h3>
@@ -555,22 +685,36 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                   </button>
                 </form>
                 {glossError ? <p role="alert">{glossError}</p> : null}
-                <ul>
-                  {(dictionaryQuery.data?.items ?? []).map((item) => (
-                    <li key={item.id}>
-                      {item.sign_key}: {item.gloss}{' '}
-                      <button
-                        type="button"
-                        className="vw-btn"
-                        onClick={() => setChallengeClaimId(item.id)}
-                      >
-                        Оспорить этот вывод
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <QueryStatus
+                  pending={dictionaryQuery.isLoading}
+                  error={dictionaryQuery.error}
+                  loadingText="Загружаем словарь…"
+                  errorText="Словарь недоступен для этого снимка."
+                />
+                {dictionaryQuery.data && !dictionaryQuery.isError ? (
+                  <ul>
+                    {(dictionaryQuery.data.items ?? []).map((item) => (
+                      <li key={item.id}>
+                        {item.sign_key}: {item.gloss}{' '}
+                        <button
+                          type="button"
+                          className="vw-btn"
+                          onClick={() => setChallengeClaimId(item.id)}
+                        >
+                          Оспорить этот вывод
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </article>
-              {phrasesQuery.data ? (
+              <QueryStatus
+                pending={phrasesQuery.isLoading}
+                error={phrasesQuery.error}
+                loadingText="Загружаем крылатые фразы…"
+                errorText="Крылатые фразы недоступны для этого снимка."
+              />
+              {phrasesQuery.data && !phrasesQuery.isError ? (
                 <p>
                   <EpistemicMark kind="dashed" label="прочтение владельца" showLabel /> Крылатые
                   фразы, ритуалы и истории показаны как описания форм, без оценки характера.
@@ -581,8 +725,13 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
 
           {tab === 'reactions' ? (
             <div>
-              {reactionsQuery.isLoading ? <p>Загружаем реакции…</p> : null}
-              {reactionsQuery.data ? (
+              <QueryStatus
+                pending={reactionsQuery.isLoading}
+                error={reactionsQuery.error}
+                loadingText="Загружаем реакции…"
+                errorText="Реакции недоступны для этого снимка."
+              />
+              {reactionsQuery.data && !reactionsQuery.isError ? (
                 <>
                   <p>
                     Покрытие имён: {reactionsQuery.data.named} / {reactionsQuery.data.total}.{' '}
@@ -622,16 +771,31 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
             <div>
               <article className="ov-sec" aria-label="Дуги разговоров">
                 <h3>Дуги разговоров</h3>
-                {arcsQuery.data ? (
+                <QueryStatus
+                  pending={arcsQuery.isLoading}
+                  error={arcsQuery.error}
+                  loadingText="Загружаем дуги…"
+                  errorText="Дуги разговоров недоступны для этого снимка."
+                />
+                {arcsQuery.data && !arcsQuery.isError ? (
                   <p>
                     Разговоров: {arcsQuery.data.talk_count}. Сообщений: {arcsQuery.data.message_count}.
                     Дуги описывают ход, без победителя.
                   </p>
-                ) : (
-                  <p>Загружаем дуги…</p>
-                )}
+                ) : null}
+                {arcsQuery.data &&
+                !arcsQuery.isError &&
+                (arcsQuery.data.arcs ?? []).length === 0 ? (
+                  <p>Дуг разговоров в этом снимке нет.</p>
+                ) : null}
               </article>
-              {followQuery.data ? (
+              <QueryStatus
+                pending={followQuery.isLoading}
+                error={followQuery.error}
+                loadingText="Загружаем исходы следом…"
+                errorText="Исходы следом недоступны для этого снимка."
+              />
+              {followQuery.data && !followQuery.isError ? (
                 <>
                   <article className="ov-sec" aria-label="Описательная форма ответа">
                     <h3>Форма следом</h3>
@@ -652,9 +816,7 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     <p>Пропуск следующего хода остаётся неразрешённым и не становится отрицательной меткой тона.</p>
                   </article>
                 </>
-              ) : (
-                <p>Загружаем исходы следом…</p>
-              )}
+              ) : null}
               <article className="ov-sec" aria-label="Сдвиг признаков">
                 <h3>Сдвиг признаков: Китагава и Мански</h3>
                 <p>
@@ -712,15 +874,19 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
               </article>
               <article className="ov-sec" aria-label="Совпадение стиля">
                 <h3>Совпадение языкового стиля</h3>
-                {lsmQuery.data?.shown ? (
-                  <p>Сходство стиля выше перемешанной проверки. Это не заражение эмоцией и не рейтинг людей.</p>
-                ) : (
-                  <p>
-                    {lsmQuery.data
-                      ? 'Совпадение стиля скрыто: мало дней или перемешанная проверка не пройдена.'
-                      : 'Загружаем совпадение стиля…'}
-                  </p>
-                )}
+                <QueryStatus
+                  pending={lsmQuery.isLoading}
+                  error={lsmQuery.error}
+                  loadingText="Загружаем совпадение стиля…"
+                  errorText="Совпадение стиля недоступно для этого снимка."
+                />
+                {lsmQuery.data && !lsmQuery.isError ? (
+                  lsmQuery.data.shown ? (
+                    <p>Сходство стиля выше перемешанной проверки. Это не заражение эмоцией и не рейтинг людей.</p>
+                  ) : (
+                    <p>Совпадение стиля скрыто: мало дней или перемешанная проверка не пройдена.</p>
+                  )
+                ) : null}
               </article>
             </div>
           ) : null}
@@ -736,18 +902,32 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
               {frontierTab === 'voices' ? (
                 <article className="ov-sec" aria-label="Голоса и ирония">
                   <h3>Голоса и ирония</h3>
-                  {voicesQuery.data ? (
-                    <ul>
-                      {Object.entries(voicesQuery.data.counts).map(([kind, count]) => (
-                        <li key={kind}>
-                          {kind}: {count}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>Загружаем голоса…</p>
-                  )}
-                  {ironyQuery.data ? (
+                  <QueryStatus
+                    pending={voicesQuery.isLoading}
+                    error={voicesQuery.error}
+                    loadingText="Загружаем голоса…"
+                    errorText="Голоса недоступны для этого снимка."
+                  />
+                  {voicesQuery.data && !voicesQuery.isError ? (
+                    Object.keys(voicesQuery.data.counts ?? {}).length === 0 ? (
+                      <p>Голосов в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {Object.entries(voicesQuery.data.counts).map(([kind, count]) => (
+                          <li key={kind}>
+                            {kind}: {count}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
+                  <QueryStatus
+                    pending={ironyQuery.isLoading}
+                    error={ironyQuery.error}
+                    loadingText="Загружаем кандидатов иронии…"
+                    errorText="Кандидаты иронии недоступны для этого снимка."
+                  />
+                  {ironyQuery.data && !ironyQuery.isError ? (
                     <p>
                       Кандидатов иронии: {ironyQuery.data.candidate_count}. Подтверждено владельцем:{' '}
                       {ironyQuery.data.owner_confirmed_count}.
@@ -758,84 +938,145 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
               {frontierTab === 'frames' ? (
                 <article className="ov-sec" aria-label="Рамки">
                   <h3>Рамки тем</h3>
-                  {framesQuery.data ? (
-                    <ul>
-                      {Object.entries(framesQuery.data.topics).map(([topic, frames]) => (
-                        <li key={topic}>
-                          {topic}:{' '}
-                          {Object.entries(frames)
-                            .map(([frame, count]) => `${frame} ${count}`)
-                            .join(', ')}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>Загружаем рамки…</p>
-                  )}
+                  <QueryStatus
+                    pending={framesQuery.isLoading}
+                    error={framesQuery.error}
+                    loadingText="Загружаем рамки…"
+                    errorText="Рамки недоступны для этого снимка."
+                  />
+                  {framesQuery.data && !framesQuery.isError ? (
+                    Object.keys(framesQuery.data.topics ?? {}).length === 0 ? (
+                      <p>Рамок тем в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {Object.entries(framesQuery.data.topics).map(([topic, frames]) => (
+                          <li key={topic}>
+                            {topic}:{' '}
+                            {Object.entries(frames)
+                              .map(([frame, count]) => `${frame} ${count}`)
+                              .join(', ')}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'chills' ? (
                 <article className="ov-sec" aria-label="Паузы и охлаждение">
                   <h3>Паузы и охлаждение</h3>
-                  <p>
-                    Кандидатов: {chillsQuery.data?.candidate_count ?? 0}. Ночная тишина сама по себе
-                    не считается охлаждением.
-                  </p>
+                  <QueryStatus
+                    pending={chillsQuery.isLoading}
+                    error={chillsQuery.error}
+                    loadingText="Загружаем паузы и охлаждение…"
+                    errorText="Паузы и охлаждение недоступны для этого снимка."
+                  />
+                  {chillsQuery.data && !chillsQuery.isError ? (
+                    <p>
+                      Кандидатов: {chillsQuery.data.candidate_count}. Ночная тишина сама по себе
+                      не считается охлаждением.
+                    </p>
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'shapes' ? (
                 <article className="ov-sec" aria-label="Формы разговоров">
                   <h3>Формы разговоров</h3>
-                  <ul>
-                    {(shapesQuery.data?.items ?? []).map((item, index) => (
-                      <li key={`${String(item.talk_id ?? index)}`}>
-                        {String(item.archetype ?? 'форма')} · сообщений {String(item.n_messages ?? '')}
-                      </li>
-                    ))}
-                  </ul>
+                  <QueryStatus
+                    pending={shapesQuery.isLoading}
+                    error={shapesQuery.error}
+                    loadingText="Загружаем формы разговоров…"
+                    errorText="Формы разговоров недоступны для этого снимка."
+                  />
+                  {shapesQuery.data && !shapesQuery.isError ? (
+                    (shapesQuery.data.items ?? []).length === 0 ? (
+                      <p>Форм разговоров в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {(shapesQuery.data.items ?? []).map((item, index) => (
+                          <li key={`${String(item.talk_id ?? index)}`}>
+                            {String(item.archetype ?? 'форма')} · сообщений{' '}
+                            {String(item.n_messages ?? '')}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'shifts' ? (
                 <article className="ov-sec" aria-label="Сдвиги смыслов">
                   <h3>Сдвиги смыслов</h3>
-                  <ul>
-                    {(shiftsQuery.data?.items ?? []).map((item, index) => (
-                      <li key={`${String(item.lemma ?? index)}`}>
-                        {String(item.lemma ?? 'лемма')} · {String(item.period_a ?? '')} →{' '}
-                        {String(item.period_b ?? '')}
-                      </li>
-                    ))}
-                  </ul>
+                  <QueryStatus
+                    pending={shiftsQuery.isLoading}
+                    error={shiftsQuery.error}
+                    loadingText="Загружаем сдвиги смыслов…"
+                    errorText="Сдвиги смыслов недоступны для этого снимка."
+                  />
+                  {shiftsQuery.data && !shiftsQuery.isError ? (
+                    (shiftsQuery.data.items ?? []).length === 0 ? (
+                      <p>Сдвигов смыслов в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {(shiftsQuery.data.items ?? []).map((item, index) => (
+                          <li key={`${String(item.lemma ?? index)}`}>
+                            {String(item.lemma ?? 'лемма')} · {String(item.period_a ?? '')} →{' '}
+                            {String(item.period_b ?? '')}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'stickers' ? (
                 <article className="ov-sec" aria-label="Стикеры">
                   <h3>Стикеры</h3>
                   <p>Без чтения владельца стикер не получает угаданной подписи и тональности.</p>
-                  <ul>
-                    {(stickersQuery.data?.items ?? []).map((item) => (
-                      <li key={item.reaction_key}>
-                        {item.reaction_key}: {item.uses}
-                        {item.gloss ? ` · ${item.gloss}` : ''}
-                      </li>
-                    ))}
-                  </ul>
+                  <QueryStatus
+                    pending={stickersQuery.isLoading}
+                    error={stickersQuery.error}
+                    loadingText="Загружаем стикеры…"
+                    errorText="Стикеры недоступны для этого снимка."
+                  />
+                  {stickersQuery.data && !stickersQuery.isError ? (
+                    (stickersQuery.data.items ?? []).length === 0 ? (
+                      <p>Стикеров в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {(stickersQuery.data.items ?? []).map((item) => (
+                          <li key={item.reaction_key}>
+                            {item.reaction_key}: {item.uses}
+                            {item.gloss ? ` · ${item.gloss}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'cascades' ? (
                 <article className="ov-sec" aria-label="Каскады">
                   <h3>Каскады реакций</h3>
-                  {cascadesQuery.data ? (
-                    <ul>
-                      {Object.entries(cascadesQuery.data.counts).map(([name, count]) => (
-                        <li key={name}>
-                          {name}: {count}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>Загружаем каскады…</p>
-                  )}
+                  <QueryStatus
+                    pending={cascadesQuery.isLoading}
+                    error={cascadesQuery.error}
+                    loadingText="Загружаем каскады…"
+                    errorText="Каскады недоступны для этого снимка."
+                  />
+                  {cascadesQuery.data && !cascadesQuery.isError ? (
+                    Object.keys(cascadesQuery.data.counts ?? {}).length === 0 ? (
+                      <p>Каскадов в этом снимке нет.</p>
+                    ) : (
+                      <ul>
+                        {Object.entries(cascadesQuery.data.counts).map(([name, count]) => (
+                          <li key={name}>
+                            {name}: {count}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
                 </article>
               ) : null}
               {frontierTab === 'stance' ? (
@@ -890,6 +1131,7 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
 
       {challengeClaimId ? (
         <ChallengePacketPanel
+          key={`${corpusId}:${snapshotId}:${challengeClaimId}`}
           corpusId={corpusId}
           snapshotId={snapshotId}
           claimId={challengeClaimId}

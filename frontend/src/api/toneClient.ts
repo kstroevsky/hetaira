@@ -431,6 +431,58 @@ function formatFastApiDetail(detail: unknown): string | null {
   return null
 }
 
+const TONE_ERROR_RU: Record<string, string> = {
+  run_not_found: 'Расчёт тона ещё не выполнен.',
+  profile_off: 'Профиль участника скрыт.',
+  excluded: 'Участник исключён из персональных наблюдений.',
+  consent_required: 'Нужно согласие перед этим действием.',
+  invalid_request: 'Запрос составлен неверно.',
+  packet_suppressed: 'Пакет оспаривания скрыт для этого снимка.',
+  'snapshot not found': 'Снимок не найден.',
+  'snapshot not found in corpus': 'Снимок не найден в этом корпусе.',
+  'corpus snapshot not found': 'Снимок корпуса не найден.',
+  'annotation set not found': 'Набор разметки не найден.',
+  'resource not found': 'Ресурс не найден.',
+  'tone facts required': 'Сначала нужны признаки тона для этого снимка.',
+  'invalid tone request': 'Запрос тона составлен неверно.',
+  'corpus not found': 'Корпус не найден.',
+  'participant not found': 'Участник не найден.',
+  'not found': 'Не найдено.',
+  'message not found': 'Сообщение не найдено.',
+  'evidence span not found': 'Фрагмент доказательства не найден.',
+  'tone prerequisite missing': 'Не хватает предварительных условий для расчёта тона.',
+  'invalid epistemic request': 'Эпистемический запрос составлен неверно.',
+  'invalid codepoint span': 'Некорректный диапазон кодовых точек.',
+  'invalid sign key': 'Некорректный ключ знака.',
+  'invalid reaction key': 'Некорректный ключ реакции.',
+  'stance requires both src and dst': 'Для позиции пары нужны оба участника.',
+  'model lane is off': 'Локальная модель выключена.',
+  'invalid model lane request': 'Запрос локальной модели составлен неверно.',
+  'model lane unavailable': 'Локальная модель недоступна.',
+  'sort=person is refused': 'Сортировка по людям недоступна.',
+  'message_ids must be non-empty': 'Нужен хотя бы один идентификатор сообщения.',
+}
+
+function looksLikeRawEnglishOrHttp(raw: string): boolean {
+  if (/^HTTP \d+/i.test(raw)) return true
+  return !/[А-Яа-яЁё]/.test(raw) && /[A-Za-z]/.test(raw)
+}
+
+export function mapToneErrorRu(error: unknown): string {
+  const raw =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : 'запрос не выполнен'
+  if (TONE_ERROR_RU[raw]) return TONE_ERROR_RU[raw]
+  if (
+    !raw ||
+    raw === 'запрос не выполнен' ||
+    looksLikeRawEnglishOrHttp(raw) ||
+    /^[a-z0-9_]+$/.test(raw)
+  ) {
+    return 'Не удалось выполнить запрос.'
+  }
+  return raw
+}
+
 export async function readToneErrorMessage(response: Response): Promise<string> {
   const fallback = `HTTP ${response.status}`
   const text = await response.text()

@@ -215,3 +215,80 @@ it('shows a little-data notice for weak evidence packets', async () => {
   expect(container.textContent).toContain('половины расходятся')
   expect(container.textContent).toContain('оценка 0.2')
 })
+
+it('resets forcing checkboxes and rationale when claimId changes, and closes on Escape', async () => {
+  const packetFor = (claimId: string) => ({
+    corpus_id: CORPUS,
+    snapshot_id: SNAPSHOT,
+    packet_id: `packet-${claimId}`,
+    claim_id: claimId,
+    support: [],
+    contradict: {
+      status: 'found',
+      search_coverage: 4,
+      spans: [{ message_id: 'm2', revision_id: 'r2', span_start: 1, span_end: 3 }],
+    },
+    competing: [{ text: 'Другое объяснение.' }],
+    barnum_specificity: { score: 0.2, is_barnum_generic: true },
+    split_half: { stable: false },
+    base_rate: { rate: 0.4 },
+    state: 'barnum_warning',
+    forcing_required: true,
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/epistemic/challenge-packets/claim-a')) return json(packetFor('claim-a'))
+      if (url.includes('/epistemic/challenge-packets/claim-b')) return json(packetFor('claim-b'))
+      return json({ detail: `unmocked ${url}` }, 404)
+    }),
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const onClose = vi.fn()
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel
+        corpusId={CORPUS}
+        snapshotId={SNAPSHOT}
+        claimId="claim-a"
+        onClose={onClose}
+      />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Оспорить этот вывод')
+  })
+  fireEvent.click(view.getByLabelText('Я просмотрел(а) контрпримеры'))
+  fireEvent.click(view.getByLabelText('Я учёл(а) альтернативные объяснения'))
+  fireEvent.change(view.getByLabelText('Обоснование'), { target: { value: 'черновик A' } })
+  expect((view.getByLabelText('Я просмотрел(а) контрпримеры') as HTMLInputElement).checked).toBe(
+    true,
+  )
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel
+        corpusId={CORPUS}
+        snapshotId={SNAPSHOT}
+        claimId="claim-b"
+        onClose={onClose}
+      />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Оспорить этот вывод')
+  })
+  expect((view.getByLabelText('Я просмотрел(а) контрпримеры') as HTMLInputElement).checked).toBe(
+    false,
+  )
+  expect((view.getByLabelText('Я учёл(а) альтернативные объяснения') as HTMLInputElement).checked).toBe(
+    false,
+  )
+  expect((view.getByLabelText('Обоснование') as HTMLTextAreaElement).value).toBe('')
+
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(onClose).toHaveBeenCalledTimes(1)
+})

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { fetchToneStance, readToneErrorMessage } from '../api/toneClient'
+import { fetchToneStance, mapToneErrorRu, readToneErrorMessage } from '../api/toneClient'
 import { HowWeSpeak } from './HowWeSpeak'
 
 afterEach(() => {
@@ -752,4 +752,444 @@ it('shows honest stance pair_required copy and pair counts after both ids are en
     expect(container.textContent).toContain('Жёсткое согласие: 2')
   })
   expect(container.textContent).toContain('Неразрешённых: 1')
+})
+
+it('creates a census set from the overview card and reads shares when readings exist', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/sets') && init?.method === 'POST') {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'set-created',
+        name: 'Перепись тона',
+        target_size: 400,
+        status: 'open',
+      })
+    }
+    if (url.includes('/tone/overview')) {
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 7, total: 11 },
+          reading_count: 420,
+        }),
+      )
+    }
+    if (url.includes('/tone/census/shares')) {
+      expect(url).toContain('annotation_set_id=set-created')
+      return json(
+        envelope({
+          annotation_set_id: 'set-created',
+          cells: {},
+          share: {
+            primary_median: 0.31,
+            primary_p05: 0.2,
+            primary_p95: 0.4,
+            manski_lower: 0.2,
+            manski_upper: 0.45,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const { container, getByRole } = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Создать набор переписи')
+  })
+  fireEvent.click(getByRole('button', { name: 'Создать набор переписи' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Активный набор переписи: set-created')
+  })
+  await waitFor(() => {
+    expect(container.textContent).toContain('Основная медиана 31 из 100')
+  })
+})
+
+it('drops a created census set id when snapshotId changes so snapshot B is never queried with snapshot A set', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const snapshotId = url.includes('snapshot_id=snapshot-2') ? 'snapshot-2' : SNAPSHOT
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/sets') && init?.method === 'POST') {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'set-created',
+        name: 'Перепись тона',
+        target_size: 400,
+        status: 'open',
+      })
+    }
+    if (url.includes('/tone/overview')) {
+      return json({
+        ...envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 7, total: 11 },
+          reading_count: 420,
+        }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/census/shares')) {
+      expect(url).not.toContain('snapshot_id=snapshot-2')
+      expect(url).toContain('annotation_set_id=set-created')
+      return json(
+        envelope({
+          annotation_set_id: 'set-created',
+          cells: {},
+          share: {
+            primary_median: 0.31,
+            primary_p05: 0.2,
+            primary_p95: 0.4,
+            manski_lower: 0.2,
+            manski_upper: 0.45,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Создать набор переписи')
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Создать набор переписи' }))
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Активный набор переписи: set-created')
+  })
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId="snapshot-2" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Набор переписи ещё не выбран')
+  })
+  expect(view.container.textContent).not.toContain('set-created')
+  expect(
+    fetchMock.mock.calls.some((call) => {
+      const url = String(call[0])
+      return url.includes('snapshot_id=snapshot-2') && url.includes('annotation_set_id=set-created')
+    }),
+  ).toBe(false)
+})
+
+it('keeps an in-flight census create bound to the snapshot that started it', async () => {
+  let releaseCreate: (() => void) | undefined
+  let createStarted = false
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const snapshotId = url.includes('snapshot_id=snapshot-2') ? 'snapshot-2' : SNAPSHOT
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/sets') && init?.method === 'POST') {
+      createStarted = true
+      const body = JSON.parse(String(init.body)) as { snapshot_id: string }
+      expect(body.snapshot_id).toBe(SNAPSHOT)
+      await new Promise<void>((resolve) => {
+        releaseCreate = resolve
+      })
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'set-created',
+        name: 'Перепись тона',
+        target_size: 400,
+        status: 'open',
+      })
+    }
+    if (url.includes('/tone/overview')) {
+      return json({
+        ...envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 7, total: 11 },
+          reading_count: 420,
+        }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/census/shares')) {
+      expect(url).not.toContain('snapshot_id=snapshot-2')
+      return json(
+        envelope({
+          annotation_set_id: 'set-created',
+          cells: {},
+          share: {
+            primary_median: 0.31,
+            primary_p05: 0.2,
+            primary_p95: 0.4,
+            manski_lower: 0.2,
+            manski_upper: 0.45,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Создать набор переписи')
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Создать набор переписи' }))
+  await waitFor(() => {
+    expect(createStarted).toBe(true)
+  })
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId="snapshot-2" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Набор переписи ещё не выбран')
+  })
+  releaseCreate?.()
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Набор переписи ещё не выбран')
+  })
+  expect(view.container.textContent).not.toContain('set-created')
+  expect(
+    fetchMock.mock.calls.some((call) => {
+      const url = String(call[0])
+      return url.includes('snapshot_id=snapshot-2') && url.includes('annotation_set_id=set-created')
+    }),
+  ).toBe(false)
+})
+
+it('maps spaced tone backend errors and raw English or HTTP strings to Russian', () => {
+  expect(mapToneErrorRu(new Error('snapshot not found'))).toBe('Снимок не найден.')
+  expect(mapToneErrorRu(new Error('annotation set not found'))).toBe('Набор разметки не найден.')
+  expect(mapToneErrorRu(new Error('resource not found'))).toBe('Ресурс не найден.')
+  expect(mapToneErrorRu(new Error('tone facts required'))).toBe(
+    'Сначала нужны признаки тона для этого снимка.',
+  )
+  expect(mapToneErrorRu(new Error('invalid tone request'))).toBe('Запрос тона составлен неверно.')
+  expect(mapToneErrorRu(new Error('corpus not found'))).toBe('Корпус не найден.')
+  expect(mapToneErrorRu(new Error('participant not found'))).toBe('Участник не найден.')
+  expect(mapToneErrorRu(new Error('not found'))).toBe('Не найдено.')
+  expect(mapToneErrorRu(new Error('HTTP 404'))).toBe('Не удалось выполнить запрос.')
+  expect(mapToneErrorRu(new Error('http 503'))).toBe('Не удалось выполнить запрос.')
+  expect(mapToneErrorRu(new Error('unmocked /tone/overview'))).toBe('Не удалось выполнить запрос.')
+  expect(mapToneErrorRu(new Error('Снимок недоступен'))).toBe('Снимок недоступен')
+})
+
+it('invalidates sibling tone queries after rebuild, shows rebuild errors, and tab errors instead of perpetual loading', async () => {
+  let overviewCalls = 0
+  let signsCalls = 0
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/facts/build') && init?.method === 'POST') {
+      return json({ detail: 'invalid_request' }, 422)
+    }
+    if (url.includes('/tone/overview')) {
+      overviewCalls += 1
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 0, total: 0 },
+          reading_count: 0,
+        }),
+      )
+    }
+    if (url.includes('/tone/signs') || url.includes('/tone/dictionary') || url.includes('/tone/phrases')) {
+      signsCalls += 1
+      return json({ detail: 'run_not_found' }, 404)
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+  const { container, getByRole } = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} annotationSetId="set-1" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Перепись ещё не прочитана')
+  })
+  fireEvent.click(getByRole('button', { name: 'Пересчитать признаки тона' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Не удалось пересчитать признаки тона')
+  })
+  expect(container.querySelector('[role="alert"]')).toBeTruthy()
+  expect(container.textContent).toContain('Запрос составлен неверно')
+  expect(overviewCalls).toBeGreaterThan(0)
+
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/facts/build') && init?.method === 'POST') {
+      return json(
+        envelope({
+          status: 'completed',
+          written: 1,
+        }),
+      )
+    }
+    if (url.includes('/tone/overview')) {
+      overviewCalls += 1
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 0, total: 0 },
+          reading_count: 0,
+        }),
+      )
+    }
+    if (url.includes('/tone/signs') || url.includes('/tone/dictionary') || url.includes('/tone/phrases')) {
+      signsCalls += 1
+      return json({ detail: 'run_not_found' }, 404)
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  fireEvent.click(getByRole('button', { name: 'Пересчитать признаки тона' }))
+  await waitFor(() => {
+    const keys = invalidateSpy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey ?? call[0]))
+    expect(keys.some((key) => key.includes('tone-signs'))).toBe(true)
+    expect(keys.some((key) => key.includes('tone-arcs'))).toBe(true)
+    expect(keys.some((key) => key.includes('tone-voices'))).toBe(true)
+  })
+
+  fireEvent.click(getByRole('tab', { name: 'Знаки и словарь' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Знаки недоступны для этого снимка')
+  })
+  expect(container.textContent).not.toContain('Загружаем знаки…')
+  expect(container.querySelector('[role="alert"]')).toBeTruthy()
+  expect(signsCalls).toBeGreaterThan(0)
 })

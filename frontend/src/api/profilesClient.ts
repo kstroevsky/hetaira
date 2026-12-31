@@ -659,6 +659,21 @@ export type PsychConsentRead = {
   withdrawn_at: string | null
 }
 
+export type PsychConsentListItem = {
+  id: string
+  instrument: string
+  granted_at: string | null
+  withdrawn_at: string | null
+  active: boolean
+}
+
+export type PsychConsentsList = {
+  corpus_id: string
+  participant_id: string
+  items: PsychConsentListItem[]
+  active_consent_id: string | null
+}
+
 export type PsychQuestionnaireCreate = {
   consent_id: string
   instrument: PsychInstrument
@@ -854,6 +869,33 @@ async function readErrorMessage(response: Response): Promise<string> {
   }
 }
 
+const PROFILE_ERROR_RU: Record<string, string> = {
+  profile_run_not_found: 'Профиль ещё не рассчитан.',
+  psych_run_not_found: 'Наблюдаемый психопрофиль ещё не рассчитан.',
+  run_not_found: 'Расчёт ещё не выполнен.',
+  profile_off: 'Профиль участника скрыт.',
+  excluded: 'Участник исключён из персональных наблюдений.',
+  consent_required: 'Нужно согласие участника.',
+  consent_not_found: 'Согласие не найдено.',
+  participant_not_found: 'Участник не найден.',
+  invalid_request: 'Запрос составлен неверно.',
+  lab_disabled: 'Экспериментальная лаборатория выключена.',
+  lab_submodule_disabled: 'Этот подмодуль лаборатории выключен.',
+}
+
+export function mapProfileErrorRu(error: unknown): string {
+  const raw = error instanceof Error ? error.message : 'запрос не выполнен'
+  if (PROFILE_ERROR_RU[raw]) return PROFILE_ERROR_RU[raw]
+  if (!raw || raw === 'запрос не выполнен' || /^HTTP \d+/.test(raw) || /^[a-z0-9_]+$/.test(raw)) {
+    return 'Не удалось выполнить запрос.'
+  }
+  return raw
+}
+
+export function isMissingRunError(error: unknown, code: string): boolean {
+  return error instanceof Error && error.message === code
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const parsed = new URL(url, 'http://local.invalid')
   for (const key of parsed.searchParams.keys()) {
@@ -929,16 +971,6 @@ export function fetchProfileSettings(
     `/api/corpora/${encode(corpusId)}/participants/${encode(participantId)}/profile-settings`,
     signal ? { signal } : undefined,
   )
-}
-
-export function putProfileSettings(
-  participantId: string,
-  payload: ProfileSettingsUpdate,
-): Promise<ProfileSettings> {
-  return request(`/api/participants/${encode(participantId)}/profile-settings`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  })
 }
 
 export function putScopedProfileSettings(
@@ -1354,6 +1386,17 @@ export function fetchPsychLore(
     `/api/corpora/${encode(corpusId)}/participants/${encode(participantId)}/psych/lore${query({
       snapshot_id: snapshotId,
     })}`,
+    signal ? { signal } : undefined,
+  )
+}
+
+export function listPsychConsents(
+  corpusId: string,
+  participantId: string,
+  signal?: AbortSignal,
+): Promise<PsychConsentsList> {
+  return request(
+    `/api/corpora/${encode(corpusId)}/participants/${encode(participantId)}/psych/consents`,
     signal ? { signal } : undefined,
   )
 }

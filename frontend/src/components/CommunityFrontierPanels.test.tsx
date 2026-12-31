@@ -310,4 +310,54 @@ describe('CommunityFrontierPanels', () => {
     })
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('starts CPIE, multiplex, and culture runs from Russian buttons', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/cpie/runs') && init?.method === 'POST') {
+        return json({ id: 'cpie-1', status: 'completed' })
+      }
+      if (url.includes('/multiplex/runs') && init?.method === 'POST') {
+        return json({ id: 'mx-1', status: 'completed' })
+      }
+      if (url.includes('/culture/runs') && init?.method === 'POST') {
+        return json({ id: 'cu-1', status: 'completed' })
+      }
+      return json({ items: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Рассчитать CPIE' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/cpie/runs') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Многослойный граф' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Рассчитать мультиплекс' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/multiplex/runs') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Культура и нормы' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Рассчитать культуру и нормы' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/culture/runs') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+  })
 })

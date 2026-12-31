@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import {
+  createCpieRun,
+  createCultureRun,
+  createMultiplexRun,
   fetchAliasDiscoveries,
   fetchCultureLineages,
   fetchCultureLore,
@@ -11,6 +14,7 @@ import {
   fetchMultiplexEdges,
   fetchMultiplexRoleSignatures,
   fetchNilClusters,
+  mapProfileErrorRu,
   resolveDisambiguationItem,
   type CpieResolveKind,
   type MultiplexEdge,
@@ -57,7 +61,7 @@ const LIFECYCLE_LABELS: Record<string, string> = {
 }
 
 function queryErrorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'запрос не выполнен'
+  return mapProfileErrorRu(error)
 }
 
 function formatMaybe(value: unknown): string {
@@ -141,6 +145,33 @@ export function CommunityFrontierPanels({
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['cpie-queue', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-aliases', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-merges', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-nil', corpusId, snapshotId] })
+    },
+  })
+  const cpieRunMutation = useMutation({
+    mutationFn: () => createCpieRun(corpusId, snapshotId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['cpie-queue', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-aliases', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-merges', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['cpie-nil', corpusId, snapshotId] })
+    },
+  })
+  const multiplexRunMutation = useMutation({
+    mutationFn: () => createMultiplexRun(corpusId, snapshotId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['multiplex-edges', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['multiplex-signatures', corpusId, snapshotId] })
+    },
+  })
+  const cultureRunMutation = useMutation({
+    mutationFn: () => createCultureRun(corpusId, { snapshot_id: snapshotId }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['culture-lineages', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['culture-lore', corpusId, snapshotId] })
+      void queryClient.invalidateQueries({ queryKey: ['culture-its', corpusId, snapshotId] })
     },
   })
 
@@ -176,7 +207,10 @@ export function CommunityFrontierPanels({
     lineagesQuery.error ??
     loreQuery.error ??
     itsQuery.error ??
-    resolveMutation.error
+    resolveMutation.error ??
+    cpieRunMutation.error ??
+    multiplexRunMutation.error ??
+    cultureRunMutation.error
 
   return (
     <section className="portrait-panel" aria-label="Методы сообщества">
@@ -217,6 +251,21 @@ export function CommunityFrontierPanels({
       {tab === 'cpie' ? (
         <section aria-label="Уточнение упоминаний">
           <h4>Кого имеют в виду?</h4>
+          <p>
+            <button
+              type="button"
+              className="vw-btn sm"
+              disabled={!snapshotReady || cpieRunMutation.isPending}
+              onClick={() => cpieRunMutation.mutate()}
+            >
+              Рассчитать CPIE
+            </button>
+          </p>
+          {cpieRunMutation.isError ? (
+            <p className="search-banner error" role="alert">
+              {queryErrorText(cpieRunMutation.error)}
+            </p>
+          ) : null}
           {openQueue.length === 0 ? (
             <p className="ov-note">Нет открытых неоднозначных имён</p>
           ) : null}
@@ -315,6 +364,21 @@ export function CommunityFrontierPanels({
       {tab === 'multiplex' ? (
         <section aria-label="Многослойный граф">
           <h4>Пять слоёв связей</h4>
+          <p>
+            <button
+              type="button"
+              className="vw-btn sm"
+              disabled={!snapshotReady || multiplexRunMutation.isPending}
+              onClick={() => multiplexRunMutation.mutate()}
+            >
+              Рассчитать мультиплекс
+            </button>
+          </p>
+          {multiplexRunMutation.isError ? (
+            <p className="search-banner error" role="alert">
+              {queryErrorText(multiplexRunMutation.error)}
+            </p>
+          ) : null}
           <p className="ov-note">Слои не сводятся в один балл отношений.</p>
           {LAYER_ORDER.map((layer) => {
             const rows = edgesByLayer[layer.id] ?? []
@@ -365,6 +429,21 @@ export function CommunityFrontierPanels({
       {tab === 'culture' ? (
         <section aria-label="Культура и нормы">
           <h4>Родословные фраз</h4>
+          <p>
+            <button
+              type="button"
+              className="vw-btn sm"
+              disabled={!snapshotReady || cultureRunMutation.isPending}
+              onClick={() => cultureRunMutation.mutate()}
+            >
+              Рассчитать культуру и нормы
+            </button>
+          </p>
+          {cultureRunMutation.isError ? (
+            <p className="search-banner error" role="alert">
+              {queryErrorText(cultureRunMutation.error)}
+            </p>
+          ) : null}
           <ul>
             {(lineagesQuery.data?.items ?? []).map((item) => (
               <li key={item.id}>

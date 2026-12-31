@@ -19,6 +19,7 @@ import {
   runLabFrontier,
   runLabWave4,
   updateLabSettings,
+  mapLabErrorRu,
   type LabRankingItem,
   type LabSettingsRead,
   type LabSubmoduleFlag,
@@ -114,6 +115,11 @@ const BALANCE_L5_NOTE =
 const E4_ROLE = 'Это роль в этом архиве, не оценка человека.'
 
 type TabId = LabSubmoduleFlag
+
+function mappedLabError(error: Error | null): Error | null {
+  if (!error) return null
+  return new Error(mapLabErrorRu(error))
+}
 
 function stateRu(state: string): string {
   if (state === 'unavailable') return 'недоступно'
@@ -213,7 +219,7 @@ export function ExperimentalLabWorkbench({
         caption="Сначала нужен ответ GET /settings."
         action={null}
       >
-        <MethodError error={settingsQuery.error} />
+        <MethodError error={mappedLabError(settingsQuery.error)} />
       </MethodEmpty>
     )
   }
@@ -289,7 +295,7 @@ function LabConsentScreen({ corpusId }: { corpusId: string }) {
         >
           {enable.isPending ? 'Включаем…' : 'Включить лабораторию'}
         </button>
-        <MethodError error={enable.error} />
+        <MethodError error={mappedLabError(enable.error)} />
       </MethodSection>
     </MethodPage>
   )
@@ -507,7 +513,11 @@ function LabEnabledWorkbench({
         </button>
       }
     >
-      <MethodError error={toggle.error ?? disable.error ?? wave4.error ?? frontier.error ?? wipe.error} />
+      <MethodError
+        error={mappedLabError(
+          toggle.error ?? disable.error ?? wave4.error ?? frontier.error ?? wipe.error,
+        )}
+      />
       <MethodSection title="Подмодули">
         <div className="mt-toggles">
           {LAB_SUBMODULE_FLAGS.map((flag) => (
@@ -599,7 +609,7 @@ function LabEnabledWorkbench({
           <p>Конкурирующие неклинические объяснения: {E1_COMPETING.join('; ')}.</p>
           {e1.isLoading ? <p>Читаем окна E1…</p> : null}
           {e1.error ? (
-            <NotAvailable title="E1 ещё не посчитан">{e1.error.message}</NotAvailable>
+            <NotAvailable title="E1 ещё не посчитан">{mapLabErrorRu(e1.error)}</NotAvailable>
           ) : null}
           {(e1.data?.items ?? []).map((item) => {
             const lines = competingLines(item.competing)
@@ -636,7 +646,7 @@ function LabEnabledWorkbench({
           <p>Оговорки по объёму и теме: {E2_COMPETING.join('; ')}.</p>
           {e2.isLoading ? <p>Читаем индикаторы E2…</p> : null}
           {e2.error ? (
-            <NotAvailable title="E2 ещё не посчитан">{e2.error.message}</NotAvailable>
+            <NotAvailable title="E2 ещё не посчитан">{mapLabErrorRu(e2.error)}</NotAvailable>
           ) : null}
           {(e2.data?.items ?? []).length ? (
             <RevealNumbers revealed={numbersRevealed} onReveal={() => setNumbersRevealed(true)} />
@@ -668,7 +678,7 @@ function LabEnabledWorkbench({
           </p>
           {e3.isLoading ? <p>Читаем сдвиги E3…</p> : null}
           {e3.error ? (
-            <NotAvailable title="E3 ещё не посчитан">{e3.error.message}</NotAvailable>
+            <NotAvailable title="E3 ещё не посчитан">{mapLabErrorRu(e3.error)}</NotAvailable>
           ) : null}
           {(e3.data?.items ?? []).some((item) => item.state === 'unavailable') ? (
             <p>
@@ -717,7 +727,7 @@ function LabEnabledWorkbench({
           </label>
           {e4.isLoading ? <p>Читаем доску E4…</p> : null}
           {e4.error ? (
-            <NotAvailable title="E4 ещё не посчитан">{e4.error.message}</NotAvailable>
+            <NotAvailable title="E4 ещё не посчитан">{mapLabErrorRu(e4.error)}</NotAvailable>
           ) : null}
           {overlapNotes.map((note) => (
             <p key={note}>{note}</p>
@@ -751,7 +761,7 @@ function LabEnabledWorkbench({
           <p>{E1_PPV}.</p>
           {csd.isLoading ? <p>Читаем окна ранних сдвигов…</p> : null}
           {csd.error ? (
-            <NotAvailable title="Ранние сдвиги ещё не посчитаны">{csd.error.message}</NotAvailable>
+            <NotAvailable title="Ранние сдвиги ещё не посчитаны">{mapLabErrorRu(csd.error)}</NotAvailable>
           ) : null}
           {(csd.data?.items ?? []).map((item) => {
             const lines = competingLines(item.competing)
@@ -801,7 +811,7 @@ function LabEnabledWorkbench({
           <p>{BT_CAVEAT}</p>
           {bt.isLoading ? <p>Читаем доску подхвата…</p> : null}
           {bt.error ? (
-            <NotAvailable title="Доска подхвата ещё не посчитана">{bt.error.message}</NotAvailable>
+            <NotAvailable title="Доска подхвата ещё не посчитана">{mapLabErrorRu(bt.error)}</NotAvailable>
           ) : null}
           {(bt.data?.items ?? []).length ? (
             <RevealNumbers revealed={numbersRevealed} onReveal={() => setNumbersRevealed(true)} />
@@ -830,7 +840,7 @@ function LabEnabledWorkbench({
           <p>{archetypes.data?.caveat ?? AA_CAVEAT}</p>
           {archetypes.isLoading ? <p>Читаем углы архива…</p> : null}
           {archetypes.error ? (
-            <NotAvailable title="Смеси углов ещё не посчитаны">{archetypes.error.message}</NotAvailable>
+            <NotAvailable title="Смеси углов ещё не посчитаны">{mapLabErrorRu(archetypes.error)}</NotAvailable>
           ) : null}
           {(archetypes.data?.corners ?? []).length ? (
             <ul>
@@ -881,7 +891,7 @@ function LabEnabledWorkbench({
           <p>{BALANCE_L5_NOTE}</p>
           {balance.isLoading ? <p>Читаем треугольники…</p> : null}
           {balance.error ? (
-            <NotAvailable title="Знаковый баланс ещё не посчитан">{balance.error.message}</NotAvailable>
+            <NotAvailable title="Знаковый баланс ещё не посчитан">{mapLabErrorRu(balance.error)}</NotAvailable>
           ) : null}
           {balance.data?.state === 'unavailable' ? (
             <p>

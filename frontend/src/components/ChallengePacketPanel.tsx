@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import {
   fetchChallengePacket,
+  mapToneErrorRu,
   postChallengeReview,
   utf16OffsetFromCodepoint,
   type ChallengePacket,
@@ -170,6 +171,7 @@ export function ChallengePacketPanel({
   const [consideredCompeting, setConsideredCompeting] = useState(false)
   const [rationale, setRationale] = useState('')
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitted, setSubmitted] = useState(false)
 
   const packetQuery = useQuery({
     queryKey: ['tone-challenge-packet', corpusId, snapshotId, claimId],
@@ -205,14 +207,37 @@ export function ChallengePacketPanel({
     },
     onSuccess: () => {
       setSubmitError(null)
+      setSubmitted(true)
       void queryClient.invalidateQueries({
         queryKey: ['tone-challenge-packet', corpusId, snapshotId, claimId],
       })
     },
     onError: (error: Error) => {
-      setSubmitError(error.message || 'не удалось записать решение')
+      setSubmitError(mapToneErrorRu(error) || 'Не удалось записать решение.')
     },
   })
+
+  useEffect(() => {
+    setViewedContradictions(false)
+    setConsideredCompeting(false)
+    setRationale('')
+    setSubmitError(null)
+    setSubmitted(false)
+    reviewMutation.reset()
+    // Reset local forcing state whenever the packet identity changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [corpusId, claimId, snapshotId])
+
+  useEffect(() => {
+    if (!onClose) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (reviewMutation.isPending) return
+      onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose, reviewMutation.isPending])
 
   const competing = useMemo(() => packet?.competing ?? [], [packet])
 
@@ -391,7 +416,7 @@ export function ChallengePacketPanel({
         </button>
       </div>
 
-      {reviewMutation.isSuccess ? <p>Решение записано.</p> : null}
+      {submitted ? <p>Решение записано.</p> : null}
       {submitError ? <p role="alert">{submitError}</p> : null}
     </aside>
   )

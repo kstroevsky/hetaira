@@ -25,6 +25,13 @@ const SETTINGS = {
   local_portrait_llm: false,
 }
 
+const EMPTY_CONSENTS = {
+  corpus_id: 'corp-1',
+  participant_id: 'p-1',
+  items: [],
+  active_consent_id: null,
+}
+
 const POLICY = {
   corpus_id: 'corp-1',
   domains_visible: {
@@ -282,6 +289,7 @@ describe('ParticipantProfileSections', () => {
             moral_discourse_others_on: false,
           })
         }
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
         if (url.includes('/psych/johari')) {
           return json({
             participant_id: 'p-1',
@@ -334,6 +342,7 @@ describe('ParticipantProfileSections', () => {
     vi.stubGlobal(
       'fetch',
       mockFetch((url) => {
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
         if (url.includes('/profile-settings')) {
           return json({ ...SETTINGS, profile_off: true })
         }
@@ -348,8 +357,11 @@ describe('ParticipantProfileSections', () => {
       <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
     )
     await waitFor(() => {
-      expect((document.body.textContent ?? '').includes('profile_off')).toBe(true)
+      expect((document.body.textContent ?? '').includes('Профиль скрыт настройкой участника')).toBe(
+        true,
+      )
     })
+    expect((document.body.textContent ?? '').includes('profile_off')).toBe(false)
     first.unmount()
 
     vi.stubGlobal(
@@ -601,6 +613,7 @@ describe('ParticipantProfileSections', () => {
             moral_discourse_others_on: false,
           })
         }
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
         if (url.includes('/psych/narrative')) {
           return json({
             participant_id: 'p-1',
@@ -769,8 +782,28 @@ describe('ParticipantProfileSections', () => {
   })
 
   it('posts complete BFI-2 Likert answers and keeps submit disabled until every item is filled', async () => {
+    let activeConsentId: string | null = null
     const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/psych/consents')) {
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          items: activeConsentId
+            ? [
+                {
+                  id: activeConsentId,
+                  instrument: 'bfi2_ru',
+                  granted_at: '2026-01-01T00:00:00Z',
+                  withdrawn_at: null,
+                  active: true,
+                },
+              ]
+            : [],
+          active_consent_id: activeConsentId,
+        })
+      }
       if (url.includes('/consents') && init?.method === 'POST') {
+        activeConsentId = 'cns-1'
         return json({
           id: 'cns-1',
           corpus_id: 'corp-1',
@@ -852,4 +885,427 @@ describe('ParticipantProfileSections', () => {
       ).toBe(true)
     })
   }, 15_000)
+
+  it('shows a Russian run-starter when the profile or psych run is missing', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/profile-runs') && init?.method === 'POST') {
+        return json({
+          id: 'run-new',
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          status: 'completed',
+        })
+      }
+      if (url.includes('/psych-runs') && init?.method === 'POST') {
+        return json({
+          id: 'psych-new',
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          status: 'completed',
+        })
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
+      if (url.includes('/participants/p-1/profile') && !url.includes('profile-settings')) {
+        return json({ detail: 'profile_run_not_found' }, 404)
+      }
+      if (url.includes('/participants/p-1/psych') && !url.includes('/psych/')) {
+        return json({ detail: 'psych_run_not_found' }, 404)
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        latest: null,
+        runs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByText('Профиль ещё не рассчитан')).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: 'Рассчитать профиль' })).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('profile_run_not_found')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Рассчитать профиль' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/profile-runs') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Наблюдаемая психология' }))
+    await waitFor(() => {
+      expect(screen.getByText('Наблюдаемый психопрофиль ещё не рассчитан')).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: 'Рассчитать наблюдаемую психологию' })).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('psych_run_not_found')).toBe(false)
+  })
+
+  it('shows participant_not_found from consents instead of treating the list as empty', async () => {
+    const fetchMock = mockFetch((url) => {
+      if (url.includes('/psych/consents')) {
+        return json({ detail: 'participant_not_found' }, 404)
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload())
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent ?? '').toContain('Участник не найден')
+    })
+    expect((document.body.textContent ?? '').includes('participant_not_found')).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Сохранить опросник' })).toBeNull()
+  })
+
+  it('restores questionnaire consent from listPsychConsents and renders grant errors in Russian', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/psych/consents')) {
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          items: [
+            {
+              id: 'cns-restored',
+              instrument: 'bfi2_ru',
+              granted_at: '2026-01-01T00:00:00Z',
+              withdrawn_at: null,
+              active: true,
+            },
+          ],
+          active_consent_id: 'cns-restored',
+        })
+      }
+      if (url.includes('/consents') && init?.method === 'POST') {
+        return json({ detail: 'consent_required' }, 409)
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload())
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const first = renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    expect(await screen.findByRole('button', { name: 'Сохранить опросник' })).toBeTruthy()
+    first.unmount()
+
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    expect(await screen.findByRole('button', { name: 'Сохранить опросник' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Дать согласие' }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent ?? '').toContain('Нужно согласие участника')
+    })
+    expect((document.body.textContent ?? '').includes('consent_required')).toBe(false)
+  })
+
+  it('writes hours_visible and local_schema_extract through the visibility policy', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/visibility-policy') && init?.method === 'PUT') {
+        return json({ ...POLICY, ...(JSON.parse(String(init.body)) as Record<string, unknown>) })
+      }
+      if (url.includes('/profile-settings') && init?.method === 'PUT') {
+        expect(url).toContain('/api/corpora/corp-1/participants/p-1/profile-settings')
+        return json(SETTINGS)
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload())
+      if (url.includes('/facts')) return json(factsPayload())
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Факты о человеке' }))
+    const hours = await screen.findByLabelText('Показывать распределение по часам')
+    const schema = screen.getByLabelText('Локальное извлечение схемы')
+    fireEvent.click(hours)
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) => {
+          if (!String(call[0]).includes('/visibility-policy')) return false
+          if ((call[1] as RequestInit | undefined)?.method !== 'PUT') return false
+          const body = JSON.parse(String((call[1] as RequestInit).body)) as {
+            hours_visible?: boolean
+          }
+          return body.hours_visible === false
+        }),
+      ).toBe(true)
+    })
+    fireEvent.click(schema)
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) => {
+          if (!String(call[0]).includes('/visibility-policy')) return false
+          if ((call[1] as RequestInit | undefined)?.method !== 'PUT') return false
+          const body = JSON.parse(String((call[1] as RequestInit).body)) as {
+            local_schema_extract?: boolean
+          }
+          return body.local_schema_extract === true
+        }),
+      ).toBe(true)
+    })
+  })
+
+  it('does not attach an in-flight grant to the participant switched to before it resolves', async () => {
+    let releaseGrant: (() => void) | undefined
+    let grantStarted = false
+    const fetchMock = mockFetch(async (url, init) => {
+      const participantId = url.includes('/participants/p-2/') ? 'p-2' : 'p-1'
+      if (url.includes('/psych/consents')) {
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: participantId,
+          items: [],
+          active_consent_id: null,
+        })
+      }
+      if (url.includes('/consents') && init?.method === 'POST') {
+        grantStarted = true
+        expect(url).toContain('/participants/p-1/consents')
+        await new Promise<void>((resolve) => {
+          releaseGrant = resolve
+        })
+        return json({
+          id: 'cns-p1',
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          purpose: 'questionnaire',
+          text_version: 'v1',
+          given_via: 'local_html',
+          withdrawn_at: null,
+        })
+      }
+      if (url.includes('/profile-settings')) {
+        return json({ ...SETTINGS, participant_id: participantId })
+      }
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload({ participant_id: participantId }))
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Дать согласие' }))
+    await waitFor(() => {
+      expect(grantStarted).toBe(true)
+    })
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <ParticipantProfileSections corpusId="corp-1" participantId="p-2" snapshotId="snap-1" />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    releaseGrant?.()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Дать согласие' })).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: 'Сохранить опросник' })).toBeNull()
+    expect(client.getQueryData(['psych-consents', 'corp-1', 'p-2'])).toEqual({
+      corpus_id: 'corp-1',
+      participant_id: 'p-2',
+      items: [],
+      active_consent_id: null,
+    })
+  })
+
+  it('does not wipe the next participant consent cache when an in-flight withdraw resolves', async () => {
+    let releaseWithdraw: (() => void) | undefined
+    let withdrawStarted = false
+    const fetchMock = mockFetch(async (url, init) => {
+      const participantId = url.includes('/participants/p-2/') ? 'p-2' : 'p-1'
+      if (url.includes('/psych/consents')) {
+        const consentId = participantId === 'p-2' ? 'cns-p2' : 'cns-p1'
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: participantId,
+          items: [
+            {
+              id: consentId,
+              instrument: 'bfi2_ru',
+              granted_at: '2026-01-01T00:00:00Z',
+              withdrawn_at: null,
+              active: true,
+            },
+          ],
+          active_consent_id: consentId,
+        })
+      }
+      if (url.includes('/consents/') && url.includes('/withdraw') && init?.method === 'POST') {
+        withdrawStarted = true
+        expect(url).toContain('/consents/cns-p1/withdraw')
+        await new Promise<void>((resolve) => {
+          releaseWithdraw = resolve
+        })
+        return json({ id: 'cns-p1', withdrawn_at: '2026-01-02T00:00:00Z', suppressed: true })
+      }
+      if (url.includes('/profile-settings')) {
+        return json({ ...SETTINGS, participant_id: participantId })
+      }
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload({ participant_id: participantId }))
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отозвать согласие' }))
+    await waitFor(() => {
+      expect(withdrawStarted).toBe(true)
+    })
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <ParticipantProfileSections corpusId="corp-1" participantId="p-2" snapshotId="snap-1" />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    expect(await screen.findByRole('button', { name: 'Сохранить опросник' })).toBeTruthy()
+    releaseWithdraw?.()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Сохранить опросник' })).toBeTruthy()
+    })
+    expect(client.getQueryData(['psych-consents', 'corp-1', 'p-2'])).toMatchObject({
+      participant_id: 'p-2',
+      active_consent_id: 'cns-p2',
+    })
+  })
 })

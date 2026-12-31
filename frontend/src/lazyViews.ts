@@ -70,8 +70,6 @@ const loadInteractionDynamics = () => import('./components/InteractionDynamicsWo
 const loadHowWeSpeak = () => import('./components/HowWeSpeak')
 const loadParticipantProfileSections = () => import('./components/ParticipantProfileSections')
 const loadChallengePacketPanel = () => import('./components/ChallengePacketPanel')
-const loadExperimentalLabWorkbench = () => import('./components/ExperimentalLabWorkbench')
-const loadCommunityFrontierPanels = () => import('./components/CommunityFrontierPanels')
 
 export const LazyRelationshipAtlasView = lazyNamed(loadRelationshipAtlas, 'RelationshipAtlasView')
 export const LazyIdeaHistoryView = lazyNamed(loadIdeaHistory, 'IdeaHistoryView')
@@ -122,14 +120,10 @@ export const LazyParticipantProfileSections = lazyNamed(
   'ParticipantProfileSections',
 )
 export const LazyChallengePacketPanel = lazyNamed(loadChallengePacketPanel, 'ChallengePacketPanel')
-export const LazyExperimentalLabWorkbench = lazyNamed(
-  loadExperimentalLabWorkbench,
-  'ExperimentalLabWorkbench',
-)
-export const LazyCommunityFrontierPanels = lazyNamed(
-  loadCommunityFrontierPanels,
-  'CommunityFrontierPanels',
-)
+export {
+  LazyCommunityFrontierPanels,
+  LazyExperimentalLabWorkbench,
+} from './lazyMethodsPanels'
 
 const NAV_CHUNK_LOADERS: Record<string, () => Promise<unknown>> = {
   Отношения: loadRelationshipAtlas,

@@ -282,40 +282,87 @@ async function labRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init ? { ...init, headers } : undefined)
   if (!response.ok) {
     let message = `HTTP ${response.status}`
-    try {
-      const parsed = (await response.json()) as {
-        detail?:
-          | { code?: string; message?: string }
-          | string
-          | Array<{ loc?: Array<string | number>; msg?: string }>
+    const raw = await response.text()
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          detail?:
+            | { code?: string; message?: string }
+            | string
+            | Array<{ loc?: Array<string | number>; msg?: string }>
+        }
+        if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+          const formatted = parsed.detail
+            .map((item) => {
+              const loc = Array.isArray(item.loc) ? item.loc.join('.') : ''
+              const msg = typeof item.msg === 'string' ? item.msg : ''
+              return loc && msg ? `${loc}: ${msg}` : msg || loc
+            })
+            .filter(Boolean)
+            .join('; ')
+          if (formatted) message = formatted
+        } else if (
+          parsed.detail &&
+          typeof parsed.detail === 'object' &&
+          'message' in parsed.detail &&
+          parsed.detail.message
+        ) {
+          message = parsed.detail.message
+        } else if (typeof parsed.detail === 'string') {
+          message = parsed.detail
+        } else {
+          message = raw
+        }
+      } catch {
+        message = raw
       }
-      if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
-        const formatted = parsed.detail
-          .map((item) => {
-            const loc = Array.isArray(item.loc) ? item.loc.join('.') : ''
-            const msg = typeof item.msg === 'string' ? item.msg : ''
-            return loc && msg ? `${loc}: ${msg}` : msg || loc
-          })
-          .filter(Boolean)
-          .join('; ')
-        if (formatted) message = formatted
-      } else if (
-        parsed.detail &&
-        typeof parsed.detail === 'object' &&
-        'message' in parsed.detail &&
-        parsed.detail.message
-      ) {
-        message = parsed.detail.message
-      } else if (typeof parsed.detail === 'string') {
-        message = parsed.detail
-      }
-    } catch {
-      const text = await response.text().catch(() => '')
-      if (text) message = text
     }
     throw new Error(message)
   }
   return response.json() as Promise<T>
+}
+
+const LAB_ERROR_RU: Record<string, string> = {
+  run_not_found: 'Расчёт лаборатории ещё не выполнен.',
+  lab_disabled: 'Экспериментальная лаборатория выключена.',
+  laboratory_disabled: 'Экспериментальная лаборатория выключена.',
+  lab_submodule_disabled: 'Этот подмодуль лаборатории выключен.',
+  lab_consent_required: 'Нужно явное согласие перед включением лаборатории.',
+  consent_required: 'Нужно согласие перед этим действием.',
+  invalid_request: 'Запрос составлен неверно.',
+  profile_off: 'Профиль участника скрыт.',
+  excluded: 'Участник исключён из персональных наблюдений.',
+  lab_invalid: 'Запрос лаборатории составлен неверно.',
+  snapshot_id_required: 'Нужен идентификатор снимка.',
+  participant_id_required: 'Нужен идентификатор участника.',
+  'HTTP 404': 'Ресурс экспериментального раздела не найден.',
+  'snapshot_id is required': 'Нужен идентификатор снимка.',
+  'participant_id is required': 'Нужен идентификатор участника.',
+  'corpus not found': 'Корпус не найден.',
+  'snapshot not found': 'Снимок не найден.',
+  'participant not found': 'Участник не найден.',
+  'not found': 'Не найдено.',
+}
+
+function looksLikeRawEnglishOrHttp(raw: string): boolean {
+  if (/^HTTP \d+/i.test(raw)) return true
+  return !/[А-Яа-яЁё]/.test(raw) && /[A-Za-z]/.test(raw)
+}
+
+export function mapLabErrorRu(error: unknown): string {
+  const raw =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : 'запрос не выполнен'
+  if (LAB_ERROR_RU[raw]) return LAB_ERROR_RU[raw]
+  if (/[А-Яа-яЁё]/.test(raw)) return raw
+  if (
+    !raw ||
+    raw === 'запрос не выполнен' ||
+    looksLikeRawEnglishOrHttp(raw) ||
+    /^[a-z0-9_]+$/.test(raw)
+  ) {
+    return 'Не удалось выполнить запрос экспериментального раздела'
+  }
+  return raw
 }
 
 export function getLabSettings(corpusId: string, signal?: AbortSignal): Promise<LabSettingsRead> {

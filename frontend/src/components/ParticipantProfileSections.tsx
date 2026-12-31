@@ -1,12 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   FACT_DOMAINS,
   createFactReview,
   createProfileCorrection,
+  createProfileFactRun,
+  createProfileRun,
   createPsychConsent,
+  createPsychFrontierRun,
   createPsychQuestionnaire,
+  createPsychRun,
   fetchCommunityAttributes,
   fetchFactReviewQueue,
   fetchNarrativePortrait,
@@ -26,11 +30,16 @@ import {
   fetchPsychTier1,
   fetchPsychTier2,
   fetchVisibilityPolicy,
+  isMissingRunError,
+  listPsychConsents,
+  listProfileRuns,
   listRecognitionTrials,
-  putProfileSettings,
+  mapProfileErrorRu,
   putPsychSettings,
+  putScopedProfileSettings,
   putVisibilityPolicy,
   QUESTIONNAIRE_SPECS,
+  runProfileF2,
   submitRecognitionTrial,
   withdrawPsychConsent,
   type EvidenceSpan,
@@ -164,7 +173,7 @@ function johariSpans(evidence: unknown): EvidenceSpan[] {
 }
 
 function queryErrorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'запрос не выполнен'
+  return mapProfileErrorRu(error)
 }
 
 function partnerIdsFromTier1(
@@ -328,7 +337,7 @@ export function ParticipantProfileSections({
   const scope = `${corpusId}:${participantId}:${snapshotId}`
   const [tab, setTab] = useState<ProfileTab>('habits')
   const [tier2Open, setTier2Open] = useState(false)
-  const [consentId, setConsentId] = useState<string | null>(null)
+  const [grantedConsent, setGrantedConsent] = useState<{ scope: string; id: string } | null>(null)
   const [instrument, setInstrument] = useState<PsychInstrument>('bfi2_ru')
   const [hexacoCount, setHexacoCount] = useState<60 | 100>(60)
   const [answers, setAnswers] = useState<Record<number, number>>({})
@@ -353,6 +362,11 @@ export function ParticipantProfileSections({
   const profileQuery = useQuery({
     queryKey: ['person-profile', corpusId, participantId, snapshotId],
     queryFn: ({ signal }) => fetchPersonProfile(corpusId, participantId, snapshotId, undefined, signal),
+    enabled: snapshotReady,
+  })
+  const profileRunsQuery = useQuery({
+    queryKey: ['profile-runs', corpusId, snapshotId],
+    queryFn: ({ signal }) => listProfileRuns(corpusId, snapshotId, signal),
     enabled: snapshotReady,
   })
   const policyQuery = useQuery({
@@ -415,6 +429,11 @@ export function ParticipantProfileSections({
     queryFn: ({ signal }) => fetchPsychQuestionnaires(corpusId, participantId, snapshotId, signal),
     enabled: snapshotReady,
   })
+  const consentsQuery = useQuery({
+    queryKey: ['psych-consents', corpusId, participantId],
+    queryFn: ({ signal }) => listPsychConsents(corpusId, participantId, signal),
+    enabled: Boolean(corpusId && participantId),
+  })
   const idioQuery = useQuery({
     queryKey: ['psych-idio', corpusId, participantId, snapshotId],
     queryFn: ({ signal }) => fetchPsychIdiographic(corpusId, participantId, snapshotId, signal),
@@ -447,23 +466,88 @@ export function ParticipantProfileSections({
     enabled: snapshotReady && partnerId.trim().length > 0,
   })
 
-  const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: ['profile-settings', corpusId, participantId] })
-    void queryClient.invalidateQueries({ queryKey: ['person-profile', corpusId, participantId, snapshotId] })
-    void queryClient.invalidateQueries({ queryKey: ['person-facts', corpusId, participantId, snapshotId] })
-    void queryClient.invalidateQueries({ queryKey: ['visibility-policy', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['psych-settings', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['psych-tier2', corpusId, participantId, snapshotId] })
-    void queryClient.invalidateQueries({ queryKey: ['recognition-trials', corpusId, snapshotId] })
-    void queryClient.invalidateQueries({ queryKey: ['fact-review-queue', corpusId, snapshotId] })
+  const invalidateScope = (scope: {
+    corpusId: string
+    participantId: string
+    snapshotId: string
+  }) => {
     void queryClient.invalidateQueries({
-      queryKey: ['psych-questionnaires', corpusId, participantId, snapshotId],
+      queryKey: ['profile-settings', scope.corpusId, scope.participantId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['person-profile', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['person-facts', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({ queryKey: ['visibility-policy', scope.corpusId] })
+    void queryClient.invalidateQueries({ queryKey: ['psych-settings', scope.corpusId] })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-tier2', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['recognition-trials', scope.corpusId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['fact-review-queue', scope.corpusId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-questionnaires', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-consents', scope.corpusId, scope.participantId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['profile-runs', scope.corpusId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-tier1', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-lore', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-idio', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-coping', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-framing', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-johari', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['psych-narrative', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['community-attributes', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['person-stories', scope.corpusId, scope.participantId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['narrative-portrait', scope.corpusId, scope.participantId, scope.snapshotId],
     })
   }
+  const invalidate = () => invalidateScope({ corpusId, participantId, snapshotId })
+
+  useEffect(() => {
+    setAnswers({})
+  }, [corpusId, participantId])
+
+  const consentScope = `${corpusId}:${participantId}`
+  const scopedGrantedConsentId =
+    grantedConsent?.scope === consentScope ? grantedConsent.id : null
+  const consentId =
+    consentsQuery.data !== undefined
+      ? consentsQuery.data.active_consent_id
+      : scopedGrantedConsentId
 
   const settingsMutation = useMutation({
     mutationFn: (payload: { profile_off?: boolean; local_portrait_llm?: boolean }) =>
-      putProfileSettings(participantId, payload),
+      putScopedProfileSettings(corpusId, participantId, payload),
     onSuccess: invalidate,
   })
   const policyMutation = useMutation({
@@ -471,7 +555,28 @@ export function ParticipantProfileSections({
       domains_visible?: Record<string, boolean>
       public_safe_view?: boolean
       hours_visible?: boolean
+      local_schema_extract?: boolean
     }) => putVisibilityPolicy(corpusId, payload),
+    onSuccess: invalidate,
+  })
+  const profileRunMutation = useMutation({
+    mutationFn: () => createProfileRun(corpusId, { snapshot_id: snapshotId }),
+    onSuccess: invalidate,
+  })
+  const profileF2Mutation = useMutation({
+    mutationFn: (runId: string) => runProfileF2(corpusId, runId),
+    onSuccess: invalidate,
+  })
+  const factRunMutation = useMutation({
+    mutationFn: () => createProfileFactRun(corpusId, snapshotId),
+    onSuccess: invalidate,
+  })
+  const psychRunMutation = useMutation({
+    mutationFn: () => createPsychRun(corpusId, snapshotId),
+    onSuccess: invalidate,
+  })
+  const psychFrontierMutation = useMutation({
+    mutationFn: () => createPsychFrontierRun(corpusId, { snapshot_id: snapshotId }),
     onSuccess: invalidate,
   })
   const reviewMutation = useMutation({
@@ -498,14 +603,47 @@ export function ParticipantProfileSections({
     },
   })
   const consentMutation = useMutation({
-    mutationFn: () => createPsychConsent(corpusId, participantId),
-    onSuccess: (row) => setConsentId(row.id),
+    mutationFn: (vars: { corpusId: string; participantId: string }) =>
+      createPsychConsent(vars.corpusId, vars.participantId),
+    onSuccess: (row, vars) => {
+      setGrantedConsent({ scope: `${vars.corpusId}:${vars.participantId}`, id: row.id })
+      queryClient.setQueryData(['psych-consents', vars.corpusId, vars.participantId], {
+        corpus_id: vars.corpusId,
+        participant_id: vars.participantId,
+        items: [
+          {
+            id: row.id,
+            instrument: '',
+            granted_at: null,
+            withdrawn_at: null,
+            active: true,
+          },
+        ],
+        active_consent_id: row.id,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['psych-consents', vars.corpusId, vars.participantId],
+      })
+    },
   })
   const withdrawMutation = useMutation({
-    mutationFn: (id: string) => withdrawPsychConsent(corpusId, id),
-    onSuccess: () => {
-      setConsentId(null)
-      invalidate()
+    mutationFn: (vars: {
+      corpusId: string
+      participantId: string
+      snapshotId: string
+      consentId: string
+    }) => withdrawPsychConsent(vars.corpusId, vars.consentId),
+    onSuccess: (_row, vars) => {
+      setGrantedConsent((current) =>
+        current?.scope === `${vars.corpusId}:${vars.participantId}` ? null : current,
+      )
+      queryClient.setQueryData(['psych-consents', vars.corpusId, vars.participantId], {
+        corpus_id: vars.corpusId,
+        participant_id: vars.participantId,
+        items: [],
+        active_consent_id: null,
+      })
+      invalidateScope(vars)
     },
   })
   const questionnaireMutation = useMutation({
@@ -575,14 +713,17 @@ export function ParticipantProfileSections({
       factsQuery.isLoading ||
       portraitQuery.isLoading ||
       tier1Query.isLoading)
+  const profileMissing = isMissingRunError(profileQuery.error, 'profile_run_not_found')
+  const psychMissing = isMissingRunError(tier1Query.error, 'psych_run_not_found')
+  const profileRunId = profile?.run_id ?? profileRunsQuery.data?.latest?.id ?? null
   const firstError =
-    profileQuery.error ??
+    (profileMissing ? null : profileQuery.error) ??
     factsQuery.error ??
     portraitQuery.error ??
     attributesQuery.error ??
     storiesQuery.error ??
     trialsQuery.error ??
-    tier1Query.error ??
+    (psychMissing ? null : tier1Query.error) ??
     johariQuery.error ??
     narrativeQuery.error ??
     ipcTurnsQuery.error
@@ -616,6 +757,7 @@ export function ParticipantProfileSections({
           <input
             type="checkbox"
             checked={Boolean(settings?.profile_off)}
+            disabled={settingsMutation.isPending}
             onChange={(event) =>
               settingsMutation.mutate({ profile_off: event.currentTarget.checked })
             }
@@ -626,17 +768,23 @@ export function ParticipantProfileSections({
           <input
             type="checkbox"
             checked={Boolean(settings?.local_portrait_llm)}
+            disabled={settingsMutation.isPending}
             onChange={(event) =>
               settingsMutation.mutate({ local_portrait_llm: event.currentTarget.checked })
             }
           />{' '}
           Локальная модель для словесного портрета (по умолчанию выключена)
         </label>
+        {settingsMutation.isError ? (
+          <p className="search-banner error" role="alert">
+            {queryErrorText(settingsMutation.error)}
+          </p>
+        ) : null}
       </div>
 
       {suppressedReason === 'profile_off' ? (
         <p className="search-banner info" role="status">
-          Профиль скрыт: person-level наблюдения не показываются, пока действует profile_off.
+          Профиль скрыт настройкой участника.
         </p>
       ) : null}
       {suppressedReason === 'reserved' ? (
@@ -724,9 +872,46 @@ export function ParticipantProfileSections({
             <section aria-label="Привычки и ситуации">
               <h4>Привычки и ситуации</h4>
               {profileQuery.isLoading ? <p role="status">Загрузка привычек…</p> : null}
-              {profileQuery.isError ? (
+              {profileMissing ? (
+                <div>
+                  <p className="ov-note" role="status">
+                    Профиль ещё не рассчитан
+                  </p>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    disabled={profileRunMutation.isPending}
+                    onClick={() => profileRunMutation.mutate()}
+                  >
+                    Рассчитать профиль
+                  </button>
+                  {profileRunMutation.isError ? (
+                    <p className="search-banner error" role="alert">
+                      {queryErrorText(profileRunMutation.error)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {profileQuery.isError && !profileMissing ? (
                 <p className="search-banner error" role="alert">
-                  Профиль для этого снимка ещё не готов.
+                  {queryErrorText(profileQuery.error)}
+                </p>
+              ) : null}
+              {profileRunId ? (
+                <p>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    disabled={profileF2Mutation.isPending}
+                    onClick={() => profileF2Mutation.mutate(profileRunId)}
+                  >
+                    Рассчитать узнавание
+                  </button>
+                  {profileF2Mutation.isError ? (
+                    <span className="search-banner error" role="alert">
+                      {queryErrorText(profileF2Mutation.error)}
+                    </span>
+                  ) : null}
                 </p>
               ) : null}
               <ul>
@@ -843,6 +1028,21 @@ export function ParticipantProfileSections({
           {tab === 'facts' ? (
             <section aria-label="Факты о человеке">
               <h4>Факты о человеке</h4>
+              <p>
+                <button
+                  type="button"
+                  className="vw-btn sm"
+                  disabled={factRunMutation.isPending}
+                  onClick={() => factRunMutation.mutate()}
+                >
+                  Рассчитать факты
+                </button>
+              </p>
+              {factRunMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(factRunMutation.error)}
+                </p>
+              ) : null}
               <fieldset>
                 <legend>Политика видимости доменов</legend>
                 {FACT_DOMAINS.map((domain) => (
@@ -850,6 +1050,7 @@ export function ParticipantProfileSections({
                     <input
                       type="checkbox"
                       checked={policy?.domains_visible?.[domain] !== false}
+                      disabled={policyMutation.isPending}
                       onChange={(event) => {
                         const next = { ...(policy?.domains_visible ?? {}) }
                         for (const key of FACT_DOMAINS) {
@@ -866,13 +1067,41 @@ export function ParticipantProfileSections({
                   <input
                     type="checkbox"
                     checked={Boolean(policy?.public_safe_view)}
+                    disabled={policyMutation.isPending}
                     onChange={(event) =>
                       policyMutation.mutate({ public_safe_view: event.currentTarget.checked })
                     }
                   />{' '}
                   Публичный безопасный вид
                 </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={policy?.hours_visible !== false}
+                    disabled={policyMutation.isPending}
+                    onChange={(event) =>
+                      policyMutation.mutate({ hours_visible: event.currentTarget.checked })
+                    }
+                  />{' '}
+                  Показывать распределение по часам
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(policy?.local_schema_extract)}
+                    disabled={policyMutation.isPending}
+                    onChange={(event) =>
+                      policyMutation.mutate({ local_schema_extract: event.currentTarget.checked })
+                    }
+                  />{' '}
+                  Локальное извлечение схемы
+                </label>
               </fieldset>
+              {policyMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(policyMutation.error)}
+                </p>
+              ) : null}
 
               <section aria-label="Сказано о себе">
                 <h5>Сказано о себе</h5>
@@ -998,6 +1227,42 @@ export function ParticipantProfileSections({
           {tab === 'psych' ? (
             <section aria-label="Наблюдаемая психология">
               <h4>Наблюдаемая психология</h4>
+              {psychMissing ? (
+                <div>
+                  <p className="ov-note" role="status">
+                    Наблюдаемый психопрофиль ещё не рассчитан
+                  </p>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    disabled={psychRunMutation.isPending}
+                    onClick={() => psychRunMutation.mutate()}
+                  >
+                    Рассчитать наблюдаемую психологию
+                  </button>
+                  {psychRunMutation.isError ? (
+                    <p className="search-banner error" role="alert">
+                      {queryErrorText(psychRunMutation.error)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    disabled={psychRunMutation.isPending}
+                    onClick={() => psychRunMutation.mutate()}
+                  >
+                    Рассчитать наблюдаемую психологию
+                  </button>
+                  {psychRunMutation.isError ? (
+                    <span className="search-banner error" role="alert">
+                      {queryErrorText(psychRunMutation.error)}
+                    </span>
+                  ) : null}
+                </p>
+              )}
               <p className="ov-note">
                 Показаны плотности наблюдаемых действий за день, не имена черт.
               </p>
@@ -1130,10 +1395,31 @@ export function ParticipantProfileSections({
               <button
                 type="button"
                 className="vw-btn sm"
-                onClick={() => consentMutation.mutate()}
+                disabled={consentMutation.isPending}
+                onClick={() => consentMutation.mutate({ corpusId, participantId })}
               >
                 Дать согласие
               </button>
+              {consentsQuery.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(consentsQuery.error)}
+                </p>
+              ) : null}
+              {consentMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(consentMutation.error)}
+                </p>
+              ) : null}
+              {withdrawMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(withdrawMutation.error)}
+                </p>
+              ) : null}
+              {questionnaireMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(questionnaireMutation.error)}
+                </p>
+              ) : null}
               {consentId ? (
                 <>
                   <label>
@@ -1211,7 +1497,15 @@ export function ParticipantProfileSections({
                   <button
                     type="button"
                     className="vw-btn sm"
-                    onClick={() => withdrawMutation.mutate(consentId)}
+                    disabled={withdrawMutation.isPending}
+                    onClick={() =>
+                      withdrawMutation.mutate({
+                        corpusId,
+                        participantId,
+                        snapshotId,
+                        consentId,
+                      })
+                    }
                   >
                     Отозвать согласие
                   </button>
@@ -1255,6 +1549,21 @@ export function ParticipantProfileSections({
               </div>
 
               <h5>Идиографические петли</h5>
+              <p>
+                <button
+                  type="button"
+                  className="vw-btn sm"
+                  disabled={psychFrontierMutation.isPending}
+                  onClick={() => psychFrontierMutation.mutate()}
+                >
+                  Рассчитать идиографический слой
+                </button>
+              </p>
+              {psychFrontierMutation.isError ? (
+                <p className="search-banner error" role="alert">
+                  {queryErrorText(psychFrontierMutation.error)}
+                </p>
+              ) : null}
               <p className="ov-note">{idioQuery.data?.caveat ?? 'Петли описательные, не причинные.'}</p>
               {idioQuery.data?.reason === 'little_data' || idioQuery.data?.floor ? (
                 <p className="ov-note">Данных мало для идиографической сети.</p>

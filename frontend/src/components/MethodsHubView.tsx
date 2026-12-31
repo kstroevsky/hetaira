@@ -5,7 +5,7 @@ import { HelpCircle } from 'lucide-react'
 import { useState } from 'react'
 
 import { fetchRecalculationStatus } from '../api/client'
-import { LazyCommunityFrontierPanels, LazyExperimentalLabWorkbench } from '../lazyViews'
+import { LazyCommunityFrontierPanels, LazyExperimentalLabWorkbench } from '../lazyMethodsPanels'
 import { Figure } from './guide/parts'
 import { METHOD_GROUPS } from './Sidebar'
 import { LazyViewBoundary } from './ui/LazyViewBoundary'
