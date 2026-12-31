@@ -2486,6 +2486,17 @@ class SnapshotMessageReactor(Base):
     export_index: Mapped[int | None] = mapped_column(Integer)
     # A later export counts fewer people and does not name this one.
     may_be_withdrawn: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="CASCADE"), nullable=False
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="CASCADE"), nullable=False
+    )
+    names_listed: Mapped[int] = mapped_column(Integer, nullable=False)
+    names_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (
+        Index("ix_snapshot_message_reactors_corpus_snap", "corpus_id", "snapshot_id"),
+    )
 
 
 class SnapshotReadCache(Base):
@@ -2832,3 +2843,4 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
 
 # Register automatic monotonic corpus_read_epochs session listeners whenever ORM models load.
 from . import read_epochs as _read_epochs  # noqa: E402,F401
+from .models_tone import SnapshotReactionEvent as SnapshotReactionEvent  # noqa: E402,F401

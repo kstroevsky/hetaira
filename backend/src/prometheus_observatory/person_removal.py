@@ -43,8 +43,20 @@ def purge_person(session: Session, external_ids: Collection[str]) -> None:
         .join(ParticipantIdentity, ParticipantIdentity.participant_id == Message.sender_id)
         .where(ParticipantIdentity.external_id.in_(ids))
     )
+    affected_snapshots = list(
+        session.scalars(
+            select(SnapshotMessageReactor.snapshot_id)
+            .where(or_(reacted, SnapshotMessageReactor.message_id.in_(own_messages)))
+            .distinct()
+            .order_by(SnapshotMessageReactor.snapshot_id)
+        )
+    )
     session.execute(
         delete(SnapshotMessageReactor)
         .where(or_(reacted, SnapshotMessageReactor.message_id.in_(own_messages)))
         .execution_options(synchronize_session=False)
     )
+    from .snapshot_reactors import refresh_reactor_counts
+
+    for snapshot_id in affected_snapshots:
+        refresh_reactor_counts(session, snapshot_id)
