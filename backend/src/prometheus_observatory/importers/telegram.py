@@ -10,7 +10,9 @@ from typing import Any, Literal
 
 import ijson
 
-from ..text import normalize_text
+from chat_rules.own_words import NOT_OWN
+
+from ..text import normalize_text, text_hash
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
 
 
@@ -37,6 +39,26 @@ def _text_value(value: Any) -> str:
                 raise _unusable_text()
         return "".join(parts)
     raise _unusable_text()
+
+
+def _marks(value: Any, text: str) -> dict[str, Any]:
+    """Where quotes, links and code stand in the stored text.
+
+    ``spans_of`` names the text the positions belong to: a later edit has other positions.
+    """
+    if not isinstance(value, list):
+        return {}
+    spans: list[dict[str, Any]] = []
+    joined = ""
+    for item in value:
+        part = item if isinstance(item, str) else item["text"]
+        kind = None if isinstance(item, str) else item.get("type")
+        # Normalizing can shorten a text, so positions are measured in the normalized beginning.
+        start = len(normalize_text(joined)) if kind in NOT_OWN else 0
+        joined += part
+        if kind in NOT_OWN and part:
+            spans.append({"kind": kind, "start": start, "end": len(normalize_text(joined))})
+    return {"spans": spans, "spans_of": text_hash(text)} if spans else {}
 
 
 def _join_plain(parts: list[str]) -> str:
@@ -165,6 +187,7 @@ def _caption_plain(value: Any) -> str:
     return str(value)
 
 
+DELETED_ACCOUNT = "Deleted Account"
 TimeBasis = Literal["exact", "local"]
 UNIX_UTC = "UNIX_UTC"
 _WHOLE_NUMBER = re.compile(r"-?[0-9]+")
@@ -309,7 +332,7 @@ class TelegramParser:
         elif message_type == "service":
             sender_name = "Системное сообщение"
         elif sender_external:
-            sender_name = "Deleted Account"
+            sender_name = DELETED_ACCOUNT
         else:
             sender_name = "Системное сообщение"
         text = normalize_text(_text_value(raw.get("text", "")))
@@ -342,6 +365,13 @@ class TelegramParser:
             if raw.get("edited") or raw.get("edited_unixtime") is not None
             else None
         )
+        forwarded_from = raw.get("forwarded_from")
+        if not forwarded_from and ("forwarded_from" in raw or raw.get("forwarded_from_id")):
+            # Telegram writes an empty name when the first sender deleted the account.
+            forwarded_from = DELETED_ACCOUNT
+        marks = _marks(raw.get("text"), text)
+        if isinstance(merged, dict) and isinstance(merged.get("spans"), list):
+            marks = {"spans": merged["spans"], "spans_of": merged.get("spans_of")}
         return NormalizedMessage(
             external_id=external_id,
             sender_external_id=str(sender_external) if sender_external else None,
@@ -359,8 +389,9 @@ class TelegramParser:
             tombstone=message_type == "deleted_message",
             metadata={
                 "reactions": raw.get("reactions", []),
-                "forwarded_from": raw.get("forwarded_from"),
+                "forwarded_from": forwarded_from,
                 "source": raw,
+                **marks,
             },
             attachments=attachments,
         )

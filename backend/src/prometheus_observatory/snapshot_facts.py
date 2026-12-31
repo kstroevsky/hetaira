@@ -31,6 +31,7 @@ from .models import (
     SnapshotMessageRevision,
 )
 from .read_cache import _engine_uid, has_uncommitted_writes
+from .text import text_hash
 
 _FACT_TABLE_LOCK = threading.Lock()
 _FACT_TABLE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
@@ -67,6 +68,7 @@ OWN_WORDS_COLUMNS = (
     Message.raw_metadata["forwarded_from"].as_string(),
     Message.raw_metadata[("source", "forwarded_from_id")].as_string(),
     Message.raw_metadata["spans"],
+    Message.raw_metadata["spans_of"].as_string(),
 )
 
 
@@ -76,6 +78,7 @@ def compute_message_facts(
     forwarded_from: str | None = None,
     forwarded_from_id: str | None = None,
     spans: Any = None,
+    spans_of: str | None = None,
 ) -> MessageFacts:
     char_count = len(body_text.strip())
     if char_count < 50:
@@ -86,9 +89,9 @@ def compute_message_facts(
         length_stratum = "long_ge200"
     # The import keeps only the number of the first sender when that account was deleted.
     forwarded = bool(forwarded_from or forwarded_from_id)
-    own = own_text(
-        body_text, forwarded=forwarded, spans=spans if isinstance(spans, list) else ()
-    )
+    if not isinstance(spans, list) or spans_of != text_hash(body_text):
+        spans = ()  # no marks, or the marks of the text before an edit
+    own = own_text(body_text, forwarded=forwarded, spans=spans)
     return MessageFacts(
         day_utc=_as_utc(sent_at).date().isoformat(),
         char_count=char_count,

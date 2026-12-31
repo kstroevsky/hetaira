@@ -209,6 +209,7 @@ class MergedMessageRecord:
             "source_timezone_assumption": self.source_timezone_assumption,
             "resolution_confidence": self.resolution_confidence,
             "revisions": [rev.to_dict() for rev in self.revisions],
+            **_marks_of(self.source_metadata),
         }
         if self.links:
             merge_payload["links"] = list(self.links)
@@ -298,6 +299,11 @@ def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _marks_of(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The marks of quotes, links and code, with the text they belong to."""
+    return {key: metadata[key] for key in ("spans", "spans_of") if metadata.get(key)}
 
 
 def _iso(dt: datetime) -> str:
@@ -1529,6 +1535,14 @@ class ExportMergeService:
             ),
             None,
         )
+        marks = next(
+            (
+                _marks_of(msg.metadata)
+                for _, msg in reversed(observations)
+                if msg.metadata.get("spans_of") == revisions[-1].text_hash
+            ),
+            {},
+        )
         links: list[str] = []
         for _, msg in observations:
             for link in msg.metadata.get("links") or []:
@@ -1612,6 +1626,7 @@ class ExportMergeService:
                 "forwarded_from": forwarded_from,
                 "links": links,
                 "media": media_entries,
+                **marks,
             },
         )
 
@@ -1787,6 +1802,7 @@ def load_merged_telegram_json(path: Path) -> MergeResult:
                     "forwarded_from": forwarded,
                     "links": links,
                     "media": media,
+                    **_marks_of(meta),
                 },
             )
         )
