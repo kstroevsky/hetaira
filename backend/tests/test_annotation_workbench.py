@@ -15,6 +15,7 @@ from prometheus_observatory.models import (
     Annotation,
     AnnotationReview,
     AnnotationSetAnnotation,
+    AnnotationUnit,
     Corpus,
     Message,
     MessageRevision,
@@ -611,3 +612,212 @@ def test_frozen_gold_set_evaluates_versioned_analysis_run(
     assert report["annotation_set_manifest_hash"]
     assert report["by_kind"]["dialogue_act"]["true_positive"] >= 1
     assert report["span_exact_match"] == 1
+
+
+def test_tone_census_protocol_hides_strata_and_rejects_bad_target_span(
+    db_session: Session, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from tone_archive import build_tone_archive
+
+    from prometheus_observatory.tone.facts import build_tone_facts
+
+    register_codebooks(db_session)
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    created = AnnotationWorkbenchService(db_session).create_set(
+        corpus_id=archive.corpus.id,
+        snapshot_id=archive.snapshot.id,
+        name="tone-census-invented",
+        target_size=4,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="tone-census-seed",
+        required_tasks=["tone_key", "tone_of_thing"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    assert created.sampling_spec["strategy"] == "probability-by-cue-v1"
+    assert created.sampling_spec["judgment_protocol"] == "single_reader_census_v1"
+    units = list(
+        db_session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    assert units
+    assert all(unit.split == "census" for unit in units)
+    service = AnnotationWorkbenchService(db_session)
+    context = service.unit_context(units[0].id, "FINAL")
+    assert "strata" not in context
+    listed = service.list_units(created.id)
+    assert listed
+    assert all("strata" not in row for row in listed)
+    assert all("cell" not in row for row in listed)
+    assert context["context_policy"]["next_turns"] == 0
+    assert all(row["context_role"] != "next" for row in context["messages"])
+    revision_text = context["messages"][0]["text"]
+    with pytest.raises(ValueError, match="target span"):
+        service.submit_task_judgment(
+            units[0].id,
+            "tone_of_thing",
+            "FINAL",
+            status="PRESENT",
+            annotator="owner-reader",
+            annotations=[
+                {
+                    "kind": "tone_of_thing",
+                    "value": {
+                        "label": "хорошо",
+                        "target_start": -1,
+                        "target_end": 2,
+                    },
+                    "spans": [{"start_codepoint": 0, "end_codepoint": min(2, len(revision_text))}],
+                }
+            ],
+        )
+    service.submit_task_judgment(
+        units[0].id,
+        "tone_of_thing",
+        "FINAL",
+        status="PRESENT",
+        annotator="owner-reader",
+        annotations=[
+            {
+                "kind": "tone_of_thing",
+                "value": {
+                    "label": "хорошо",
+                    "target_start": 0,
+                    "target_end": min(4, len(revision_text)),
+                },
+                "spans": [{"start_codepoint": 0, "end_codepoint": min(4, len(revision_text))}],
+            }
+        ],
+    )
+    frozen_source = annotation_set(
+        db_session,
+        tmp_path,
+        name="gold-for-drift-guard",
+        judgment_protocol="legacy_review",
+        split_policy_required=False,
+    )
+    with pytest.raises(ValueError, match="frozen"):
+        service.create_reference_drift_protocol(
+            created.id,
+            original_slot="FINAL",
+            sample_size=1,
+            seed="drift",
+            washout_period_seconds=1,
+            cadence_seconds=1,
+            first_repeat_after=datetime.now(UTC) + timedelta(days=1),
+        )
+    assert frozen_source.status == "draft"
+
+
+def test_tone_reaction_move_shows_next_turn_and_hides_strata(db_session: Session) -> None:
+    from tone_archive import build_tone_archive
+
+    from prometheus_observatory.tone.facts import build_tone_facts
+
+    register_codebooks(db_session)
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    created = AnnotationWorkbenchService(db_session).create_set(
+        corpus_id=archive.corpus.id,
+        snapshot_id=archive.snapshot.id,
+        name="tone-reaction-move-invented",
+        target_size=4,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="tone-reaction-seed",
+        required_tasks=["tone_reaction_move"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    assert created.sampling_spec["context_policy"]["next_turns"] == 1
+    units = list(
+        db_session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    last_id = archive.messages["10"].id
+    unit = next(row for row in units if row.object_id != last_id)
+    service = AnnotationWorkbenchService(db_session)
+    context = service.unit_context(unit.id, "FINAL")
+    assert "strata" not in context
+    assert "cue_class" not in context
+    assert context["context_policy"]["next_turns"] == 1
+    assert any(row["context_role"] == "next" for row in context["messages"])
+
+
+def test_frozen_census_set_accepts_reference_drift_protocol(db_session: Session) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from tone_archive import build_tone_archive
+
+    from prometheus_observatory.tone.facts import build_tone_facts
+
+    register_codebooks(db_session)
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    service = AnnotationWorkbenchService(db_session)
+    created = service.create_set(
+        corpus_id=archive.corpus.id,
+        snapshot_id=archive.snapshot.id,
+        name="tone-census-drift-invented",
+        target_size=2,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="tone-drift-seed",
+        required_tasks=["tone_key"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    units = list(
+        db_session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    assert units
+    for unit in units:
+        service.submit_task_judgment(
+            unit.id,
+            "tone_key",
+            "FINAL",
+            status="ABSENT",
+            annotator="owner-reader",
+            annotations=[],
+        )
+    frozen = service.freeze(created.id)
+    assert frozen.status == "frozen"
+    protocol = service.create_reference_drift_protocol(
+        created.id,
+        original_slot="FINAL",
+        sample_size=1,
+        seed="drift",
+        washout_period_seconds=1,
+        cadence_seconds=1,
+        first_repeat_after=datetime.now(UTC) + timedelta(days=1),
+    )
+    assert protocol.source_annotation_set_id == created.id
+    assert protocol.sentinel_manifest
+    assert protocol.sentinel_manifest[0]["source_split"] == "census"
+
+
+def test_census_create_set_requires_tone_facts(db_session: Session) -> None:
+    from tone_archive import build_tone_archive
+
+    register_codebooks(db_session)
+    archive = build_tone_archive(db_session)
+    with pytest.raises(ValueError, match="snapshot_tone_facts"):
+        AnnotationWorkbenchService(db_session).create_set(
+            corpus_id=archive.corpus.id,
+            snapshot_id=archive.snapshot.id,
+            name="tone-census-without-facts",
+            target_size=2,
+            codebook_key="tone-ru",
+            codebook_version="0.2.0",
+            seed="tone-missing-facts",
+            required_tasks=["tone_key"],
+            judgment_protocol="single_reader_census_v1",
+        )
