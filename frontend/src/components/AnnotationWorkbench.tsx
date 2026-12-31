@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DatabaseZap } from 'lucide-react'
 import { useEffect, useReducer, useState } from 'react'
 
 import {
@@ -18,8 +17,24 @@ import {
 import type { JudgmentAnnotationDraft } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { AnnotationDesk } from './AnnotationDesk'
-import { MethodTip } from './MethodTip'
 import { ReferenceReliabilityPanel } from './ReferenceReliabilityPanel'
+import { KINDS, labelsOf } from './ui/annotationLabels'
+import { dateTimeRu } from './ui/formatRu'
+import {
+  Fold,
+  MethodEmpty,
+  MethodLoading,
+  MethodPage,
+  RunButton,
+} from './ui/MethodFrame'
+
+const LABEL = 'Разметка'
+const GRAPH_KINDS = ['reply_target', 'discourse_relation']
+const NEEDS_TARGET = ['grounding', 'argumentation', ...GRAPH_KINDS]
+
+/** The server counts codepoints, so an emoji is one sign here too. */
+const signs = (text: string) => Array.from(text)
+
 type AnnotationWorkbenchProps = {
   corpusId: string
 }
@@ -59,7 +74,7 @@ function annotationValue(
   sourceMessageId: string | undefined = undefined,
   sourceRevisionId: string | undefined = undefined,
   start = 0,
-  end = selectedText.length,
+  end = signs(selectedText).length,
   targetMessageId: string | undefined = undefined,
 ) {
   if (kind === 'proposition') return { type: label || 'claim', text: selectedText }
@@ -105,8 +120,8 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   const queryClient = useQueryClient()
   const [selectedSetId, setSelectedSetId] = useState('')
   const [selectedUnitId, setSelectedUnitId] = useState('')
-  const [kind, setKind] = useState('dialogue_act')
-  const [label, setLabel] = useState('ASSERT')
+  const [chosenKind, setKind] = useState('dialogue_act')
+  const [chosenLabel, setLabel] = useState('ASSERT')
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(0)
   const [annotator, setAnnotator] = useState('local-annotator')
@@ -141,6 +156,14 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   const singleFinal = protocol === 'single_final_reference_v1'
   const usesTaskJudgments = protocol === 'blind_ab_final_v1' || singleFinal
   const effectiveSlot = singleFinal ? 'FINAL' : slot
+  /* Offer only the tasks this set asks for and the labels its codebook knows */
+  const required = activeSet?.sampling_spec.required_tasks
+  const known = Array.isArray(required) ? required.filter((item) => item in KINDS) : []
+  const tasks: string[] = known.length ? known : singleFinal ? GRAPH_KINDS : Object.keys(KINDS)
+  const kind = tasks.includes(chosenKind) ? chosenKind : tasks[0]
+  const label = labelsOf(kind).some(([code]) => code === chosenLabel)
+    ? chosenLabel
+    : (labelsOf(kind)[0]?.[0] ?? '')
   const contextQuery = useQuery({
     queryKey: ['annotation-unit-context', selectedUnit?.id, effectiveSlot],
     queryFn: () => fetchAnnotationUnitContext(selectedUnit!.id, effectiveSlot),
@@ -163,28 +186,23 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
     enabled: Boolean(singleFinal && contextQuery.data?.anchor_conversation_id),
   })
   useEffect(() => {
-    if (singleFinal) {
-      setSlot('FINAL')
-      setKind('reply_target')
-      setLabel('RESPONDS_TO')
-    }
     setTargetMessageId('')
-  }, [activeSetId, singleFinal])
+  }, [activeSetId, selectedUnit?.id])
 
   const buildCurrentAnnotation = (): Omit<JudgmentAnnotationDraft, 'draft_id'> => {
-    if (!selectedUnit) throw new Error('Выберите единицу разметки')
-    const safeEnd = end || selectedUnit.text.length
+    if (!selectedUnit) throw new Error('Выберите реплику')
+    const safeEnd = end || signs(selectedUnit.text).length
     const anchor = contextQuery.data?.messages.find((message) => message.labelable)
     const replyTarget = contextQuery.data?.messages.find(
       (message) => message.context_role === 'reply_target',
     )
     const resolvedTargetMessageId = targetMessageId || replyTarget?.message_id
     if (
-      ['grounding', 'argumentation', 'reply_target', 'discourse_relation'].includes(kind)
+      NEEDS_TARGET.includes(kind)
       && !resolvedTargetMessageId
     ) {
       throw new Error(
-        'Для этой relation-задачи нужна явная reply-цель; выберите ABSTAIN, если цель не разрешена.',
+        'Неизвестно, на какую реплику это указывает. Выберите её или ответ «Не могу решить».',
       )
     }
     return {
@@ -192,7 +210,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
       value: annotationValue(
         kind,
         label,
-        selectedUnit.text.slice(start, safeEnd),
+        signs(selectedUnit.text).slice(start, safeEnd).join(''),
         anchor?.sender_id ?? selectedUnit.sender_id,
         anchor?.message_id,
         contextQuery.data?.anchor_revision_id,
@@ -228,8 +246,8 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   })
   const annotate = useMutation({
     mutationFn: async () => {
-      if (!selectedUnit) throw new Error('Выберите единицу разметки')
-      const safeEnd = end || selectedUnit.text.length
+      if (!selectedUnit) throw new Error('Выберите реплику')
+      const safeEnd = end || signs(selectedUnit.text).length
       if (usesTaskJudgments) {
         const annotations = judgmentStatus === 'PRESENT'
           ? (drafts.items.length
@@ -248,7 +266,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
       }
       return createManualAnnotation(selectedUnit.id, {
         kind,
-        value: annotationValue(kind, label, selectedUnit.text.slice(start, safeEnd)),
+        value: annotationValue(kind, label, signs(selectedUnit.text).slice(start, safeEnd).join('')),
         spans: [{ start_codepoint: start, end_codepoint: safeEnd }],
         annotator,
       })
@@ -273,140 +291,220 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
     onSuccess: refresh,
   })
 
-  const statistics = statisticsQuery.data
-  if (setsQuery.isLoading) return <div className="annotation-empty">Загружаем наборы…</div>
-  if (!setsQuery.data?.length) {
-    return (
-      <main className="annotation-empty">
-        <DatabaseZap aria-hidden="true" />
-        <h1 className="method-heading">Русский пилот разметки ещё не создан <MethodTip tip="annotationProtocol" /></h1>
-        <p>
-          Создайте corpus-specific reference pilot из 80 anchor-сообщений. Эпизоды не
-          пересекают train/development/test; 24 единицы получают слепые A/B-суждения.
+  const targetPicker = singleFinal ? (
+    <section className="ov-sec an-target" aria-label="На какую реплику отвечает">
+      <h3>На какую реплику отвечает</h3>
+      <input
+        className="vw-in"
+        type="search"
+        aria-label="Найти в разговоре"
+        placeholder="Слова из реплики"
+        value={targetQuery}
+        onChange={(event) => setTargetQuery(event.target.value)}
+      />
+      {conversationMessagesQuery.error ? (
+        <p className="mt-error" role="alert">
+          Реплики не загрузились: {conversationMessagesQuery.error.message}
         </p>
-        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
-        <button type="button" onClick={() => createSet.mutate()} disabled={createSet.isPending}>
-          {createSet.isPending ? 'Создаём…' : 'Создать reference pilot'}
-        </button>
-        <button
-          type="button"
-          onClick={() => createGraphSet.mutate()}
-          disabled={createGraphSet.isPending}
-        >
-          {createGraphSet.isPending ? 'Создаём…' : 'Создать reference для графа'}
-        </button>
-        {createSet.error ? <strong className="annotation-error">{String(createSet.error)}</strong> : null}
-      </main>
-    )
-  }
-
-  return (
-    <div className="annotation-workbench-shell">
-      <div className="annotation-set-actions">
-        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
-        <button type="button" onClick={() => createGraphSet.mutate()}>
-          Создать reference для графа
-        </button>
+      ) : null}
+      <div className="vw-picks">
+        {(conversationMessagesQuery.data?.items ?? []).map((message) => (
+          <button
+            key={message.message_id}
+            type="button"
+            aria-pressed={targetMessageId === message.message_id}
+            onClick={() => setTargetMessageId(message.message_id)}
+          >
+            <span className="vw-pick-text">
+              <span className="mt-serif">{message.text || 'Без текста'}</span>
+              <small>
+                {message.sender_name}, № {message.external_id}
+              </small>
+            </span>
+          </button>
+        ))}
       </div>
-      {singleFinal ? (
-        <section className="reference-target-browser" aria-label="Поиск цели во всём разговоре">
-          <header>
-            <strong>Цель ответа во всём исходном разговоре</strong>
-            <input
-              aria-label="Поиск цели ответа"
-              value={targetQuery}
-              onChange={(event) => setTargetQuery(event.target.value)}
-              placeholder="Поиск по полному разговору"
-            />
-          </header>
-          <div>
-            {(conversationMessagesQuery.data?.items ?? []).map((message) => (
-              <button
-                className={targetMessageId === message.message_id ? 'selected' : ''}
-                key={message.message_id}
-                type="button"
-                onClick={() => setTargetMessageId(message.message_id)}
-              >
-                <small>{message.sender_name} · #{message.external_id}</small>
-                <span>{message.text || '∅'}</span>
-              </button>
-            ))}
+    </section>
+  ) : null
+
+  const graphSetButton = (
+    <button
+      type="button"
+      className="vw-btn"
+      onClick={() => createGraphSet.mutate()}
+      disabled={createSet.isPending || createGraphSet.isPending}
+    >
+      {createGraphSet.isPending ? 'Создаём…' : 'Создать эталон для графа'}
+    </button>
+  )
+  const createError = createSet.error ?? createGraphSet.error
+  const createAlert = createError ? (
+    <p className="mt-error" role="alert">
+      Набор не создан: {createError.message}
+    </p>
+  ) : null
+
+  if (setsQuery.isLoading) return <MethodLoading label={LABEL}>Загружаем наборы…</MethodLoading>
+  if (!setsQuery.data?.length)
+    return (
+      <MethodEmpty
+        label={LABEL}
+        title={setsQuery.error ? 'Наборы не загрузились' : 'Эталонной разметки ещё нет'}
+        text="Программа выберет до 80 реплик. Сессии целиком уйдут в обучение, настройку или проверку, а часть реплик независимо разметят двое."
+        kind="annotations"
+        caption="Реплика слева, независимые решения A и B справа."
+        action={
+          <div className="vw-acts">
+            <RunButton
+              primary
+              pending={createSet.isPending}
+              blocked={createGraphSet.isPending}
+              pendingLabel="Создаём…"
+              onRun={() => createSet.mutate()}
+            >
+              Создать пилотный набор
+            </RunButton>
+            {graphSetButton}
           </div>
-        </section>
+        }
+      >
+        {createAlert}
+        {setsQuery.error ? (
+          <p className="mt-error" role="alert">
+            {setsQuery.error.message}
+          </p>
+        ) : null}
+        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
+      </MethodEmpty>
+    )
+
+  const units = unitsQuery.data ?? []
+  return (
+    <MethodPage
+      label={LABEL}
+      title="Разметка"
+      lead="Человек читает реплику и решает, что в ней есть. Чужие решения и итог скрыты до конца."
+    >
+      {unitsQuery.error ? (
+        <p className="mt-error" role="alert">
+          Реплики набора не загрузились: {unitsQuery.error.message}
+        </p>
       ) : null}
       <AnnotationDesk
-      sets={setsQuery.data}
-      activeSetId={activeSetId}
-      activeSet={activeSet}
-      statistics={statistics}
-      usesTaskJudgments={usesTaskJudgments}
-      singleFinal={singleFinal}
-      unitContext={contextQuery.data}
-      units={unitsQuery.data ?? []}
-      selectedUnit={selectedUnit}
-      kind={kind}
-      label={label}
-      start={start}
-      end={end}
-      annotator={annotator}
-      reviewer={reviewer}
-      slot={effectiveSlot}
-      judgmentStatus={judgmentStatus}
-      draftAnnotations={drafts.items}
-      draftError={drafts.error}
-      freezePending={freeze.isPending}
-      annotatePending={annotate.isPending || (usesTaskJudgments && contextQuery.isLoading)}
-      freezeError={freeze.error}
-      annotateError={annotate.error}
-      reviewError={review.error}
-      onSetChange={(value) => {
-        setSelectedSetId(value)
-        setSlot('A')
-        dispatchDraft({ type: 'clear' })
-      }}
-      onUnitSelect={(unit) => {
-        setSelectedUnitId(unit.id)
-        setStart(0)
-        setEnd(unit.text.length)
-        setSlot('A')
-        dispatchDraft({ type: 'clear' })
-      }}
-      onKindChange={(value) => {
-        setKind(value)
-        dispatchDraft({ type: 'clear' })
-      }}
-      onLabelChange={setLabel}
-      onStartChange={setStart}
-      onEndChange={setEnd}
-      onAnnotatorChange={setAnnotator}
-      onReviewerChange={setReviewer}
-      onSlotChange={(value) => {
-        setSlot(value)
-        dispatchDraft({ type: 'clear' })
-      }}
-      onJudgmentStatusChange={(value) => {
-        setJudgmentStatus(value)
-        if (value !== 'PRESENT') dispatchDraft({ type: 'clear' })
-      }}
-      onAddDraft={() => {
-        try {
-          dispatchDraft({ type: 'add', annotation: buildCurrentAnnotation() })
-        } catch (error) {
-          dispatchDraft({ type: 'error', message: String(error) })
-        }
-      }}
-      onRemoveDraft={(draftId) => dispatchDraft({ type: 'remove', draftId })}
-      onAnnotate={() => annotate.mutate()}
-      onReview={(annotationId, decision) => review.mutate({ annotationId, decision })}
-      onFreeze={() => freeze.mutate()}
+        sets={setsQuery.data}
+        activeSetId={activeSetId}
+        activeSet={activeSet}
+        statistics={statisticsQuery.data}
+        usesTaskJudgments={usesTaskJudgments}
+        singleFinal={singleFinal}
+        unitContext={contextQuery.data}
+        units={units}
+        unitsLoading={unitsQuery.isLoading}
+        selectedUnit={selectedUnit}
+        tasks={tasks}
+        kind={kind}
+        label={label}
+        start={start}
+        end={end}
+        annotator={annotator}
+        reviewer={reviewer}
+        slot={effectiveSlot}
+        judgmentStatus={judgmentStatus}
+        draftAnnotations={drafts.items}
+        draftError={drafts.error}
+        freezePending={freeze.isPending}
+        annotatePending={annotate.isPending || (usesTaskJudgments && contextQuery.isLoading)}
+        reviewPending={review.isPending}
+        freezeError={freeze.error}
+        contextError={contextQuery.error}
+        annotateError={annotate.error}
+        reviewError={review.error}
+        targetPicker={targetPicker}
+        onSetChange={(value) => {
+          setSelectedSetId(value)
+          setSelectedUnitId('')
+          setStart(0)
+          setEnd(0)
+          setSlot('A')
+          dispatchDraft({ type: 'clear' })
+          annotate.reset()
+          freeze.reset()
+        }}
+        onUnitSelect={(unit) => {
+          setSelectedUnitId(unit.id)
+          setStart(0)
+          setEnd(signs(unit.text).length)
+          setSlot('A')
+          dispatchDraft({ type: 'clear' })
+          annotate.reset()
+        }}
+        onKindChange={(value) => {
+          setKind(value)
+          dispatchDraft({ type: 'clear' })
+          annotate.reset()
+        }}
+        onLabelChange={setLabel}
+        onStartChange={setStart}
+        onEndChange={setEnd}
+        onAnnotatorChange={setAnnotator}
+        onReviewerChange={setReviewer}
+        onSlotChange={(value) => {
+          setSlot(value)
+          dispatchDraft({ type: 'clear' })
+          annotate.reset()
+        }}
+        onJudgmentStatusChange={(value) => {
+          setJudgmentStatus(value)
+          if (value !== 'PRESENT') dispatchDraft({ type: 'clear' })
+        }}
+        onAddDraft={() => {
+          try {
+            dispatchDraft({ type: 'add', annotation: buildCurrentAnnotation() })
+          } catch (error) {
+            dispatchDraft({
+              type: 'error',
+              message: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }}
+        onRemoveDraft={(draftId) => dispatchDraft({ type: 'remove', draftId })}
+        onAnnotate={() => annotate.mutate()}
+        onReview={(annotationId, decision) => review.mutate({ annotationId, decision })}
+        onFreeze={() => freeze.mutate()}
       />
       {activeSet ? (
         <ReferenceReliabilityPanel
           key={activeSet.id}
           annotationSet={activeSet}
           annotator={annotator}
+          units={units}
+          totalUnits={statisticsQuery.data?.total_units ?? units.length}
         />
       ) : null}
-    </div>
+      <Fold title="Ещё один набор и технические сведения">
+        <p>Эталон для графа проверяет, на какую реплику отвечает каждая из выбранных.</p>
+        {graphSetButton}
+        {createAlert}
+        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
+        {activeSet ? (
+          <dl className="ov-dl">
+            {(
+              [
+                ['Кодбук', `${activeSet.codebook_key}@${activeSet.codebook_version}`],
+                ['Набор создан', dateTimeRu(activeSet.created_at)],
+                ['Состояние набора', activeSet.manifest_hash?.slice(0, 12) ?? 'не заморожен'],
+                ['Версия реплики', selectedUnit?.revision_id.slice(0, 12) ?? '—'],
+                ['Хеш текста реплики', selectedUnit?.text_hash.slice(0, 12) ?? '—'],
+              ] as const
+            ).map(([name, text]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{text}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+      </Fold>
+    </MethodPage>
   )
 }

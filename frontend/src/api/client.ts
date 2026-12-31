@@ -29,6 +29,7 @@ import type {
   ImportPlatform,
   ImportResult,
   LinguisticAnalysis,
+  LinguisticCorpusSummary,
   LocalSemanticSearchResponse,
   MergeImportResult,
   ParticipantAccountLinkCreatePayload,
@@ -78,6 +79,7 @@ import type {
   SavedInvestigationRead,
   SavedInvestigationRefreshResponse,
   ScopedSource,
+  ScopedSourceTurn,
   SpecificationFamily,
   SplitUnitPolicy,
   Workspace,
@@ -98,6 +100,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchCorpora(): Promise<Corpus[]> {
   return request('/api/corpora')
+}
+
+export function createCorpus(name: string): Promise<Corpus> {
+  return request('/api/corpora', { method: 'POST', body: JSON.stringify({ name }) })
 }
 
 export function renameCorpus(corpusId: string, name: string): Promise<Corpus> {
@@ -567,6 +573,14 @@ export async function fetchScopedMicroscope(
   return response.json() as Promise<Microscope>
 }
 
+/** The rule-based reading of every message: acts, propositions, stances, participation. */
+export function runBaseAnalysis(corpusId: string, snapshotId: string): Promise<Run> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/analyze`, {
+    method: 'POST',
+    body: JSON.stringify({ snapshot_id: snapshotId || null }),
+  })
+}
+
 export function fetchMicroscope(messageId: string): Promise<Microscope> {
   return request(`/api/messages/${messageId}/microscope`)
 }
@@ -777,6 +791,19 @@ export function fetchConversationGraphEvaluation(
   return request(`/api/annotation-sets/${annotationSetId}/conversation-graph-evaluation?${query}`)
 }
 
+/** Revisions of one snapshot by id; one that is not part of the snapshot is left out. */
+export function fetchSnapshotRevisions(
+  corpusId: string,
+  snapshotId: string,
+  revisionIds: string[],
+  signal?: AbortSignal,
+): Promise<{ snapshot_id: string; items: ScopedSourceTurn[] }> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/snapshots/${encodeURIComponent(snapshotId)}/revisions/lookup`,
+    { method: 'POST', body: JSON.stringify({ revision_ids: revisionIds }), signal },
+  )
+}
+
 export function fetchConversationMessages(
   corpusId: string,
   conversationId: string,
@@ -827,6 +854,12 @@ export function fetchMessageLinguistics(
   messageId: string,
 ): Promise<LinguisticAnalysis> {
   return request(`/api/corpora/${corpusId}/messages/${messageId}/linguistics`)
+}
+
+export function fetchCorpusLinguisticsSummary(
+  corpusId: string,
+): Promise<LinguisticCorpusSummary> {
+  return request(`/api/corpora/${corpusId}/linguistics/summary`)
 }
 
 export function createReasoningRun(corpusId: string): Promise<ConversationGraphRun> {

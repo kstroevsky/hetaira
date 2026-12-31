@@ -4,6 +4,20 @@ import { createRoot } from 'react-dom/client'
 
 import App from './App'
 import './styles.css'
+import './styles/fonts.css'
+import './styles/tokens.css'
+import './styles/primitives.css'
+import './styles/shell.css'
+import './styles/visualizations.css'
+import './styles/legacy-bridge.css'
+import './styles/overview.css'
+import './styles/views.css'
+import './styles/methods.css'
+import './styles/search.css'
+import './styles/corpora.css'
+import './styles/dialogs.css'
+import './styles/studies.css'
+import './styles/guide.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {

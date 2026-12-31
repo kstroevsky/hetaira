@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, Handshake, RefreshCw, Scale, Search, Users, X } from 'lucide-react'
+import { RefreshCw, Users } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import {
@@ -10,40 +10,54 @@ import {
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  RelationshipAlignmentEpisode,
+  RelationshipPairAtlas,
+  RelationshipPairSummary,
+  RelationshipParticipantBadge,
   SavedInvestigationRead,
+  SourceAnchorRef,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
-import { SharedInterpretationCard } from './SharedInterpretationCard'
+import { ClaimSection } from './ClaimSection'
+import { countRu, dateRu, intRu } from './ui/formatRu'
+import { ListSearch, QuoteItem } from './ui/ReadingKit'
+import {
+  ChronologicalLadderSvg,
+  DyadMatrixHeatmap,
+  PairIsotypeSummary,
+} from './ui/PairsVisuals'
 
-const LENS_LABELS: Record<InterpretationLens, string> = {
-  intellectual: 'Интеллектуальная',
-  social: 'Социальная',
-  relational: 'Отношенческая',
-  cultural: 'Культурная',
-  personal: 'Личная',
-  historical: 'Историческая',
+const FIRST_PAIRS = 9
+const FIRST_THIRD_PARTY = 4
+
+type LabeledReply = {
+  episode: RelationshipAlignmentEpisode
+  labels: Array<{ text: string; tone: string }>
 }
 
-const ALL_LENSES: InterpretationLens[] = [
-  'intellectual',
-  'social',
-  'relational',
-  'cultural',
-  'personal',
-  'historical',
-]
-
-function formatShare(value: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return '—'
-  return `${(value * 100).toFixed(1)}%`
+/** One entry per message: agreement with a reservation is one reply with two labels. */
+function labeledReplies(alignment: RelationshipPairAtlas['expressed_alignment']): LabeledReply[] {
+  const byMessage = new Map<string, LabeledReply>()
+  const add = (episodes: RelationshipAlignmentEpisode[], text: string, tone: string) => {
+    for (const episode of episodes) {
+      const entry = byMessage.get(episode.message_id) ?? { episode, labels: [] }
+      if (!entry.labels.some((label) => label.text === text)) entry.labels.push({ text, tone })
+      if (!entry.episode.thread_key && episode.thread_key) entry.episode = episode
+      byMessage.set(episode.message_id, entry)
+    }
+  }
+  add(alignment.agreeing_episodes, 'Согласие', 'pro')
+  add(alignment.disagreeing_episodes, 'Возражение', 'con')
+  add(alignment.uncertain_or_repair_episodes, 'Уточнение', '')
+  return [...byMessage.values()].sort((x, y) =>
+    x.episode.sent_at.localeCompare(y.episode.sent_at),
+  )
 }
 
-function formatLatency(seconds: number | null): string {
-  if (typeof seconds !== 'number' || Number.isNaN(seconds)) return '—'
-  if (seconds < 60) return `${Math.round(seconds)} с`
-  if (seconds < 3600) return `${Math.round(seconds / 60)} мин`
-  return `${(seconds / 3600).toFixed(1)} ч`
-}
+const withAccounts = (person: RelationshipParticipantBadge) =>
+  (person.linked_accounts_count ?? 0) > 0
+    ? `${person.display_name} (+${person.linked_accounts_count} акк.)`
+    : person.display_name
 
 type RelationshipAtlasViewProps = {
   corpusId: string
@@ -62,10 +76,12 @@ type RelationshipAtlasViewProps = {
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
   basketItems?: EvidenceBasketItem[]
+  onPinEvidence?: (item: EvidenceBasketItem) => void
   onRemoveBasketItems?: (
     corpusId: string,
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
+  hasWorkspaceMessages?: boolean
 }
 
 export function RelationshipAtlasView({
@@ -81,7 +97,9 @@ export function RelationshipAtlasView({
   onNavigatePlacement,
   onOpenSavedInvestigation,
   basketItems = [],
+  onPinEvidence,
   onRemoveBasketItems,
+  hasWorkspaceMessages = false,
 }: RelationshipAtlasViewProps) {
   const queryClient = useQueryClient()
   const [pairFilter, setPairFilter] = useState('')
@@ -98,9 +116,11 @@ export function RelationshipAtlasView({
         mode: 'explicit_streaming',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-ladder', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-score', corpusId] })
     },
   })
 
@@ -195,54 +215,137 @@ export function RelationshipAtlasView({
   })
 
   const atlas = detailQuery.data
-  const topicMissingFromOptions = Boolean(
-    topicThreadKey &&
-      atlas &&
-      !atlas.available_topics.some((t) => t.thread_key === topicThreadKey),
+  const query = pairFilter.trim()
+  const openAnchor = (anchor: SourceAnchorRef) =>
+    onOpenSourceAnchor({
+      corpusId: anchor.corpus_id,
+      snapshotId: anchor.snapshot_id,
+      messageId: anchor.message_id,
+      revisionId: anchor.revision_id,
+    })
+  const pairRow = (pair: RelationshipPairSummary) => (
+    <button
+      key={pair.pair_key}
+      type="button"
+      role="option"
+      aria-selected={pair.pair_key === effectivePairKey}
+      onClick={() => onSelectPair(pair.pair_key)}
+    >
+      <span className="vw-pick-text">
+        <span>
+          {pair.participant_a.display_name} и {pair.participant_b.display_name}
+        </span>
+        {pair.live_claim_count > 0 ? (
+          <small>{countRu(pair.live_claim_count, 'вывод', 'вывода', 'выводов')}</small>
+        ) : null}
+      </span>
+      <span
+        className="vw-n"
+        title={`${pair.participant_a.display_name}: ${pair.a_to_b_replies}, ${pair.participant_b.display_name}: ${pair.b_to_a_replies}`}
+      >
+        {intRu(pair.a_to_b_replies)} / {intRu(pair.b_to_a_replies)}
+      </span>
+    </button>
   )
+  const shownPairs = query ? filteredPairs : filteredPairs.slice(0, FIRST_PAIRS)
+  const morePairs = query ? [] : filteredPairs.slice(FIRST_PAIRS)
+  const selectedIsFolded = morePairs.some((pair) => pair.pair_key === effectivePairKey)
 
   return (
-    <main className="investigations-page" aria-label="Атлас отношений и парных взаимодействий">
-      <div className="investigations-sidebar-col">
-        <div className="section-title-row">
-          <Handshake aria-hidden="true" size={16} />
-          <h2>Пары ({pairs.length})</h2>
-        </div>
+    <main className="vw-page" aria-label="Атлас отношений и парных взаимодействий">
+      <div className="vw-list">
+        <h2>
+          Пары <small>{pairs.length} с ответами</small>
+        </h2>
         {listQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить пары:{' '}
             {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
           </div>
+        ) : listQuery.isLoading ? (
+          <p className="ov-note">Загружаем…</p>
+        ) : null}
+
+        {pairs.length > 3 ? (
+          <ListSearch
+            label="Фильтр пар"
+            clearLabel="Очистить фильтр пар"
+            placeholder="Имя одного из двоих"
+            value={pairFilter}
+            onChange={setPairFilter}
+          />
+        ) : null}
+
+        {!query ? (
+          <DyadMatrixHeatmap
+            participants={participants}
+            pairs={pairs}
+            selectedPairKey={effectivePairKey}
+            onSelectPair={onSelectPair}
+          />
+        ) : null}
+
+        {listQuery.isSuccess && pairs.length === 0 ? (
+          <p className="ov-note">
+            Никто ещё не отвечал друг другу напрямую.
+            {participants.length >= 2 ? ' Любых двоих можно выбрать ниже.' : ''}
+          </p>
+        ) : null}
+        {query && filteredPairs.length === 0 ? (
+          <div className="vw-form" role="status">
+            <h3>Такой пары нет</h3>
+            <p className="ov-note">
+              По запросу «{query}» ничего не найдено среди{' '}
+              {countRu(pairs.length, 'пары', 'пар', 'пар')} с ответами. Пара без единого ответа тоже
+              существует: выберите двоих ниже.
+            </p>
+            <div>
+              <button type="button" className="vw-btn sm" onClick={() => setPairFilter('')}>
+                Сбросить
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {shownPairs.length > 0 ? (
+          <div className="vw-picks" role="listbox" aria-label="Выбор пары участников">
+            {shownPairs.map(pairRow)}
+          </div>
+        ) : null}
+        {morePairs.length > 0 ? (
+          <details className="vw-more" open={selectedIsFolded || undefined}>
+            <summary>Ещё {countRu(morePairs.length, 'пара', 'пары', 'пар')}</summary>
+            <div className="vw-picks" role="listbox" aria-label="Остальные пары">
+              {morePairs.map(pairRow)}
+            </div>
+          </details>
         ) : null}
 
         {participants.length >= 2 ? (
-          <div className="manual-pair-picker" aria-label="Выбрать любую пару вручную">
-            <span className="panel-kicker">ЛЮБАЯ ПАРА (ВКЛ. 0 ОТВЕТОВ)</span>
-            <select
-              aria-label="Участник А"
-              value={manualA}
-              onChange={(e) => setManualDraft({ corpusId, a: e.target.value, b: manualB })}
-            >
-              {participants.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Участник Б"
-              value={manualB}
-              onChange={(e) => setManualDraft({ corpusId, a: manualA, b: e.target.value })}
-            >
-              {participants.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name}
-                </option>
-              ))}
-            </select>
+          <div className="vw-any" role="group" aria-label="Выбрать любую пару вручную">
+            <h3>Любая пара</h3>
+            {(
+              [
+                ['Участник А', manualA, (id: string) => ({ corpusId, a: id, b: manualB })],
+                ['Участник Б', manualB, (id: string) => ({ corpusId, a: manualA, b: id })],
+              ] as const
+            ).map(([label, value, draft]) => (
+              <select
+                key={label}
+                aria-label={label}
+                value={value}
+                onChange={(e) => setManualDraft(draft(e.target.value))}
+              >
+                {participants.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.display_name}
+                  </option>
+                ))}
+              </select>
+            ))}
             <button
               type="button"
-              className="primary-btn manual-pair-submit"
+              className="vw-btn"
               disabled={!manualA || !manualB || manualA === manualB}
               onClick={() => {
                 if (!manualA || !manualB || manualA === manualB) return
@@ -254,83 +357,13 @@ export function RelationshipAtlasView({
             </button>
           </div>
         ) : null}
-
-        {pairs.length > 8 ? (
-          <div className="sidebar-filter-box">
-            <Search aria-hidden="true" size={14} />
-            <input
-              type="search"
-              aria-label="Фильтр пар"
-              placeholder="Поиск пары…"
-              value={pairFilter}
-              onChange={(e) => setPairFilter(e.target.value)}
-            />
-            {pairFilter ? (
-              <button
-                type="button"
-                className="plain-icon"
-                aria-label="Очистить фильтр пар"
-                onClick={() => setPairFilter('')}
-              >
-                <X aria-hidden="true" size={13} />
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {pairs.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
-          <p className="muted-note">
-            В выбранном снимке пока нет активных направленных пар. Выберите двух участников выше
-            или загрузите переписку.
-          </p>
-        ) : filteredPairs.length === 0 ? (
-          <p className="muted-note">Пары по запросу «{pairFilter}» не найдены.</p>
-        ) : (
-          <div
-            className="participant-selector-list"
-            role="listbox"
-            aria-label="Выбор пары участников"
-          >
-            {filteredPairs.map((pair) => (
-              <button
-                key={pair.pair_key}
-                type="button"
-                role="option"
-                aria-selected={pair.pair_key === effectivePairKey}
-                className={
-                  pair.pair_key === effectivePairKey
-                    ? 'participant-pick-btn active'
-                    : 'participant-pick-btn'
-                }
-                onClick={() => onSelectPair(pair.pair_key)}
-              >
-                <span className="pair-pick-meta">
-                  <strong>
-                    {pair.participant_a.display_name}
-                    {(pair.participant_a.linked_accounts_count ?? 0) > 0
-                      ? ` (+${pair.participant_a.linked_accounts_count})`
-                      : ''}{' '}
-                    ↔ {pair.participant_b.display_name}
-                    {(pair.participant_b.linked_accounts_count ?? 0) > 0
-                      ? ` (+${pair.participant_b.linked_accounts_count})`
-                      : ''}
-                  </strong>
-                  <span className="muted-note">
-                    {pair.a_to_b_replies}→ / ←{pair.b_to_a_replies} отв.
-                    {pair.live_claim_count > 0 ? ` · выводов: ${pair.live_claim_count}` : ''}
-                  </span>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
-      <div className="investigations-main-col">
+      <div className="vw-main">
         {detailQuery.isError ? (
           <div className="search-banner error" role="alert">
             <div>
-              Не удалось загрузить карточку пары:{' '}
+              Не удалось загрузить пару:{' '}
               {detailQuery.error instanceof Error
                 ? detailQuery.error.message
                 : String(detailQuery.error)}
@@ -338,7 +371,7 @@ export function RelationshipAtlasView({
             {topicThreadKey ? (
               <button
                 type="button"
-                className="evidence-jump-btn"
+                className="vw-btn sm"
                 onClick={() => onTopicChange('', effectivePairKey)}
               >
                 Сбросить фильтр темы
@@ -346,358 +379,339 @@ export function RelationshipAtlasView({
             ) : null}
           </div>
         ) : null}
-
         {detailQuery.isLoading && !atlas ? (
-          <p className="muted-note">Загружаем карточку пары…</p>
+          <p className="ov-note" role="status">
+            Загружаем пару…
+          </p>
+        ) : null}
+        {listQuery.isSuccess && !effectivePairKey ? (
+          <div className="vw-none">
+            <h3>Пар пока нет</h3>
+            <p>Пара появится, когда в снимке будут хотя бы два участника с установленным именем.</p>
+          </div>
         ) : null}
 
         {atlas ? (
-          <div className="atlas-detail-stack">
-            <div className="shared-section-header">
-              <div>
-                <span className="panel-kicker">АТЛАС ОТНОШЕНИЙ (ПАРА)</span>
-                <h2>
-                  {atlas.participant_a.display_name} ↔ {atlas.participant_b.display_name}
-                </h2>
-                <div className="atlas-quick-links">
-                  <button
-                    type="button"
-                    className="placement-jump-btn"
-                    onClick={() => onNavigatePlacement('participant', atlas.participant_a.id, lens)}
-                  >
-                    Портрет: {atlas.participant_a.display_name}
-                    {(atlas.participant_a.linked_accounts_count ?? 0) > 0
-                      ? ` (+${atlas.participant_a.linked_accounts_count} акк.)`
-                      : ''}
-                  </button>
-                  <button
-                    type="button"
-                    className="placement-jump-btn"
-                    onClick={() => onNavigatePlacement('participant', atlas.participant_b.id, lens)}
-                  >
-                    Портрет: {atlas.participant_b.display_name}
-                    {(atlas.participant_b.linked_accounts_count ?? 0) > 0
-                      ? ` (+${atlas.participant_b.linked_accounts_count} акк.)`
-                      : ''}
-                  </button>
-                  <span className="revision-chip">снимок {atlas.snapshot_id.slice(0, 8)}</span>
-                </div>
-              </div>
-
-              <div className="atlas-controls-col">
-                <label className="atlas-topic-filter">
-                  <span>Фильтр темы / ветки:</span>
-                  <select
-                    aria-label="Фильтр темы пары"
-                    value={topicThreadKey}
-                    onChange={(e) => onTopicChange(e.target.value, effectivePairKey)}
-                  >
-                    <option value="">Весь снимок</option>
-                    {topicMissingFromOptions ? (
-                      <option value={topicThreadKey}>
-                        Тема: {topicThreadKey} (вне списка пары)
-                      </option>
-                    ) : null}
-                    {atlas.available_topics.map((topic) => (
-                      <option key={topic.thread_key} value={topic.thread_key}>
-                        {topic.title} (v{topic.version})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <div className="lens-switcher" role="tablist" aria-label="Линзы пары">
-                  <button
-                    type="button"
-                    className={lens === '' ? 'lens-pill active' : 'lens-pill'}
-                    onClick={() => onLensChange('', effectivePairKey)}
-                  >
-                    Все линзы
-                  </button>
-                  {ALL_LENSES.map((item) => {
-                    const count = atlas.live_claims.lens_counts?.[item] ?? 0
-                    const hasData =
-                      count > 0 || atlas.live_claims.available_lenses.includes(item)
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${
-                          hasData ? ' has-data' : ''
-                        }`}
-                        onClick={() => onLensChange(item, effectivePairKey)}
-                      >
-                        {LENS_LABELS[item]}
-                        <span className="lens-count-badge" aria-hidden="true">
-                          {count}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {lens && atlas.live_claims.items.length === 0 ? (
-              <p className="lens-empty-inline-note" role="status">
-                Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» для этой пары
-                пока 0 выводов, поэтому описательные метрики ниже не скрываются.
-              </p>
-            ) : null}
-
-            <div
-              className={`search-banner ${atlas.interaction_status === 'observed' ? 'info' : 'partial'}`}
-              role="status"
-            >
-              <strong>
-                {atlas.interaction_status === 'observed'
-                  ? 'Наблюдаемое взаимодействие'
-                  : atlas.interaction_status === 'sparse'
-                    ? 'Разреженное взаимодействие'
-                    : 'Прямое взаимодействие не наблюдалось'}
-                :
-              </strong>{' '}
-              {atlas.availability_note}
-            </div>
-
-            <div className="atlas-dimensions-grid">
-              <section className="atlas-card" aria-label="Вовлечённость и направленность">
-                <div className="section-title-row">
-                  <Users aria-hidden="true" size={16} />
-                  <h3>Вовлечённость (отдельно от согласия)</h3>
-                </div>
-                <dl className="atlas-kv-grid">
-                  <div>
-                    <dt>Всего направленных ответов</dt>
-                    <dd>{atlas.engagement.total_directed_replies}</dd>
-                  </div>
-                  <div>
-                    <dt>
-                      {atlas.participant_a.display_name} → {atlas.participant_b.display_name}
-                    </dt>
-                    <dd>
-                      {atlas.engagement.a_to_b_replies} (мед. пауза{' '}
-                      {formatLatency(atlas.engagement.median_a_to_b_latency_seconds)})
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>
-                      {atlas.participant_b.display_name} → {atlas.participant_a.display_name}
-                    </dt>
-                    <dd>
-                      {atlas.engagement.b_to_a_replies} (мед. пауза{' '}
-                      {formatLatency(atlas.engagement.median_b_to_a_latency_seconds)})
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Инициации обмена</dt>
-                    <dd>
-                      {atlas.participant_a.display_name}: {atlas.engagement.a_initiations} ·{' '}
-                      {atlas.participant_b.display_name}: {atlas.engagement.b_initiations}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Устойчивых обменов (3+ реплик)</dt>
-                    <dd>{atlas.engagement.sustained_exchange_count}</dd>
-                  </div>
-                  <div>
-                    <dt>Развёрнутых ответов (≥60 симв.)</dt>
-                    <dd>
-                      {atlas.engagement.substantive_turn_count} (
-                      {formatShare(atlas.engagement.substantive_turn_share)})
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="atlas-baseline-box">
-                  <strong>Базовый контекст по снимку:</strong>{' '}
-                  {atlas.participant_a.display_name} направляет{' '}
-                  {formatShare(atlas.baseline.a_share_directed_to_b)} ответов к{' '}
-                  {atlas.participant_b.display_name} ({atlas.baseline.a_full_snapshot_to_b_replies}/
-                  {atlas.baseline.a_total_explicit_replies}); {atlas.participant_b.display_name} —{' '}
-                  {formatShare(atlas.baseline.b_share_directed_to_a)} (
-                  {atlas.baseline.b_full_snapshot_to_a_replies}/
-                  {atlas.baseline.b_total_explicit_replies}).
-                </div>
-              </section>
-
-              <section className="atlas-card" aria-label="Выраженное согласие и возражения">
-                <div className="section-title-row">
-                  <Scale aria-hidden="true" size={16} />
-                  <h3>Выраженное согласие и расхождения</h3>
-                </div>
-                <p className="muted-note">{atlas.expressed_alignment.note}</p>
-                {atlas.expressed_alignment.status === 'unavailable' ? (
-                  <div className="search-banner partial atlas-alignment-cta" role="status">
-                    <span>Оценка согласия/возражения недоступна в выбранной области.</span>
-                    <button
-                      type="button"
-                      className="secondary-small"
-                      disabled={streamingDiscourseMutation.isPending}
-                      onClick={() => streamingDiscourseMutation.mutate(atlas.snapshot_id)}
-                    >
-                      <RefreshCw
-                        aria-hidden="true"
-                        size={12}
-                        className={streamingDiscourseMutation.isPending ? 'spin-icon' : ''}
-                      />{' '}
-                      {streamingDiscourseMutation.isPending
-                        ? 'Потоковый расчёт по ответам…'
-                        : 'Рассчитать согласие/возражение по явным ответам'}
-                    </button>
-                    {streamingDiscourseMutation.isError ? (
-                      <span className="date-slice-error">
-                        {streamingDiscourseMutation.error instanceof Error
-                          ? streamingDiscourseMutation.error.message
-                          : String(streamingDiscourseMutation.error)}
-                      </span>
-                    ) : null}
-                  </div>
-                ) : (
-                  <>
-                    <div className="atlas-alignment-counts">
-                      <span className="align-pill agree">
-                        Согласие: {atlas.expressed_alignment.agreeing_count}
-                      </span>
-                      <span className="align-pill disagree">
-                        Возражение: {atlas.expressed_alignment.disagreeing_count}
-                      </span>
-                      <span className="align-pill uncertain">
-                        Уточнение / спорно: {atlas.expressed_alignment.uncertain_or_repair_count}
-                      </span>
-                    </div>
-                    <div className="atlas-episodes-list">
-                      {[
-                        ...atlas.expressed_alignment.agreeing_episodes.map((ep) => ({
-                          ...ep,
-                          bucketLabel: 'Согласие',
-                        })),
-                        ...atlas.expressed_alignment.disagreeing_episodes.map((ep) => ({
-                          ...ep,
-                          bucketLabel: 'Возражение',
-                        })),
-                        ...atlas.expressed_alignment.uncertain_or_repair_episodes.map((ep) => ({
-                          ...ep,
-                          bucketLabel: 'Уточнение',
-                        })),
-                      ].map((ep) => (
-                        <div
-                          key={`${ep.origin}-${ep.message_id}-${ep.relation_type}`}
-                          className="atlas-episode-row"
-                        >
-                          <div className="atlas-episode-head">
-                            <span className="revision-chip">{ep.bucketLabel}</span>
-                            <strong>
-                              {ep.speaker_name} → {ep.target_speaker_name}
-                            </strong>
-                            <span className="muted-note">{ep.relation_type}</span>
-                          </div>
-                          <p className="atlas-episode-excerpt">«{ep.excerpt}»</p>
-                          <div className="atlas-episode-actions">
-                            <button
-                              type="button"
-                              className="evidence-jump-btn"
-                              onClick={() =>
-                                onOpenSourceAnchor({
-                                  corpusId: ep.source_anchor.corpus_id,
-                                  snapshotId: ep.source_anchor.snapshot_id,
-                                  messageId: ep.source_anchor.message_id,
-                                  revisionId: ep.source_anchor.revision_id,
-                                })
-                              }
-                            >
-                              <ExternalLink aria-hidden="true" size={13} /> Открыть в источнике
-                            </button>
-                            {ep.thread_key ? (
-                              <button
-                                type="button"
-                                className="placement-jump-btn"
-                                onClick={() => onNavigatePlacement('idea', ep.thread_key!, lens)}
-                              >
-                                Ветка: {ep.thread_title || ep.thread_key}
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </section>
-            </div>
-
-            {atlas.triad_episodes.length > 0 ? (
-              <section className="atlas-card" aria-label="Эпизоды с третьим участником">
-                <h3>Участие третьих сторон ({atlas.triad_episodes.length})</h3>
-                <div className="atlas-episodes-list">
-                  {atlas.triad_episodes.map((tr) => (
-                    <div key={`${tr.message_id}-${tr.direction}`} className="atlas-episode-row">
-                      <div className="atlas-episode-head">
-                        <strong>{tr.third_participant_name}</strong>
-                        <span className="muted-note">
-                          {tr.direction === 'third_replied_to_pair'
-                            ? `ответил(а) участнику ${tr.target_sender_name}`
-                            : `участник ${tr.target_sender_name} ответил(а) третьему`}
-                        </span>
-                      </div>
-                      <p className="atlas-episode-excerpt">«{tr.excerpt}»</p>
-                      <div className="atlas-episode-actions">
-                        <button
-                          type="button"
-                          className="evidence-jump-btn"
-                          onClick={() =>
-                            onOpenSourceAnchor({
-                              corpusId: tr.source_anchor.corpus_id,
-                              snapshotId: tr.source_anchor.snapshot_id,
-                              messageId: tr.source_anchor.message_id,
-                              revisionId: tr.source_anchor.revision_id,
-                            })
-                          }
-                        >
-                          <ExternalLink aria-hidden="true" size={13} /> Открыть эпизод в контексте
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {lens && atlas.live_claims.items.length === 0 ? (
-              <div className="search-banner info" role="status">
-                В линзе «{LENS_LABELS[lens]}» для этой пары пока нет подтверждённых выводов.
-              </div>
-            ) : null}
-
-            {atlas.live_claims.items.length > 0 ? (
-              <section className="shared-claims-stack" aria-label="Живые выводы о паре">
-                <h3>Связанные интерпретации пары</h3>
-                {atlas.live_claims.items.map((item) => (
-                  <SharedInterpretationCard
-                    key={item.placement_id}
-                    revision={item.revision}
-                    evidenceSet={item.evidence_set}
-                    comparison={item.comparison}
-                    challenges={item.challenges}
-                    revisionHistory={item.revision_history}
-                    liveStatus={item.live_status}
-                    invalidationReason={item.invalidation_reason}
-                    invalidatedByEventId={item.invalidated_by_event_id}
-                    pendingInvalidationEventIds={item.pending_invalidation_event_ids}
-                    sharedPlacements={item.shared_placements}
-                    participantNames={participantNames}
-                    basketItems={basketItems}
-                    onRemoveBasketItems={onRemoveBasketItems}
-                    onOpenSourceAnchor={onOpenSourceAnchor}
-                    onNavigatePlacement={onNavigatePlacement}
-                    onOpenSavedInvestigation={onOpenSavedInvestigation}
-                  />
-                ))}
-              </section>
-            ) : null}
-          </div>
+          <PairDetail
+            key={atlas.pair_key}
+            corpusId={corpusId}
+            atlas={atlas}
+            topicThreadKey={topicThreadKey}
+            hasWorkspaceMessages={hasWorkspaceMessages}
+            onTopicChange={(next) => onTopicChange(next, effectivePairKey)}
+            onOpenSourceAnchor={onOpenSourceAnchor}
+            openAnchor={openAnchor}
+            onPinEvidence={onPinEvidence}
+            onOpenPerson={(id) => onNavigatePlacement('participant', id, lens)}
+            onOpenThread={(key) => onNavigatePlacement('idea', key, lens)}
+            running={streamingDiscourseMutation.isPending}
+            finished={
+              streamingDiscourseMutation.isSuccess &&
+              streamingDiscourseMutation.variables === atlas.snapshot_id
+            }
+            runError={
+              streamingDiscourseMutation.isError
+                ? streamingDiscourseMutation.error instanceof Error
+                  ? streamingDiscourseMutation.error.message
+                  : String(streamingDiscourseMutation.error)
+                : null
+            }
+            onRun={() => streamingDiscourseMutation.mutate(atlas.snapshot_id)}
+          />
+        ) : null}
+        {atlas ? (
+          <ClaimSection
+            label="Живые выводы о паре"
+            about="о паре"
+            lensLabel="Линзы пары"
+            lens={lens}
+            claims={atlas.live_claims}
+            participantNames={participantNames}
+            onLensChange={(next) => onLensChange(next, effectivePairKey)}
+            basketItems={basketItems}
+            onRemoveBasketItems={onRemoveBasketItems}
+            onOpenSourceAnchor={onOpenSourceAnchor}
+            onNavigatePlacement={onNavigatePlacement}
+            onOpenSavedInvestigation={onOpenSavedInvestigation}
+          />
         ) : null}
       </div>
     </main>
+  )
+}
+
+type PairDetailProps = {
+  corpusId: string
+  atlas: RelationshipPairAtlas
+  topicThreadKey: string
+  hasWorkspaceMessages: boolean
+  onTopicChange: (topicThreadKey: string) => void
+  onOpenSourceAnchor: (link: SourceDeepLink) => void
+  openAnchor: (anchor: SourceAnchorRef) => void
+  onPinEvidence?: (item: EvidenceBasketItem) => void
+  onOpenPerson: (participantId: string) => void
+  onOpenThread: (threadKey: string) => void
+  running: boolean
+  finished: boolean
+  runError: string | null
+  onRun: () => void
+}
+
+function PairDetail({
+  corpusId,
+  atlas,
+  topicThreadKey,
+  hasWorkspaceMessages,
+  onTopicChange,
+  onOpenSourceAnchor,
+  openAnchor,
+  onPinEvidence,
+  onOpenPerson,
+  onOpenThread,
+  running,
+  finished,
+  runError,
+  onRun,
+}: PairDetailProps) {
+  const { participant_a: a, participant_b: b, engagement, expressed_alignment: alignment } = atlas
+  const total = engagement.total_directed_replies
+  const replies = labeledReplies(alignment)
+  // The server sends at most 20 replies of each kind together with the full counts.
+  const labelsHidden =
+    alignment.agreeing_count +
+    alignment.disagreeing_count +
+    alignment.uncertain_or_repair_count -
+    alignment.agreeing_episodes.length -
+    alignment.disagreeing_episodes.length -
+    alignment.uncertain_or_repair_episodes.length
+  const unchecked = replies.filter(({ episode }) => episode.status === 'provisional').length
+  const thirdParty = atlas.triad_episodes
+  const inTopic = topicThreadKey && atlas.topic_thread_title ? ` в ветке «${atlas.topic_thread_title}»` : ''
+  const topicMissing =
+    Boolean(topicThreadKey) && !atlas.available_topics.some((t) => t.thread_key === topicThreadKey)
+
+  const thirdQuote = (tr: RelationshipPairAtlas['triad_episodes'][number]) => (
+    <QuoteItem
+      key={`${tr.message_id}-${tr.direction}`}
+      name={tr.third_participant_name}
+      onName={() => onOpenPerson(tr.third_participant_id)}
+      meta={dateRu(tr.sent_at)}
+      tag={
+        <span>
+          {tr.direction === 'third_replied_to_pair'
+            ? `отвечает участнику: ${tr.target_sender_name}`
+            : `получает ответ от участника: ${tr.target_sender_name}`}
+        </span>
+      }
+      text={tr.excerpt}
+      onOpen={() => openAnchor(tr.source_anchor)}
+    />
+  )
+
+  return (
+    <>
+      <header className="vw-head">
+        <div>
+          <h1>
+            {a.display_name} и {b.display_name}
+          </h1>
+          <p className="vw-lead">
+            {total === 0
+              ? `Прямых ответов друг другу${inTopic} нет.`
+              : `${countRu(total, 'явный ответ', 'явных ответа', 'явных ответов')}${inTopic}. ${a.display_name}: ${intRu(engagement.a_to_b_replies)}, ${b.display_name}: ${intRu(engagement.b_to_a_replies)}. Ответ не означает согласия.`}
+          </p>
+          {atlas.interaction_status === 'sparse' ? (
+            <p className="ov-note" role="status">
+              <span className="vw-chip warn">Обмен разреженный</span> По такому числу ответов нельзя
+              судить об отношениях. Выводы требуют осторожности.
+            </p>
+          ) : null}
+          <div className="vw-links" role="group" aria-label="Портреты участников пары">
+            {[a, b].map((person) => (
+              <button
+                key={person.id}
+                type="button"
+                className="ov-link"
+                onClick={() => onOpenPerson(person.id)}
+              >
+                <Users aria-hidden="true" size={15} />
+                Портрет: {withAccounts(person)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="vw-head-side">
+          <label>
+            Тема или ветка
+            <select value={topicThreadKey} onChange={(e) => onTopicChange(e.target.value)}>
+              <option value="">Весь снимок</option>
+              {topicMissing ? (
+                <option value={topicThreadKey}>
+                  {atlas.topic_thread_title ?? 'Выбранная ветка'} (этой пары в ней нет)
+                </option>
+              ) : null}
+              {atlas.available_topics.map((topic) => (
+                <option key={topic.thread_key} value={topic.thread_key}>
+                  {topic.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </header>
+
+      {alignment.status === 'unavailable' && total > 0 ? (
+        <section className="vw-box" aria-label="Согласие и возражение не рассчитаны">
+          <h2>Согласны ли они, пока неизвестно</h2>
+          <p>{alignment.note}</p>
+          {total <= 40 ? (
+            <div className="vw-known">
+              <span>
+                Кто ответил
+                <small>из источника</small>
+              </span>
+              <span className="vw-cells" aria-hidden="true">
+                {[
+                  ['', a, engagement.a_to_b_replies] as const,
+                  ['b', b, engagement.b_to_a_replies] as const,
+                ].flatMap(([cls, person, n]) =>
+                  Array.from({ length: n }, (_, i) => (
+                    <i key={`${person.id}-${i}`} className={cls || undefined}>
+                      {person.initials}
+                    </i>
+                  )),
+                )}
+              </span>
+              <span>
+                Согласие или возражение
+                <small>меток нет</small>
+              </span>
+              <span className="vw-cells" aria-hidden="true">
+                {Array.from({ length: total }, (_, i) => (
+                  <i key={i} className="u" />
+                ))}
+              </span>
+            </div>
+          ) : null}
+          <div className="vw-acts">
+            <button type="button" className="vw-btn primary" disabled={running} onClick={onRun}>
+              <RefreshCw aria-hidden="true" size={15} className={running ? 'spin-icon' : ''} />
+              {running
+                ? 'Потоковый расчёт по ответам…'
+                : 'Рассчитать согласие и возражение по ответам'}
+            </button>
+          </div>
+          <p role="status">
+            {running
+              ? 'Можно продолжать чтение. Метки появятся здесь, когда расчёт закончится.'
+              : finished
+                ? 'Расчёт закончен, но меток для этой пары правила не нашли. Возражение всё равно могло быть.'
+                : 'Метки будут предварительными, пока их не проверит человек. Если метки нет, возражение всё равно могло быть.'}
+          </p>
+          {runError ? (
+            <div className="search-banner error" role="alert">
+              {runError}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      <div className="vw-wide">
+        <ChronologicalLadderSvg
+          corpusId={corpusId}
+          atlas={atlas}
+          topicThreadKey={topicThreadKey}
+          hasWorkspaceMessages={hasWorkspaceMessages}
+          onOpenSourceAnchor={onOpenSourceAnchor}
+        />
+        <PairIsotypeSummary atlas={atlas} />
+      </div>
+
+      {replies.length > 0 ? (
+        <section className="ov-sec vw-rule" aria-label="Реплики с метками">
+          <h2>Реплики с метками</h2>
+          {unchecked > 0 ? (
+            <p className="ov-note">
+              {unchecked === replies.length
+                ? 'Метки поставила программа, человек их ещё не проверил.'
+                : `Часть меток поставила программа, и человек их ещё не проверил: ${unchecked}.`}
+            </p>
+          ) : null}
+          {labelsHidden > 0 ? (
+            <p className="ov-note">
+              Показаны первые реплики каждого вида, меток скрыто: {labelsHidden}.
+            </p>
+          ) : null}
+          <ul className="vw-quotes">
+            {replies.map(({ episode, labels }) => (
+              <QuoteItem
+                key={episode.message_id}
+                name={episode.speaker_name}
+                meta={dateRu(episode.sent_at)}
+                tag={
+                  <span
+                    className={`vw-chip ${labels.length === 1 ? labels[0].tone : ''}`}
+                  >
+                    {labels
+                      .map((label, i) => (i === 0 ? label.text : label.text.toLowerCase()))
+                      .join(' и ')}
+                  </span>
+                }
+                text={episode.excerpt}
+                onOpen={() => openAnchor(episode.source_anchor)}
+                pins={
+                  onPinEvidence
+                    ? [
+                        {
+                          label: 'В доказательства',
+                          onPin: () =>
+                            onPinEvidence({
+                              corpus_id: episode.source_anchor.corpus_id,
+                              snapshot_id: episode.source_anchor.snapshot_id,
+                              message_id: episode.message_id,
+                              revision_id: episode.revision_id,
+                              sender_name: episode.speaker_name,
+                              sent_at: episode.sent_at,
+                              excerpt: episode.excerpt,
+                              role: 'support',
+                              rationale: '',
+                            }),
+                        },
+                      ]
+                    : []
+                }
+              >
+                {episode.thread_key ? (
+                  <button
+                    type="button"
+                    className="ov-link"
+                    onClick={() => onOpenThread(episode.thread_key!)}
+                  >
+                    Ветка: {episode.thread_title || episode.thread_key}
+                  </button>
+                ) : null}
+              </QuoteItem>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {thirdParty.length > 0 ? (
+        <section className="ov-sec vw-rule" aria-label="Кто был рядом">
+          <h2>Кто был рядом</h2>
+          <p className="ov-note">
+            {countRu(thirdParty.length, 'реплика', 'реплики', 'реплик')} третьих участников внутри
+            тех же обменов.
+          </p>
+          <ul className="vw-quotes">{thirdParty.slice(0, FIRST_THIRD_PARTY).map(thirdQuote)}</ul>
+          {thirdParty.length > FIRST_THIRD_PARTY ? (
+            <details className="vw-more">
+              <summary>Показать ещё {thirdParty.length - FIRST_THIRD_PARTY}</summary>
+              <ul className="vw-quotes">{thirdParty.slice(FIRST_THIRD_PARTY).map(thirdQuote)}</ul>
+            </details>
+          ) : null}
+        </section>
+      ) : null}
+    </>
   )
 }

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '../App'
@@ -193,6 +193,10 @@ const observatoryStub = {
   generated_at: '2025-01-01T00:00:00Z',
 }
 
+const row = (text: string) => screen.getByText(text).closest('li')!
+const openHit = (text: string) =>
+  fireEvent.click(within(row(text)).getByRole('button', { name: 'Открыть источник' }))
+
 function makeHit(overrides: Partial<ArchiveSearchHit> = {}): ArchiveSearchHit {
   return {
     message_id: 'm204',
@@ -375,7 +379,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     // Explicit submit sends POST body (never raw query in URL).
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(await screen.findByText('Гость из архива')).toBeVisible()
-    expect(screen.getByText('неустановлен')).toBeVisible()
+    expect(screen.getByText('автор неизвестен')).toBeVisible()
     expect(screen.getByText('редкая книга')).toBeVisible()
     expect(searchCalls).toHaveLength(1)
     expect(searchCalls[0].url).toBe('/api/corpora/c1/archive-search')
@@ -385,8 +389,38 @@ describe('P0.1 server-backed archive search frontend', () => {
     expect(window.location.search).toContain('search_ref=')
 
     // Clicking the late hit opens it in the microscope.
-    fireEvent.click(screen.getByText('Гость из архива'))
-    expect(await screen.findByText('ID: 204')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть источник' }))
+    expect(await screen.findByRole('heading', { name: /Разбор реплики № 204/ })).toBeVisible()
+  })
+
+  it('answers a word search with words after a search by meaning was left open', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const body = url.includes('/archive-search/facets')
+          ? facetsStub
+          : url.includes('/archive-search')
+            ? makeSearchResponse()
+            : url.includes('/api/workspace')
+              ? makeWorkspace()
+              : url.includes('/observatory')
+                ? observatoryStub
+                : url.includes('/api/corpora')
+                  ? [corpus1]
+                  : makeWorkspace().microscope
+        return new Response(JSON.stringify(body), { status: 200 })
+      }),
+    )
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: 'Корпусы' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Искать по смыслу' }))
+    expect(await screen.findByRole('button', { name: 'По смыслу' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }))
+    fireEvent.change(await screen.findByLabelText('Поиск по архиву'), { target: { value: 'книга' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
+    expect(await screen.findByRole('button', { name: 'По смыслу' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('supports filters, date validation, and cursor paging bound to one snapshot', async () => {
@@ -463,18 +497,18 @@ describe('P0.1 server-backed archive search frontend', () => {
       target: { value: '2025-01-01' },
     })
     expect(screen.getByText('Дата окончания должна быть позже даты начала.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Применить фильтры' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Применить' })).toBeDisabled()
 
     // Valid filters + phrase mode + participant + conversation.
     fireEvent.change(screen.getByLabelText('Дата начала'), { target: { value: '2025-01-01' } })
     fireEvent.change(screen.getByLabelText('Дата окончания (исключительно)'), {
       target: { value: '2025-01-05' },
     })
-    fireEvent.change(screen.getByLabelText('Режим поиска'), { target: { value: 'phrase' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Точная фраза' }))
     fireEvent.change(screen.getByLabelText('Фильтр по участнику'), { target: { value: 'p2' } })
     fireEvent.change(screen.getByLabelText('Фильтр по беседе'), { target: { value: 'conv-1' } })
     fireEvent.change(screen.getByLabelText('Поиск по архиву'), { target: { value: 'совпадений' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Применить фильтры' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
 
     expect(await screen.findByText('Первая страница совпадений')).toBeVisible()
     expect(searchBodies[0]).toMatchObject({
@@ -489,7 +523,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     })
 
     // Load page 2 using cursor bound to same snapshot.
-    fireEvent.click(screen.getByRole('button', { name: /Показать ещё результаты/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
     expect(await screen.findByText('Вторая страница совпадений')).toBeVisible()
     expect(screen.getByText('Первая страница совпадений')).toBeVisible()
     expect(searchBodies[1]).toMatchObject({
@@ -576,14 +610,14 @@ describe('P0.1 server-backed archive search frontend', () => {
     // 1. empty_query
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(
-      await screen.findByText('Введите поисковый запрос, чтобы искать по всему снимку архива.'),
+      await screen.findByText('Введите слово или фразу'),
     ).toBeVisible()
 
     // 2. complete with 0 hits
     fireEvent.change(input, { target: { value: 'неттакого' } })
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(
-      await screen.findByText(/Совпадений не найдено в полном просмотре снимка/),
+      await screen.findByText(/это полный ответ для снимка/),
     ).toBeVisible()
 
     // 3. partial with 0 hits AND substring fallback -> BOTH warnings visible!
@@ -598,7 +632,7 @@ describe('P0.1 server-backed archive search frontend', () => {
       screen.getByText(/Лексические термины не выделены — применён точный поиск подстроки/),
     ).toBeVisible()
     expect(
-      screen.queryByText(/Совпадений не найдено в полном просмотре снимка/),
+      screen.queryByText(/это полный ответ для снимка/),
     ).not.toBeInTheDocument()
 
     // 4. unavailable
@@ -662,7 +696,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(await screen.findByText('Старый результат')).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: /Показать ещё результаты/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
     expect(await screen.findByText('Требуется перезапуск поиска')).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: /Начать поиск заново/ }))
@@ -903,13 +937,13 @@ describe('P0.1 server-backed archive search frontend', () => {
 
     // Search alpha with phrase filter, paginate to page 2, and select second hit.
     fireEvent.click(screen.getByRole('button', { name: 'Фильтры' }))
-    fireEvent.change(await screen.findByLabelText('Режим поиска'), { target: { value: 'phrase' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Точная фраза' }))
     fireEvent.change(input, { target: { value: 'секрет-альфа' } })
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(await screen.findByText('Результат альфа 1')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: /Показать ещё результаты/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
     expect(await screen.findByText('Результат альфа 2')).toBeVisible()
-    fireEvent.click(screen.getByText('Результат альфа 2'))
+    openHit('Результат альфа 2')
 
     const alphaUrl = window.location.href
     expect(alphaUrl).toContain('search_ref=')
@@ -917,19 +951,19 @@ describe('P0.1 server-backed archive search frontend', () => {
     expect(alphaUrl).not.toContain('alpha')
 
     // Search beta (leave unselected — even though it contains default message m1).
-    fireEvent.change(screen.getByLabelText('Режим поиска'), { target: { value: 'lexical' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Формы слов' }))
     fireEvent.change(input, { target: { value: 'секрет-бета' } })
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(await screen.findByText('Результат бета (m1)')).toBeVisible()
-    expect(screen.getByText('Результат бета (m1)').closest('button')).not.toHaveClass('selected')
+    expect(row('Результат бета (m1)')).not.toHaveAttribute('aria-current')
     const betaUrl = window.location.href
 
     // Search gamma and select its hit.
     fireEvent.change(input, { target: { value: 'секрет-гамма' } })
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
     expect(await screen.findByText('Результат гамма')).toBeVisible()
-    fireEvent.click(screen.getByText('Результат гамма'))
-    expect(screen.getByText('Результат гамма').closest('button')).toHaveClass('selected')
+    openHit('Результат гамма')
+    expect(row('Результат гамма')).toHaveAttribute('aria-current', 'true')
 
     // Back to unselected beta -> clears gamma selection and does NOT falsely select default m1!
     act(() => {
@@ -937,7 +971,7 @@ describe('P0.1 server-backed archive search frontend', () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(await screen.findByText('Результат бета (m1)')).toBeVisible()
-    expect(screen.getByText('Результат бета (m1)').closest('button')).not.toHaveClass('selected')
+    expect(row('Результат бета (m1)')).not.toHaveAttribute('aria-current')
 
     // Simulate Back to alphaUrl -> restores query, phrase mode, page 2, AND exact selected hit!
     act(() => {
@@ -946,10 +980,10 @@ describe('P0.1 server-backed archive search frontend', () => {
     })
     expect(await screen.findByText('Результат альфа 2')).toBeVisible()
     expect(input.value).toBe('секрет-альфа')
-    expect((screen.getByLabelText('Режим поиска') as HTMLSelectElement).value).toBe('phrase')
-    expect(screen.getByText(/стр\. 2/)).toBeVisible()
-    expect(screen.getByText('Результат альфа 2').closest('button')).toHaveClass('selected')
-    expect(screen.getByText('Результат альфа 1').closest('button')).not.toHaveClass('selected')
+    expect(screen.getByRole('button', { name: 'Точная фраза' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Страниц загружено').nextSibling).toHaveTextContent('2')
+    expect(row('Результат альфа 2')).toHaveAttribute('aria-current', 'true')
+    expect(row('Результат альфа 1')).not.toHaveAttribute('aria-current')
 
     // Simulate Back to an evicted/unknown search_ref -> clears stale results and displays notice.
     act(() => {
@@ -1069,13 +1103,13 @@ describe('P0.1 server-backed archive search frontend', () => {
     expect(await screen.findByText('Хит X')).toBeVisible()
 
     // Select X, edit input & participant WITHOUT submitting, then click Load More.
-    fireEvent.click(screen.getByText('Хит X'))
+    openHit('Хит X')
     fireEvent.change(input, { target: { value: 'музыка-черновик' } })
     fireEvent.change(screen.getByLabelText('Фильтр по участнику'), { target: { value: 'p2' } })
-    fireEvent.click(screen.getByRole('button', { name: /Показать ещё результаты/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
 
     // While page 2 is in flight, select Y!
-    fireEvent.click(screen.getByText('Хит Y'))
+    openHit('Хит Y')
     await act(async () => {
       resolvePage2(
         new Response(
@@ -1114,8 +1148,8 @@ describe('P0.1 server-backed archive search frontend', () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     expect(await screen.findByText('Хит Y')).toBeVisible()
-    expect(screen.getByText('Хит Y').closest('button')).toHaveClass('selected')
-    expect(screen.getByText('Хит X').closest('button')).not.toHaveClass('selected')
+    expect(row('Хит Y')).toHaveAttribute('aria-current', 'true')
+    expect(row('Хит X')).not.toHaveAttribute('aria-current')
   })
 
   it('keeps restored historical snapshot pinned when applying filters and surfaces microscope revision mismatch', async () => {
@@ -1214,7 +1248,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     // Historical snapshot banner and revision-mismatch alert are both visible.
     expect(await screen.findByText(/Закреплён исторический снимок snap-111/)).toBeVisible()
     expect(
-      await screen.findByText(/Историческая ревизия отличается от последнего микроскопа/),
+      await screen.findByText(/Историческая ревизия отличается от последнего разбора/),
     ).toBeVisible()
 
     // Applying a filter stays pinned on S1 rather than silently jumping to S2!
@@ -1222,7 +1256,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     fireEvent.change(await screen.findByLabelText('Фильтр по участнику'), {
       target: { value: 'p1' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Применить фильтры' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
     await waitFor(() => expect(searchBodies).toHaveLength(1))
     expect(searchBodies[0].snapshot_id).toBe('snap-11111111')
 
@@ -1347,7 +1381,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Искать в новом снимке' }))
     expect(await screen.findByText(/Indexes not ready on S2/)).toBeVisible()
     expect(screen.getByText('Исходный текст в S1')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: /Показать ещё результаты/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Показать ещё/ }))
     expect(await screen.findByText('Страница 2 в S1')).toBeVisible()
     expect(searchBodies[2]).toMatchObject({
       snapshot_id: 'snap-11111111',
@@ -1367,7 +1401,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     const input = screen.getByLabelText('Поиск по архиву')
     fireEvent.change(input, { target: { value: 'медленный-закрытый' } })
     fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
-    fireEvent.click(screen.getByRole('button', { name: 'К ленте переписки' }))
+    fireEvent.click(screen.getByRole('button', { name: 'К ленте' }))
     await act(async () => {
       resolveClosedSlow(
         new Response(

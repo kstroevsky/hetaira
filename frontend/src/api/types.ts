@@ -386,10 +386,12 @@ export type LinguisticAnalysis = {
   revision_id: string
   annotations: LinguisticAnnotation[]
   guardrail: string
+  validity_report?: ValidityReport
 }
 
 export type ReasoningGraph = {
   run: ConversationGraphRun
+  validity_report?: ValidityReport
   propositions: Array<{ id: string; text: string; type: string }>
   relations: Array<{
     id: string
@@ -415,6 +417,7 @@ export type ReasoningGraph = {
     accepted_relation: null
     proposal_eligible: boolean
     eligibility_reasons: string[]
+    abstention_reasons?: string[]
     status: string
     evidence: Annotation['evidence']
   }>
@@ -1270,6 +1273,8 @@ export type ScientificStateEstimateStatus = {
 }
 
 export type SemanticStateArtifact = {
+  generated_at?: string
+  validity_report?: ValidityReport
   artifact_id: string
   content_hash: string
   analysis_version: string
@@ -1497,6 +1502,8 @@ export type SemanticStateBuildRequest = {
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   snapshot_id?: string
   segmentation_dependency?: {
     run_id: string
@@ -1567,6 +1574,7 @@ export type NetworkSequenceArtifact = {
     }
     knowledge_flow: { status: string; reason: string }
     stance?: { status: string; reason: string }
+    relationship_states?: { status: string; reason: string }
   }
   network_motifs: {
     status: string
@@ -1711,6 +1719,8 @@ export type NetworkSequenceArtifact = {
 export type StatisticalSynthesisArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   null_models: {
     status: string
     null?: string
@@ -1812,6 +1822,8 @@ export type StatisticalSynthesisArtifact = {
 export type ExperimentalDynamicsArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   semantic_information_dynamics: {
     status: string
     reason?: string | null
@@ -1866,7 +1878,14 @@ export type ExperimentalDynamicsArtifact = {
 }
 
 export type InteractionDynamicsArtifact = {
-  run: { id: string; snapshot_id: string; status: string; progress: number; configuration: Record<string, unknown> }
+  run: {
+    id: string
+    snapshot_id: string
+    status: string
+    progress: number
+    configuration: Record<string, unknown>
+    execution_provenance?: { completed_at?: string | null } | null
+  }
   measurements: {
     'retrospective-whole-snapshot-coordination@0.1.0'?: {
       estimate: Array<{
@@ -2501,7 +2520,7 @@ export type AnnotationUnit = {
   object_id: string
   revision_id: string
   group_id: string
-  split: 'train' | 'development' | 'test'
+  split: 'pending' | 'train' | 'development' | 'test'
   strata: Record<string, unknown>
   status: string
   sender_id: string | null
@@ -3672,6 +3691,23 @@ export type GroupDiscoveryLead = {
   source_anchor: SourceAnchorRef | null
 }
 
+export type ReplyActivityState =
+  | 'answered'
+  | 'unanswered'
+  | 'outcome_unknown'
+  | 'unresolved_sender'
+
+export type ReplyActivityDay = Record<ReplyActivityState, number> & {
+  date: string
+  first_message_id: string
+}
+
+export type ReplyActivity = {
+  day_basis: 'stored_sent_at_utc'
+  days: ReplyActivityDay[]
+  message_outcomes: Array<{ message_id: string; state: ReplyActivityState }> | null
+}
+
 export type GroupPortraitResponse = {
   corpus_id: string
   snapshot_id: string
@@ -3713,6 +3749,7 @@ export type GroupPortraitResponse = {
     after_only_participants_count: number
     reversals_or_notes: string[]
   }
+  reply_activity?: ReplyActivity
   attention_and_roles: {
     participants: Array<{
       participant_id: string
@@ -4535,4 +4572,39 @@ export type ThreadSuggestionsResponse = {
   privacy_mode: string
   requires_human_confirmation: boolean
   suggestions: ThreadSuggestion[]
+}
+
+
+export type LinguisticCorpusSummaryMessage = {
+  message_id: string
+  external_id: string
+  word_count: number
+  dict_count: number
+  guessed_count: number
+  unparsed_count: number
+}
+
+export type LinguisticCorpusSummaryGuess = {
+  surface: string
+  lemma: string
+  upos: string
+  methods: string[]
+  count: number
+  message_ids: string[]
+  external_ids: string[]
+}
+
+export type LinguisticCorpusSummary = {
+  corpus_id: string
+  snapshot_id: string
+  run_id: string
+  totals: {
+    messages_analyzed: number
+    total_words: number
+    dict_count: number
+    guessed_count: number
+    unparsed_count: number
+  }
+  messages: LinguisticCorpusSummaryMessage[]
+  guesses: LinguisticCorpusSummaryGuess[]
 }

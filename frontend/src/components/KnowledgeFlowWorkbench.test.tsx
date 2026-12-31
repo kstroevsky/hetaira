@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import type { KnowledgeFlowArtifact } from '../api/types'
 import { makeValidityReport } from '../test/validity'
+import { techValue } from '../test/tech'
 import { KnowledgeFlowWorkbench } from './KnowledgeFlowWorkbench'
 
 afterEach(() => {
@@ -221,23 +222,34 @@ function renderWorkbench(onOpenEvidence = vi.fn()) {
 }
 
 test('shows interaction evidence, evidence limits, alternatives and separated uptake strata', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(artifact), {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+    String(input).endsWith('/revisions/lookup') ? { snapshot_id: 'snapshot-1', items: [] } : artifact,
+  ), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   })))
 
   const { onOpenEvidence } = renderWorkbench()
 
-  expect(await screen.findByText(/OBSERVED message interaction · concept exposure UNKNOWN/i)).toBeVisible()
-  expect(screen.getByText(/LIKELY concept-exposure proxy/i)).toBeVisible()
-  expect(screen.getByText(/prior_exposure_unknown_for_reuse.*source_attribution_unknown_for_reuse/i)).toBeVisible()
-  expect(screen.getByText(/INDEPENDENT_REINVENTION.*UNOBSERVED_EXTERNAL_SOURCE/i)).toBeVisible()
-  expect(screen.getByText(/actor×concept pairs with declared exposure provenance/i)).toBeVisible()
-  expect(screen.getByText(/descriptive observed reuse rate · not an influence probability/i)).toBeVisible()
-  expect(screen.getByText(/validity: provisional/i)).toBeVisible()
+  expect(await screen.findByText('1 мысль, повторений: 1')).toBeVisible()
+  expect(screen.getByRole('row', { name: /автор повторил вероятно$/ })).toBeVisible()
+  expect(
+    screen.getByRole('row', { name: / 0 1 1 1, повторили 1 1$/ }),
+  ).toBeVisible()
+  expect(screen.getByText(/Это описание снимка, а не мера влияния/)).toBeVisible()
+  expect(screen.getByText('Придумали независимо.')).toBeVisible()
+  expect(screen.getByText('Узнали вне чата.')).toBeVisible()
+  fireEvent.click(await screen.findByText(/текст не загружен$/, { selector: 'summary' }))
+  expect(screen.getByText(/ответил на реплику; прочёл ли мысль, неизвестно/)).toBeVisible()
+  expect(screen.getByText(/вероятно видел/)).toBeVisible()
+  expect(
+    screen.getByText(/неизвестно, видел ли повторивший мысль раньше; неизвестно, откуда/),
+  ).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Кто учтён')).toBe('actor×concept pairs with declared exposure provenance')
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
-  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-1/i })[0])
+  fireEvent.click(screen.getAllByRole('button', { name: 'Открыть реплику' })[0])
   expect(onOpenEvidence).toHaveBeenCalledWith('message-1')
 })
 
@@ -245,6 +257,7 @@ test('creates a knowledge-flow run when the current snapshot has none', async ()
   const requests: Array<{ url: string; init?: RequestInit }> = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     requests.push({ url, init })
     if (init?.method === 'POST') {
       return new Response(JSON.stringify(artifact), {
@@ -259,14 +272,14 @@ test('creates a knowledge-flow run when the current snapshot has none', async ()
   }))
 
   renderWorkbench()
-  fireEvent.click(await screen.findByRole('button', { name: /Построить knowledge-flow run/i }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Проследить мысли' }))
 
   await waitFor(() => {
     expect(requests.some(({ url, init }) => (
       url.endsWith('/knowledge-flow-runs') && init?.method === 'POST'
     ))).toBe(true)
   })
-  expect(await screen.findByText(/OBSERVED message interaction/i)).toBeVisible()
+  expect(await screen.findByText('1 мысль, повторений: 1')).toBeVisible()
 })
 
 test('supports outcome_run_id pinning/unpinning with idempotent run pinning, backend-valid manual events, and historical run switching', async () => {
@@ -291,6 +304,7 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
     const url = String(input)
     const method = init?.method ?? 'GET'
     const body = init?.body ? JSON.parse(String(init.body)) : null
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     requests.push({ url, method, body })
 
     if (url.endsWith('/api/corpora/corpus-1/knowledge-flow/runs')) {
@@ -330,17 +344,17 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
 
   renderWorkbench()
 
-  const outcomeSelect = await screen.findByLabelText('Связанный outcome run')
+  const outcomeSelect = await screen.findByLabelText('Расчёт исходов')
   expect(outcomeSelect).toHaveValue('outcome-2')
 
   // 1. Default EXPOSED event emits CONCEPT_SPECIFIC_EXPOSURE + actor_id
-  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-1' } })
-  fireEvent.change(screen.getByLabelText('Ревьюер события'), { target: { value: 'reviewer-k' } })
-  fireEvent.change(screen.getByLabelText('ID участника события'), { target: { value: 'boris' } })
-  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+  fireEvent.change(screen.getByLabelText('Идентификатор упоминания'), { target: { value: 'prop-1' } })
+  fireEvent.change(screen.getByLabelText('Проверяющий'), { target: { value: 'reviewer-k' } })
+  fireEvent.change(screen.getByLabelText('Участник'), { target: { value: 'boris' } })
+  fireEvent.change(screen.getByLabelText('Обоснование'), {
     target: { value: 'Boris quoted concept explicitly.' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие' }))
 
   await waitFor(() => {
     const req = requests.find((item) => item.url.endsWith('/knowledge-events'))
@@ -364,14 +378,14 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
   })
 
   // 2. TRANSMITTED event resets exposure_level to UNKNOWN and does not leak prior actor_id
-  fireEvent.change(screen.getByLabelText('Тип события знания'), { target: { value: 'TRANSMITTED' } })
-  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-2' } })
-  fireEvent.change(screen.getByLabelText('Источник передачи'), { target: { value: 'anna' } })
-  fireEvent.change(screen.getByLabelText('Получатель передачи'), { target: { value: 'boris' } })
-  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+  fireEvent.change(screen.getByLabelText('Событие'), { target: { value: 'TRANSMITTED' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор упоминания'), { target: { value: 'prop-2' } })
+  fireEvent.change(screen.getByLabelText('Кто передал'), { target: { value: 'anna' } })
+  fireEvent.change(screen.getByLabelText('Кому'), { target: { value: 'boris' } })
+  fireEvent.change(screen.getByLabelText('Обоснование'), {
     target: { value: 'Direct attributed transfer.' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие' }))
 
   await waitFor(() => {
     const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
@@ -396,25 +410,25 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
   })
 
   // 3. INCORPORATED_INTO_DECISION rejects missing event_at, then submits exact backend-valid payload
-  fireEvent.change(screen.getByLabelText('Тип события знания'), {
+  fireEvent.change(screen.getByLabelText('Событие'), {
     target: { value: 'INCORPORATED_INTO_DECISION' },
   })
-  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-3' } })
-  fireEvent.change(screen.getByLabelText('ID ревизии события'), { target: { value: 'rev-1' } })
-  fireEvent.change(screen.getByLabelText('Начало спана события'), { target: { value: '0' } })
-  fireEvent.change(screen.getByLabelText('Конец спана события'), { target: { value: '15' } })
-  fireEvent.change(screen.getByLabelText('ID решения DOM-03'), { target: { value: 'decision-1' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(/event_at/)
+  fireEvent.change(screen.getByLabelText('Идентификатор упоминания'), { target: { value: 'prop-3' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор версии реплики'), { target: { value: 'rev-1' } })
+  fireEvent.change(screen.getByLabelText('Начало фрагмента'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Конец фрагмента'), { target: { value: '15' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор решения'), { target: { value: 'decision-1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Укажите, когда мысль вошла в решение/)
   expect(requests.filter((item) => item.url.endsWith('/knowledge-events'))).toHaveLength(2)
 
-  fireEvent.change(screen.getByLabelText('Время события знания'), {
+  fireEvent.change(screen.getByLabelText('Когда'), {
     target: { value: '2026-01-01T12:30' },
   })
-  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+  fireEvent.change(screen.getByLabelText('Обоснование'), {
     target: { value: 'Adopted in decision.' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие' }))
 
   await waitFor(() => {
     const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
@@ -440,18 +454,18 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
   // 4. Unpinning outcome run idempotently returns older kf-run-1 and keeps selectedRunId pinned to kf-run-1
   fireEvent.change(outcomeSelect, { target: { value: '' } })
   expect(outcomeSelect).toHaveValue('')
-  fireEvent.click(screen.getByRole('button', { name: 'Пересобрать с outcome run' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Пересобрать' }))
 
-  expect(await screen.findByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
-  const runSelect = await screen.findByLabelText('Запуск knowledge-flow')
+  expect(await screen.findByText('knowledge-flow@0.1.0')).toBeInTheDocument()
+  const runSelect = await screen.findByLabelText('Какой расчёт показать')
   expect(runSelect).toHaveValue('kf-run-1')
   expect(requests.some((item) => item.url.endsWith('/knowledge-flow-runs') && JSON.stringify(item.body) === '{}')).toBe(true)
 
   // Subsequent REUSED event saved on pinned kf-run-1 defaults to UNKNOWN exposure and does NOT leak prior source_revision_id/span
-  fireEvent.change(screen.getByLabelText('Тип события знания'), { target: { value: 'REUSED' } })
-  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-4' } })
-  fireEvent.change(screen.getByLabelText('ID участника события'), { target: { value: 'boris' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+  fireEvent.change(screen.getByLabelText('Событие'), { target: { value: 'REUSED' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор упоминания'), { target: { value: 'prop-4' } })
+  fireEvent.change(screen.getByLabelText('Участник'), { target: { value: 'boris' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие' }))
 
   await waitFor(() => {
     const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
@@ -468,8 +482,8 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
       actor_id: 'boris',
     })
   })
-  expect(screen.getByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
-  expect(screen.getByLabelText('Запуск knowledge-flow')).toHaveValue('kf-run-1')
+  expect(screen.getByText('knowledge-flow@0.1.0')).toBeInTheDocument()
+  expect(screen.getByLabelText('Какой расчёт показать')).toHaveValue('kf-run-1')
 })
 
 test('allows inspecting historical knowledge-flow runs from empty latest snapshot', async () => {
@@ -495,11 +509,11 @@ test('allows inspecting historical knowledge-flow runs from empty latest snapsho
   }))
 
   renderWorkbench()
-  const runSelect = await screen.findByLabelText('Запуск knowledge-flow')
+  const runSelect = await screen.findByLabelText('Какой расчёт показать')
   fireEvent.change(runSelect, { target: { value: 'kf-snap1' } })
-  expect(await screen.findByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
+  expect(await screen.findByText('knowledge-flow@0.1.0')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
-  expect(await screen.findByRole('button', { name: 'Построить knowledge-flow run' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Проследить мысли' })).toBeVisible()
 })
 
 test('renders temporal_scope, future-bracket proxy tags, consumption_manifest, and decision incorporation bindings', async () => {
@@ -621,22 +635,23 @@ test('renders temporal_scope, future-bracket proxy tags, consumption_manifest, a
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.endsWith('/runs')) return new Response(JSON.stringify([]), { status: 200 })
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     return new Response(JSON.stringify(enriched), { status: 200 })
   }))
 
   renderWorkbench()
+  expect(await screen.findByText('Вошло в решения: 2')).toBeVisible()
+  expect(techValue('Данные на момент события')).toBe('KNOWN, есть признаки из будущего')
+  expect(techValue('Состояние')).toBe('fedcba987654, 2 события')
+  expect(screen.getByText(/Расчёт сделан задним числом/)).toBeVisible()
+  expect(screen.getByText(/вероятно видел.*это видно только задним числом/)).toBeInTheDocument()
   expect(
-    await screen.findByText(/availability: KNOWN · retrospective only · future-bracket proxies/),
-  ).toBeVisible()
-  expect(screen.getByText(/state hash: fedcba987654… \(2 events\)/)).toBeVisible()
-  expect(screen.getByText(/\[retrospective future-bracket\]/)).toBeVisible()
-  expect(screen.getByText(/availability KNOWN ·/)).toBeVisible()
-  expect(screen.getByText(/availability UNKNOWN · event_source_availability_unknown/)).toBeVisible()
-  expect(screen.getByText(/at incorporation: reached · current: REVERSED/)).toBeVisible()
+    screen.getByText(/не установлено: неизвестно, когда реплика стала доступна/),
+  ).toBeInTheDocument()
+  expect(screen.getByRole('row', { name: /^decision решено отменено запись uptake-1$/ })).toBeVisible()
   expect(
-    screen.getByText(
-      /at incorporation: CONFLICTED \(reached \/ reversed\) · current: CONFLICTED \(reached \/ reversed\)/,
-    ),
+    screen.getByRole('row', {
+      name: /записи спорят: решено или отменено записи спорят: решено или отменено происхождение неизвестно$/,
+    }),
   ).toBeVisible()
-  expect(screen.getByText(/legacy provenance unknown/)).toBeVisible()
 })

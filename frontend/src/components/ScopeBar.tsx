@@ -29,6 +29,8 @@ type ScopeBarProps = {
   basketCount: number
   onOpenComposer: () => void
   onOpenThreadComposer: () => void
+  hideBasketActions?: boolean
+  hideSnapshotSelect?: boolean
 }
 
 export function ScopeBar({
@@ -49,6 +51,8 @@ export function ScopeBar({
   basketCount,
   onOpenComposer,
   onOpenThreadComposer,
+  hideBasketActions = false,
+  hideSnapshotSelect = false,
 }: ScopeBarProps) {
   const activeSnapObj =
     snapshots.find((s) => s.id === effectiveSnapshotId) ??
@@ -83,7 +87,7 @@ export function ScopeBar({
                 К текущему снимку
               </button>
             </>
-          ) : snapshotEditable && snapshots.length > 1 ? (
+          ) : !hideSnapshotSelect && snapshotEditable && snapshots.length > 1 ? (
             <label className="scope-snapshot-select-label">
               <span className="sr-only">Снимок корпуса</span>
               <History aria-hidden="true" size={14} />
@@ -182,7 +186,7 @@ export function ScopeBar({
         ) : null}
       </div>
 
-      {basketCount > 0 ? (
+      {!hideBasketActions && basketCount > 0 ? (
         <div className="basket-strip-actions">
           <button type="button" className="basket-strip-btn" onClick={onOpenComposer}>
             Корзина доказательств ({basketCount}) · Собрать исследование

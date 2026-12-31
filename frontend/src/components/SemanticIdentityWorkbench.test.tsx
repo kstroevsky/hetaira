@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { makeValidityReport } from '../test/validity'
+import { techValue } from '../test/tech'
 import { SemanticIdentityWorkbench } from './SemanticIdentityWorkbench'
 
 afterEach(() => {
@@ -11,8 +12,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps similarity provisional while exposing review and chronological identity evidence', async () => {
-  const artifact = {
+function identityArtifact() {
+  return {
     run: {
       id: 'run-identity',
       snapshot_id: 'snapshot-1',
@@ -153,6 +154,10 @@ it('keeps similarity provisional while exposing review and chronological identit
     ],
     guardrails: [],
   }
+}
+
+it('keeps similarity provisional while exposing review and chronological identity evidence', async () => {
+  const artifact = identityArtifact()
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.endsWith('/api/corpora/c1/semantic-identity')) {
@@ -177,32 +182,31 @@ it('keeps similarity provisional while exposing review and chronological identit
   )
 
   expect((await screen.findAllByText('Анна отправит отчёт.')).length).toBeGreaterThan(0)
-  expect(screen.getByText('PROVISIONAL_SEMANTIC_NEIGHBORHOOD')).toBeVisible()
-  expect(screen.getByText('PROPOSITION_MENTION')).toBeVisible()
-  expect(screen.getByText(/CONCEPT · REVIEWED_SEMANTIC_IDENTITY · v2/)).toBeVisible()
-  expect(screen.getByText(/1 proposition · 1 concept clusters/)).toBeVisible()
-  expect(screen.getByText(/1 proposition · 1 concept mentions/)).toBeVisible()
-  expect(screen.getByText('concept: ENTITY')).toBeVisible()
-  expect(screen.getByText('operational_similarity_evidence_not_probability')).toBeVisible()
-  expect(screen.getByText(/#2 Отчёт уже отправлен\. · 0.400/)).toBeVisible()
-  expect(screen.getByText(/source revision · span 0–21 · ru · producer rules-ru-v1/)).toBeVisible()
-  expect(screen.getByText(/Борис отправит отчёт\. · similarity 0.500/)).toBeVisible()
-  expect(screen.getByText(/predicate_arguments_unresolved/)).toBeVisible()
-  expect(screen.getByText(/human confirmation validated: no/)).toBeVisible()
-  expect(screen.getAllByText(/validation UNEVALUATED/)).toHaveLength(2)
+  expect(screen.getByText('Близость 0,500. Это не вероятность.')).toBeVisible()
+  expect(screen.getByRole('row', { name: /^Анна понятия, решение человека версия 2, разделение 1 упоминание не оценивалась/ })).toBeVisible()
+  expect(screen.getByText('1 утверждение и 1 упоминание понятия по порядку появления.')).toBeVisible()
+  expect(screen.getByText(/Точно сравнить нельзя: не разобрано, кто что делает\. Похожих пар: 1/)).toBeVisible()
+  fireEvent.click(screen.getByText('На первую реплику похожи и другие: 2'))
+  expect(screen.getByText('Отчёт уже отправлен.').closest('li')).toHaveTextContent('близость 0,400')
+  fireEvent.click(screen.getByText('Упоминания понятий: 1'))
+  expect(screen.getByRole('row', { name: /^Анна Имя 27\.09\.2026 версия 2/ })).toBeVisible()
+  expect(screen.getByText('Подтверждение человеком не равно научной проверке.')).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Метод')).toBe('semantic-identity@0.1.0')
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
-  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-a/i })[0])
+  fireEvent.click(screen.getAllByRole('button', { name: 'Открыть реплику' })[0])
   expect(onOpenEvidence).toHaveBeenCalledWith('message-a')
 
-  fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-a' } })
-  fireEvent.change(screen.getByLabelText('Semantic relation'), {
+  expect(screen.getByRole('button', { name: 'Подтвердить' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Проверяющий'), { target: { value: 'reviewer-a' } })
+  fireEvent.change(screen.getByLabelText('Если связь есть, какая'), {
     target: { value: 'CONTRADICTS' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm typed relation' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
 
   await waitFor(() => {
-    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    const post = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/reviews'))
     expect(post).toBeDefined()
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       reviewer: 'reviewer-a',
@@ -249,7 +253,7 @@ it('shows resource preflight before creating a semantic identity run', async () 
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText('Построить identity run')).toBeVisible()
+  expect(await screen.findByText('Сравнить реплики')).toBeVisible()
   expect(await screen.findByLabelText('Оценка ресурсов анализа')).toHaveTextContent('12 сообщений')
 })
 
@@ -283,13 +287,13 @@ it('submits exact embedding dependency selectors when creating semantic identity
     </QueryClientProvider>,
   )
 
-  fireEvent.change(await screen.findByLabelText('Embedding feature-set ID'), {
+  fireEvent.change(await screen.findByLabelText(/^Набор векторов/), {
     target: { value: 'feature-set-1' },
   })
-  fireEvent.change(screen.getByLabelText('Embedding producer run ID'), {
+  fireEvent.change(screen.getByLabelText(/^Расчёт, который создал векторы/), {
     target: { value: 'feature-run-1' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Построить identity run' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Сравнить реплики' }))
 
   await waitFor(() => {
     const request = requests.find((item) => item.url.endsWith('/semantic-identity-runs'))
@@ -510,25 +514,25 @@ it('supports REJECTED review, CONTESTED disclosure, cluster SPLIT, temporal_scop
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText(/availability: KNOWN · retrospective only/)).toBeVisible()
-  expect(screen.getByRole('status')).toHaveTextContent(/CONTESTED/)
-  expect(screen.getByText(/status CONTESTED · требуется явное разделение \(SPLIT\)/)).toBeVisible()
+  expect(await screen.findByText(/Проверка сделана задним числом/)).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent(/Решения спорят.*Группу нужно разделить вручную/)
+  expect(screen.getByRole('row', { name: /оспорена, нужно разделить/ })).toBeVisible()
 
-  fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-b' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+  fireEvent.change(screen.getByLabelText('Проверяющий'), { target: { value: 'reviewer-b' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Отклонить' }))
   await waitFor(() => {
     const req = requests.find((item) => item.url.endsWith('/candidates/candidate-contested/reviews'))
     expect(req?.body).toEqual({ reviewer: 'reviewer-b', decision: 'REJECTED' })
   })
 
-  const splitButtons = screen.getAllByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' })
+  const splitButtons = screen.getAllByRole('button', { name: 'Разделить' })
   expect(splitButtons).toHaveLength(2)
   fireEvent.click(splitButtons[0])
-  expect(screen.getByLabelText('ID оспаривающего review')).toHaveValue('rev-reject-1')
-  fireEvent.change(screen.getByLabelText('Обоснование разделения'), {
+  expect(screen.getByLabelText(/^Решение, которое оспорило связь/)).toHaveValue('rev-reject-1')
+  fireEvent.change(screen.getByLabelText('Почему'), {
     target: { value: 'Different temporal referents' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить SPLIT' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Разделить группу' }))
 
   await waitFor(() => {
     const req = requests.find((item) =>
@@ -540,14 +544,14 @@ it('supports REJECTED review, CONTESTED disclosure, cluster SPLIT, temporal_scop
       contesting_review_id: 'rev-reject-1',
     })
   })
-  expect(await screen.findByText(/SPLIT · 1 members/)).toBeVisible()
+  expect(await screen.findByRole('row', { name: /версия 3, разделение 1 упоминание/ })).toBeVisible()
 
   // Also test concept cluster split and confirm updated concept SPLIT cluster renders
-  fireEvent.click(screen.getByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' }))
-  fireEvent.change(screen.getByLabelText('Обоснование разделения'), {
+  fireEvent.click(screen.getByRole('button', { name: 'Разделить' }))
+  fireEvent.change(screen.getByLabelText('Почему'), {
     target: { value: 'Distinct concepts' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить SPLIT' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Разделить группу' }))
   await waitFor(() => {
     const req = requests.find((item) =>
       item.url.endsWith('/concept-clusters/concept-cluster-2/split'),
@@ -558,14 +562,14 @@ it('supports REJECTED review, CONTESTED disclosure, cluster SPLIT, temporal_scop
     })
   })
   await waitFor(() => {
-    expect(screen.queryByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Разделить' })).not.toBeInTheDocument()
   })
-  expect(screen.getByText(/CONCEPT · REVIEWED_SEMANTIC_IDENTITY · v3/)).toBeVisible()
+  expect(screen.getByRole('row', { name: /понятия, решение человека версия 3, разделение/ })).toBeVisible()
 
   // Switch to historical run
-  const runSelect = await screen.findByLabelText('Запуск semantic identity')
+  const runSelect = await screen.findByLabelText('Какой расчёт показать')
   fireEvent.change(runSelect, { target: { value: 'run-identity-1' } })
-  expect(await screen.findByText('DOM-01 · semantic-identity@0.1.0')).toBeVisible()
+  expect(await screen.findByText('semantic-identity@0.1.0')).toBeInTheDocument()
   expect(requests.some((item) => item.url.endsWith('/semantic-identity?run_id=run-identity-1'))).toBe(true)
 })
 
@@ -626,16 +630,16 @@ it('exposes historical runs from empty latest snapshot and resets form/error sta
     </QueryClientProvider>,
   )
 
-  fireEvent.change(await screen.findByLabelText('Embedding feature-set ID'), {
+  fireEvent.change(await screen.findByLabelText(/^Набор векторов/), {
     target: { value: 'c1-feature-set' },
   })
-  const emptyRunSelect = await screen.findByLabelText('Запуск semantic identity')
+  const emptyRunSelect = await screen.findByLabelText('Какой расчёт показать')
   fireEvent.change(emptyRunSelect, { target: { value: 'run-snap1' } })
-  expect(await screen.findByText('DOM-01 · semantic-identity@0.2.0')).toBeVisible()
+  expect(await screen.findByText('semantic-identity@0.2.0')).toBeInTheDocument()
 
   // Round-trip back from historical run to unbuilt latest snapshot screen
   fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
-  expect(await screen.findByRole('button', { name: 'Построить identity run' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Сравнить реплики' })).toBeVisible()
 
   // Switch to corpus c2 without changing key prop on parent — state must reset & /runs 500 must surface
   rerender(
@@ -643,6 +647,57 @@ it('exposes historical runs from empty latest snapshot and resets form/error sta
       <SemanticIdentityWorkbench corpusId="c2" onOpenEvidence={() => undefined} />
     </QueryClientProvider>,
   )
-  expect(await screen.findByLabelText('Embedding feature-set ID')).toHaveValue('')
+  expect(await screen.findByLabelText(/^Набор векторов/)).toHaveValue('')
   expect(await screen.findByRole('alert')).toHaveTextContent(/upstream failure/)
+})
+
+it('counts confirmed groups, not decisions, as human-verified identity', async () => {
+  const artifact = identityArtifact()
+  const review = (id: string, decision: string) => ({
+    id,
+    sequence: 1,
+    reviewer: 'reviewer-a',
+    decision,
+    relation_type: null,
+    evidence: [],
+    reviewed_at: '2026-09-27T07:00:00Z',
+  })
+  const [candidate] = artifact.candidate_pairs
+  const [concept] = artifact.concept_clusters
+  const withReviews = {
+    ...artifact,
+    candidate_pairs: [
+      { ...candidate, id: 'candidate-rejected', reviews: [review('r1', 'REJECTED')] },
+      { ...candidate, id: 'candidate-abstained', reviews: [review('r2', 'ABSTAIN')] },
+      { ...candidate, id: 'candidate-open', reviews: [] },
+    ],
+    // A replaced version of a confirmed group must not count either.
+    concept_clusters: [{ ...concept, is_active: false }],
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/corpora/c1/semantic-identity')) {
+        return new Response(JSON.stringify(withReviews), { status: 200 })
+      }
+      if (url.endsWith('/semantic-identity/runs')) {
+        return new Response(JSON.stringify([]), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }),
+  )
+
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <SemanticIdentityWorkbench corpusId="c1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+
+  const verified = (await screen.findByText('Проверено человеком')).closest('li')
+  expect(verified).toHaveTextContent('0 групп')
+  expect(verified).toHaveTextContent('отклонено: 1, воздержались: 1')
+  expect(verified).not.toHaveTextContent('подтверждена')
+  // The rejected pair is decided; the abstained one is still open.
+  expect(screen.getByText('2 пары без решения')).toBeVisible()
 })

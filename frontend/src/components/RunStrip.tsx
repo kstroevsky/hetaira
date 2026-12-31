@@ -2,11 +2,15 @@ import { CheckCircle2, Clock, ShieldCheck } from 'lucide-react'
 
 import type { Run } from '../api/types'
 
-type RunStripProps = { run: Run | null; messageCount: number }
+type RunStripProps = {
+  run: Run | null
+  messageCount: number
+  manifestHash?: string
+}
 
-export function RunStrip({ run, messageCount }: RunStripProps) {
+export function RunStrip({ run, messageCount, manifestHash }: RunStripProps) {
   const formattedMessages = messageCount.toLocaleString('ru-RU')
-  const progressPct = Math.round((run?.progress ?? 0) * 100)
+  const progressPct = Math.max(0, Math.min(100, Math.round((run?.progress ?? 0) * 100)))
   const isCompleted = run?.status === 'completed'
   const isRunning = Boolean(run && !isCompleted)
 
@@ -25,7 +29,17 @@ export function RunStrip({ run, messageCount }: RunStripProps) {
           <>
             <Clock aria-hidden="true" size={14} className="run-icon running" />
             <span>
-              Выполняется запуск <code className="run-id-chip">{run.id.slice(0, 8)}</code> ·{' '}
+              Выполняется запуск <code className="run-id-chip">{run.id.slice(0, 8)}</code>
+              <span
+                className="run-progress-track"
+                role="progressbar"
+                aria-valuenow={progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Прогресс расчёта"
+              >
+                <span className="run-progress-fill" style={{ width: `${progressPct}%` }} />
+              </span>
               <strong>{progressPct}%</strong>
             </span>
           </>
@@ -40,6 +54,11 @@ export function RunStrip({ run, messageCount }: RunStripProps) {
         <span className="run-metric-pill">
           <strong>{formattedMessages}</strong> сообщ. в снимке
         </span>
+        {manifestHash ? (
+          <span className="run-local-note" title={`manifest ${manifestHash}`}>
+            manifest <code className="run-id-chip">{manifestHash.slice(0, 10)}…</code>
+          </span>
+        ) : null}
         <span className="run-local-note">
           <ShieldCheck aria-hidden="true" size={13} /> Локальная обработка
         </span>

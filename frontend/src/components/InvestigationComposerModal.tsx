@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BookmarkCheck, Plus, Scale, Trash2, X } from 'lucide-react'
+import { Plus, Search, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
@@ -12,26 +12,22 @@ import type {
   ComparisonStratumInput,
   EvidenceBasketItem,
   InterpretationLens,
+  MessageItem,
   SavedInvestigationRead,
 } from '../api/types'
+import { BasketHead, BasketQuote } from './dialogs/BasketQuote'
+import { basketItemKey, basketItemName } from './dialogs/basketItem'
+import { CheckField, Dialog, Field } from './dialogs/Dialog'
+import { ALL_LENSES, LENS_LABELS } from './ui/lenses'
 
 type StratumDraftRow = {
   id: string
-  stratum_key: string
-  label: string
+  /** Groups with the same name before and after are compared with each other. */
+  name: string
   eligible: number
   confirmed: number
   unresolved: number
 }
-
-const LENS_OPTIONS: Array<{ value: InterpretationLens; label: string }> = [
-  { value: 'intellectual', label: 'Интеллектуальная' },
-  { value: 'social', label: 'Социальная' },
-  { value: 'relational', label: 'Отношенческая' },
-  { value: 'cultural', label: 'Культурная' },
-  { value: 'personal', label: 'Личная' },
-  { value: 'historical', label: 'Историческая' },
-]
 
 type InvestigationComposerModalProps = {
   open: boolean
@@ -54,14 +50,31 @@ type InvestigationComposerModalProps = {
     subjectId: string | null,
     lens: InterpretationLens,
   ) => void
+  /** The whole snapshot, for message numbers. */
+  messages?: MessageItem[]
+  onFindEvidence?: () => void
 }
 
-function defaultBeforeStrata(): StratumDraftRow[] {
-  return [{ id: 'b-1', stratum_key: 'main', label: '', eligible: 10, confirmed: 5, unresolved: 1 }]
+const COUNT_COLUMNS = [
+  { key: 'eligible', label: 'Всего' },
+  { key: 'confirmed', label: 'Подтверждено' },
+  { key: 'unresolved', label: 'Неизвестно' },
+] as const
+
+let stratumSerial = 0
+function emptyStratum(): StratumDraftRow {
+  stratumSerial += 1
+  return { id: `stratum-${stratumSerial}`, name: '', eligible: 0, confirmed: 0, unresolved: 0 }
 }
 
-function defaultAfterStrata(): StratumDraftRow[] {
-  return [{ id: 'a-1', stratum_key: 'main', label: '', eligible: 10, confirmed: 6, unresolved: 1 }]
+function toStratumInputs(rows: StratumDraftRow[]): ComparisonStratumInput[] {
+  return rows.map(({ name, eligible, confirmed, unresolved }) => ({
+    stratum_key: name.trim(),
+    label: name.trim(),
+    eligible,
+    confirmed,
+    unresolved,
+  }))
 }
 
 function slugKey(title: string): string {
@@ -92,6 +105,8 @@ export function InvestigationComposerModal({
   onClearBasket,
   onClose,
   onCreatedInvestigation,
+  messages,
+  onFindEvidence,
 }: InvestigationComposerModalProps) {
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
@@ -122,11 +137,11 @@ export function InvestigationComposerModal({
   const [comparisonKind, setComparisonKind] = useState<
     'period_rates' | 'contextual_slices' | 'pair_baseline'
   >('period_rates')
-  const [comparisonUnit, setComparisonUnit] = useState('вопросы')
+  const [comparisonUnit, setComparisonUnit] = useState('')
   const [beforeLabel, setBeforeLabel] = useState('Ранний период')
   const [afterLabel, setAfterLabel] = useState('Поздний период')
-  const [beforeStrata, setBeforeStrata] = useState<StratumDraftRow[]>(defaultBeforeStrata)
-  const [afterStrata, setAfterStrata] = useState<StratumDraftRow[]>(defaultAfterStrata)
+  const [beforeStrata, setBeforeStrata] = useState<StratumDraftRow[]>(() => [emptyStratum()])
+  const [afterStrata, setAfterStrata] = useState<StratumDraftRow[]>(() => [emptyStratum()])
   const [submitErrorState, setSubmitErrorState] = useState<{
     corpusId: string
     message: string
@@ -417,11 +432,11 @@ export function InvestigationComposerModal({
       setNextQuestion('')
       setIncludeComparison(false)
       setComparisonKind('period_rates')
-      setComparisonUnit('вопросы')
+      setComparisonUnit('')
       setBeforeLabel('Ранний период')
       setAfterLabel('Поздний период')
-      setBeforeStrata(defaultBeforeStrata())
-      setAfterStrata(defaultAfterStrata())
+      setBeforeStrata([emptyStratum()])
+      setAfterStrata([emptyStratum()])
       onClearBasket()
       onClose()
       onCreatedInvestigation(saved, vars.subjectType, vars.subjectId, vars.lens)
@@ -437,25 +452,8 @@ export function InvestigationComposerModal({
     },
   })
 
-  // Close modal on Escape key only when no publish request is in flight.
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !publishMutation.isPending) {
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, publishMutation.isPending, onClose])
-
   if (!open) {
     return null
-  }
-
-  const safeClose = () => {
-    if (publishMutation.isPending) return
-    onClose()
   }
 
   // Strictly validate participant IDs against current corpus roster so stale IDs never slip in.
@@ -484,52 +482,42 @@ export function InvestigationComposerModal({
               })()
           : subjectId.trim()
 
-  const comparisonValidationError = (() => {
+  // What is still empty goes to the footer; what contradicts itself is shown as an error.
+  const comparisonGap = (() => {
     if (!includeComparison) return null
-    if (question.trim().length > 500) {
-      return 'Вопрос сравнения не должен превышать 500 символов.'
+    if (!comparisonUnit.trim()) return 'Напишите, что считает сравнение.'
+    for (const rows of [beforeStrata, afterStrata]) {
+      if (rows.some((row) => !row.name.trim())) return 'Назовите группы в обеих таблицах сравнения.'
+      if (rows.every((row) => row.eligible === 0)) {
+        return 'Впишите «всего» в обеих таблицах сравнения.'
+      }
     }
-    if (!comparisonUnit.trim()) return 'Укажите единицу анализа для сравнения.'
-    if (comparisonUnit.trim().length > 80) {
-      return 'Единица анализа не должна превышать 80 символов.'
-    }
-    if (beforeLabel.trim().length > 160 || afterLabel.trim().length > 160) {
-      return 'Подписи периодов не должны превышать 160 символов.'
-    }
-    if (beforeStrata.length === 0 || afterStrata.length === 0) {
-      return 'Нужна хотя бы одна страта в каждом периоде сравнения.'
-    }
-    const validateList = (rows: StratumDraftRow[], side: string): string | null => {
+    return null
+  })()
+
+  const comparisonError = (() => {
+    if (!includeComparison) return null
+    const check = (rows: StratumDraftRow[], side: string): string | null => {
       const seen = new Set<string>()
       for (const row of rows) {
-        const key = row.stratum_key.trim()
-        if (!key) return `Пустой ключ страты (${side}).`
-        if (key.length > 120) return `Ключ страты «${key.slice(0, 24)}…» превышает 120 символов.`
-        if (row.label.trim().length > 240) {
-          return `Подпись страты «${key}» превышает 240 символов.`
-        }
-        if (seen.has(key)) return `Дублирующийся ключ страты «${key}» (${side}).`
-        seen.add(key)
-        if (row.eligible < 0 || row.confirmed < 0 || row.unresolved < 0) {
-          return `Отрицательные значения в страте «${key}» недопустимы.`
-        }
+        const name = row.name.trim()
+        if (name && seen.has(name)) return `Группа «${name}» записана дважды (${side}).`
+        seen.add(name)
         if (row.confirmed + row.unresolved > row.eligible) {
-          return `В страте «${key}» (${side}) сумма confirmed + unresolved превышает eligible.`
+          return `${name ? `Группа «${name}»` : 'Группа без названия'} (${side}): подтверждённых и неизвестных вместе больше, чем «всего».`
         }
       }
       return null
     }
-    return (
-      validateList(beforeStrata, beforeLabel || 'До') ||
-      validateList(afterStrata, afterLabel || 'После')
-    )
+    return check(beforeStrata, beforeLabel || 'до') ?? check(afterStrata, afterLabel || 'после')
   })()
 
   const canSubmit =
     !publishMutation.isPending &&
     scopedItems.length > 0 &&
     !hasSnapshotConflict &&
-    !comparisonValidationError &&
+    !comparisonGap &&
+    !comparisonError &&
     Boolean(targetSnapshotId) &&
     Boolean(title.trim()) &&
     Boolean(question.trim()) &&
@@ -562,568 +550,454 @@ export function InvestigationComposerModal({
             unit: comparisonUnit.trim(),
             beforeLabel: beforeLabel.trim() || 'Ранний период',
             afterLabel: afterLabel.trim() || 'Поздний период',
-            beforeStrata: beforeStrata.map((s) => ({
-              stratum_key: s.stratum_key.trim(),
-              label: s.label.trim() || s.stratum_key.trim(),
-              eligible: s.eligible,
-              confirmed: s.confirmed,
-              unresolved: s.unresolved,
-            })),
-            afterStrata: afterStrata.map((s) => ({
-              stratum_key: s.stratum_key.trim(),
-              label: s.label.trim() || s.stratum_key.trim(),
-              eligible: s.eligible,
-              confirmed: s.confirmed,
-              unresolved: s.unresolved,
-            })),
+            beforeStrata: toStratumInputs(beforeStrata),
+            afterStrata: toStratumInputs(afterStrata),
           }
         : null,
     })
   }
 
-  return (
-    <div
-      className="composer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Собрать исследование из доказательств"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          safeClose()
-        }
-      }}
-    >
-      <div className="composer-modal">
-        <div className="composer-modal-head">
-          <div>
-            <span className="panel-kicker">КОНСТРУКТОР ИССЛЕДОВАНИЯ · P1.5</span>
-            <h2>Собрать вывод и набор доказательств</h2>
-          </div>
-          <button
-            type="button"
-            className="secondary-btn"
-            disabled={publishMutation.isPending}
-            aria-label="Закрыть конструктор исследования"
-            onClick={safeClose}
-          >
-            <X aria-hidden="true" size={16} /> Закрыть
-          </button>
-        </div>
+  const busy = publishMutation.isPending
+  const missing = [
+    title.trim() ? '' : 'название',
+    question.trim() ? '' : 'вопрос',
+    claim.trim() ? '' : 'вывод',
+    scopeStatement.trim() ? '' : 'границы',
+  ].filter(Boolean)
+  const why = busy
+    ? 'Окно можно будет закрыть после сохранения.'
+    : scopedItems.length === 0
+      ? 'Нужна хотя бы одна реплика-доказательство.'
+      : hasSnapshotConflict
+        ? 'Оставьте реплики только из одного снимка.'
+        : missing.length
+          ? `Осталось заполнить: ${missing.join(', ')}.`
+          : subjectType !== 'group' && !effectiveSubjectId
+            ? 'Укажите, к кому или к чему относится вывод.'
+            : (comparisonGap ?? (comparisonError ? 'Исправьте числа в сравнении.' : null))
 
-        {hasSnapshotConflict ? (
-          <div className="search-banner error" role="alert">
-            <AlertTriangle aria-hidden="true" size={16} /> В корзине доказательств смешаны реплики
-            из разных снимков ({distinctSnapshots.length}). Удалите лишние, чтобы набор
-            доказательств был строго привязан к одному снимку.
+  return (
+    <Dialog
+      title="Собрать исследование"
+      subtitle="Вывод, доказательства и условия, при которых он может оказаться неверным."
+      size="lg"
+      busy={busy}
+      why={why}
+      onClose={onClose}
+      onSubmit={handleSubmit}
+      actions={
+        <>
+          <button type="button" className="vw-btn" disabled={busy} onClick={onClose}>
+            Отмена
+          </button>
+          <button type="submit" className="vw-btn primary" disabled={!canSubmit}>
+            {busy ? 'Сохраняем…' : 'Опубликовать исследование'}
+          </button>
+        </>
+      }
+    >
+      {hasSnapshotConflict ? (
+        <p className="dl-error" role="alert">
+          В корзине смешаны реплики из разных снимков ({distinctSnapshots.length}). Уберите лишние:
+          вывод опирается на один снимок.
+        </p>
+      ) : null}
+
+      {scopedItems.length === 0 ? (
+        <div className="dl-none">
+          <h3>Доказательств пока нет</h3>
+          <p>
+            Вывод нельзя опубликовать без реплик. Добавьте хотя бы одну кнопкой «В доказательства» в
+            поиске, источнике или портрете.
+          </p>
+          {onFindEvidence ? (
+            <button type="button" className="vw-btn sm" onClick={onFindEvidence}>
+              <Search aria-hidden="true" size={15} /> Найти реплики
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <section className="dl-stack" aria-label="Выбранные доказательства">
+          <BasketHead
+            label="Доказательства"
+            count={scopedItems.length}
+            snapshotId={hasSnapshotConflict ? '' : targetSnapshotId}
+            disabled={busy}
+            onClear={onClearBasket}
+          />
+          <ul className="dl-basket">
+            {scopedItems.map((item) => {
+              const name = basketItemName(item, messages)
+              const who = hasSnapshotConflict
+                ? `${name}, снимок ${item.snapshot_id.slice(0, 8)}`
+                : name
+              return (
+                <li key={basketItemKey(item)}>
+                  <BasketQuote
+                    item={item}
+                    number={name === item.message_id ? '' : name}
+                    showSnapshot={hasSnapshotConflict}
+                  />
+                  <div className="dl-evidence">
+                    <select
+                      aria-label={`Роль реплики ${who}`}
+                      disabled={busy}
+                      value={item.role}
+                      onChange={(e) =>
+                        onUpdateItem(item.snapshot_id, item.message_id, item.revision_id, {
+                          role: e.target.value as EvidenceBasketItem['role'],
+                        })
+                      }
+                    >
+                      <option value="support">Поддержка</option>
+                      <option value="exception">Исключение или осложнение</option>
+                      <option value="context">Контекст</option>
+                    </select>
+                    <input
+                      type="text"
+                      disabled={busy}
+                      aria-label={`Чем важна реплика ${who}`}
+                      placeholder="Чем важна (необязательно)"
+                      value={item.rationale}
+                      onChange={(e) =>
+                        onUpdateItem(item.snapshot_id, item.message_id, item.revision_id, {
+                          rationale: e.target.value,
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="dl-icon"
+                      disabled={busy}
+                      aria-label={`Убрать реплику ${who}`}
+                      onClick={() =>
+                        onRemoveItem(item.snapshot_id, item.message_id, item.revision_id)
+                      }
+                    >
+                      <Trash2 aria-hidden="true" size={16} />
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      <div className="dl-fields">
+        <Field label="Название исследования">
+          <input
+            type="text"
+            placeholder="Например: как группа вводит термины"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field label="Раздел размещения">
+          <select
+            value={subjectType}
+            onChange={(e) => {
+              setSubjectType(e.target.value as typeof subjectType)
+              setSubjectId('')
+            }}
+          >
+            <option value="group">Обзор группы</option>
+            <option value="participant">Портрет участника</option>
+            <option value="pair">Отношения (пара)</option>
+            <option value="idea">Идея или ветка спора</option>
+          </select>
+        </Field>
+
+        {subjectType === 'participant' ? (
+          <Field label="Участник" full>
+            <select value={effectiveParticipantId} onChange={(e) => setSubjectId(e.target.value)}>
+              {participants.length === 0 ? <option value="">Загружаем участников…</option> : null}
+              <ParticipantOptions participants={participants} />
+            </select>
+          </Field>
+        ) : subjectType === 'pair' && participants.length >= 2 ? (
+          <>
+            <Field label="Первый участник пары">
+              <select value={effectivePairA} onChange={(e) => setPairA(e.target.value)}>
+                <ParticipantOptions participants={participants} />
+              </select>
+            </Field>
+            <Field label="Второй участник пары">
+              <select value={effectivePairB} onChange={(e) => setPairB(e.target.value)}>
+                <ParticipantOptions
+                  participants={participants.filter((p) => p.id !== effectivePairA)}
+                />
+              </select>
+            </Field>
+          </>
+        ) : subjectType !== 'group' ? (
+          <Field
+            label={subjectType === 'pair' ? 'Ключ пары' : 'Ключ ветки'}
+            hint={
+              subjectType === 'pair'
+                ? 'Два номера участников через двоеточие, id1:id2.'
+                : 'Тот же ключ, с которым ветка сохранена в «Идеях и спорах».'
+            }
+            full
+          >
+            <input type="text" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} />
+          </Field>
+        ) : null}
+        {subjectType !== 'group' ? (
+          <div className="full">
+            <CheckField
+              label="Показать вывод и в «Обзоре»"
+              note="Это одна карточка в двух разделах, а не копия."
+              checked={alsoPlaceInGroup}
+              onChange={setAlsoPlaceInGroup}
+            />
           </div>
         ) : null}
 
-        {scopedItems.length === 0 ? (
-          <div className="search-banner info" role="status">
-            Добавьте хотя бы одну реплику из поиска, источника или портрета кнопкой «В
-            доказательства», чтобы зафиксировать набор исходных якорей.
+        <Field label="Исследовательский вопрос" full>
+          <input
+            type="text"
+            maxLength={500}
+            placeholder="Какой конкретный вопрос проверяется этими репликами?"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+        </Field>
+        <Field label="Вывод" full>
+          <textarea
+            rows={2}
+            placeholder="Сформулируйте проверяемый вывод, опираясь строго на прикреплённые реплики"
+            value={claim}
+            onChange={(e) => setClaim(e.target.value)}
+          />
+        </Field>
+        <Field label="Границы применимости">
+          <textarea
+            rows={2}
+            placeholder="Например: только период снимка, без личных сообщений"
+            value={scopeStatement}
+            onChange={(e) => setScopeStatement(e.target.value)}
+          />
+        </Field>
+        <Field label="Сильнейшее другое объяснение">
+          <textarea
+            rows={2}
+            placeholder="Что ещё может объяснить эти примеры?"
+            value={alternativeExplanation}
+            onChange={(e) => setAlternativeExplanation(e.target.value)}
+          />
+        </Field>
+        <Field label="Что проверить дальше">
+          <input
+            type="text"
+            placeholder="Какие реплики могли бы ослабить вывод?"
+            value={nextQuestion}
+            onChange={(e) => setNextQuestion(e.target.value)}
+          />
+        </Field>
+        <Field label="Линза анализа">
+          <select value={lens} onChange={(e) => setLens(e.target.value as InterpretationLens)}>
+            {ALL_LENSES.map((id) => (
+              <option key={id} value={id}>
+                {LENS_LABELS[id]}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+
+      <CheckField
+        label="Прикрепить количественное сравнение"
+        note="Разложение Китагавы и границы для неизвестных случаев"
+        checked={includeComparison}
+        disabled={busy}
+        onChange={setIncludeComparison}
+      />
+      {includeComparison ? (
+        <section className="dl-compare" aria-label="Количественное сравнение">
+          <div className="dl-fields four">
+            <Field label="Тип сравнения">
+              <select
+                disabled={busy}
+                value={comparisonKind}
+                onChange={(e) => setComparisonKind(e.target.value as typeof comparisonKind)}
+              >
+                <option value="period_rates">Сравнение периодов</option>
+                <option value="contextual_slices">Контекстные срезы</option>
+                <option value="pair_baseline">База пары</option>
+              </select>
+            </Field>
+            <Field label="Что считаем">
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="Например: вопросы"
+                disabled={busy}
+                value={comparisonUnit}
+                onChange={(e) => setComparisonUnit(e.target.value)}
+              />
+            </Field>
+            <Field label="Подпись «до»">
+              <input
+                type="text"
+                maxLength={160}
+                disabled={busy}
+                value={beforeLabel}
+                onChange={(e) => setBeforeLabel(e.target.value)}
+              />
+            </Field>
+            <Field label="Подпись «после»">
+              <input
+                type="text"
+                maxLength={160}
+                disabled={busy}
+                value={afterLabel}
+                onChange={(e) => setAfterLabel(e.target.value)}
+              />
+            </Field>
           </div>
-        ) : (
-          <div className="composer-basket-list" aria-label="Выбранные доказательства">
-            <div className="composer-basket-header">
-              <strong>
-                Якоря доказательств ({scopedItems.length})
-                {!hasSnapshotConflict && targetSnapshotId ? (
-                  <>
-                    {' '}
-                    · снимок <code>{targetSnapshotId.slice(0, 8)}</code>
-                  </>
-                ) : null}
-              </strong>
-              <button
-                type="button"
-                className="link-inline"
-                disabled={publishMutation.isPending}
-                onClick={onClearBasket}
-              >
-                Очистить корзину
-              </button>
-            </div>
-            {scopedItems.map((item) => (
-              <div
-                key={`${item.snapshot_id}:${item.message_id}:${item.revision_id}`}
-                className="composer-basket-item"
-              >
-                <div className="composer-basket-meta">
-                  <strong>{item.sender_name}</strong>
-                  <span className="atlas-pill">снимок {item.snapshot_id.slice(0, 8)}</span>
-                  <span className="revision-chip">rev {item.revision_id.slice(0, 8)}</span>
-                  <select
-                    aria-label={`Роль доказательства ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
-                    disabled={publishMutation.isPending}
-                    value={item.role}
+          <div className="dl-tables">
+            <StrataTable
+              side="До"
+              heading={beforeLabel || 'До'}
+              rows={beforeStrata}
+              disabled={busy}
+              onChange={setBeforeStrata}
+            />
+            <StrataTable
+              side="После"
+              heading={afterLabel || 'После'}
+              rows={afterStrata}
+              disabled={busy}
+              onChange={setAfterStrata}
+            />
+          </div>
+          {comparisonError ? (
+            <p className="dl-error" role="alert">
+              {comparisonError}
+            </p>
+          ) : null}
+          <p className="dl-note">
+            Группы с одинаковым названием сравниваются между собой. Подтверждённые и неизвестные
+            вместе не могут превышать «всего». Неизвестные расширяют границы, а не считаются
+            отказами.
+          </p>
+        </section>
+      ) : null}
+
+      <CheckField
+        label="Сразу закрепить в «Исследованиях»"
+        note="Снимок и версия вывода останутся неизменными"
+        checked={savePinned}
+        onChange={setSavePinned}
+      />
+
+      {submitError ? (
+        <p className="dl-error" role="alert">
+          Не удалось опубликовать исследование: {submitError}
+        </p>
+      ) : null}
+    </Dialog>
+  )
+}
+
+function ParticipantOptions({
+  participants,
+}: {
+  participants: Array<{ id: string; display_name: string }>
+}) {
+  return participants.map((p) => (
+    <option key={p.id} value={p.id}>
+      {p.display_name}
+    </option>
+  ))
+}
+
+function StrataTable({
+  side,
+  heading,
+  rows,
+  disabled,
+  onChange,
+}: {
+  side: 'До' | 'После'
+  heading: string
+  rows: StratumDraftRow[]
+  disabled: boolean
+  onChange: (rows: StratumDraftRow[]) => void
+}) {
+  const patch = (id: string, change: Partial<StratumDraftRow>) =>
+    onChange(rows.map((row) => (row.id === id ? { ...row, ...change } : row)))
+  return (
+    <div className="dl-stack">
+      <h3>{heading}</h3>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Группа</th>
+            {COUNT_COLUMNS.map((column) => (
+              <th key={column.key} scope="col">
+                {column.label}
+              </th>
+            ))}
+            <td />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={row.id}>
+              <td>
+                <input
+                  type="text"
+                  maxLength={120}
+                  aria-label={`${side}, группа ${index + 1}: название`}
+                  placeholder="Название"
+                  disabled={disabled}
+                  value={row.name}
+                  onChange={(e) => patch(row.id, { name: e.target.value })}
+                />
+              </td>
+              {COUNT_COLUMNS.map((column) => (
+                <td key={column.key} data-label={column.label}>
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={`${side}, группа ${index + 1}: ${column.label.toLowerCase()}`}
+                    placeholder="0"
+                    disabled={disabled}
+                    value={row[column.key] || ''}
                     onChange={(e) =>
-                      onUpdateItem(item.snapshot_id, item.message_id, item.revision_id, {
-                        role: e.target.value as EvidenceBasketItem['role'],
+                      patch(row.id, {
+                        [column.key]: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                       })
                     }
-                  >
-                    <option value="support">Поддержка</option>
-                    <option value="exception">Исключение / осложнение</option>
-                    <option value="context">Контекст</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="link-inline"
-                    disabled={publishMutation.isPending}
-                    aria-label={`Удалить доказательство ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
-                    onClick={() =>
-                      onRemoveItem(item.snapshot_id, item.message_id, item.revision_id)
-                    }
-                  >
-                    <Trash2 aria-hidden="true" size={14} />
-                  </button>
-                </div>
-                <p className="composer-basket-excerpt">{item.excerpt}</p>
-                <input
-                  type="text"
-                  disabled={publishMutation.isPending}
-                  aria-label={`Пояснение к доказательству ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
-                  placeholder="Почему эта реплика важна (необязательно)"
-                  value={item.rationale}
-                  onChange={(e) =>
-                    onUpdateItem(item.snapshot_id, item.message_id, item.revision_id, {
-                      rationale: e.target.value,
-                    })
-                  }
-                />
-              </div>
-            ))}
-          </div>
-        )}
-
-        <form className="composer-form" onSubmit={handleSubmit}>
-          <div className="composer-form-row">
-            <label>
-              Название исследования
-              <input
-                type="text"
-                required
-                placeholder="Например: Как группа объясняет локальные термины новичкам"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <label>
-              Линза анализа
-              <select
-                value={lens}
-                onChange={(e) => setLens(e.target.value as InterpretationLens)}
-              >
-                {LENS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <label>
-            Исследовательский вопрос
-            <input
-              type="text"
-              required
-              maxLength={500}
-              placeholder="Какой конкретный вопрос проверяется этими репликами?"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-            />
-          </label>
-
-          <div className="composer-form-row">
-            <label>
-              Раздел размещения
-              <select
-                value={subjectType}
-                onChange={(e) => {
-                  const nextType = e.target.value as 'group' | 'participant' | 'pair' | 'idea'
-                  setSubjectType(nextType)
-                  setSubjectId('')
-                }}
-              >
-                <option value="group">Обзор группы</option>
-                <option value="participant">Портрет участника</option>
-                <option value="pair">Отношения (пара)</option>
-                <option value="idea">Идея / ветка спора</option>
-              </select>
-            </label>
-
-            {subjectType === 'participant' ? (
-              <label>
-                Участник
-                <select
-                  value={effectiveParticipantId}
-                  onChange={(e) => setSubjectId(e.target.value)}
-                >
-                  {participants.length === 0 ? (
-                    <option value="">Загружаем участников…</option>
-                  ) : null}
-                  {participants.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.display_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : subjectType === 'pair' && participants.length >= 2 ? (
-              <div className="composer-form-row">
-                <label>
-                  Участник A
-                  <select
-                    aria-label="Участник A пары"
-                    value={effectivePairA}
-                    onChange={(e) => setPairA(e.target.value)}
-                  >
-                    {participants.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.display_name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Участник B
-                  <select
-                    aria-label="Участник B пары"
-                    value={effectivePairB}
-                    onChange={(e) => setPairB(e.target.value)}
-                  >
-                    {participants
-                      .filter((p) => p.id !== effectivePairA)
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.display_name}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              </div>
-            ) : subjectType !== 'group' ? (
-              <label>
-                {subjectType === 'pair' ? 'Ключ пары (id1:id2)' : 'Ключ ветки (thread_key)'}
-                <input
-                  type="text"
-                  required
-                  value={subjectId}
-                  onChange={(e) => setSubjectId(e.target.value)}
-                />
-              </label>
-            ) : null}
-          </div>
-
-          {subjectType !== 'group' ? (
-            <label className="composer-checkbox">
-              <input
-                type="checkbox"
-                checked={alsoPlaceInGroup}
-                onChange={(e) => setAlsoPlaceInGroup(e.target.checked)}
-              />
-              Разместить вывод также в «Обзоре» (связанная карточка в двух разделах)
-            </label>
-          ) : null}
-
-          <label>
-            Вывод (интерпретация)
-            <textarea
-              required
-              rows={3}
-              placeholder="Сформулируйте проверяемый вывод, опираясь строго на прикреплённые реплики"
-              value={claim}
-              onChange={(e) => setClaim(e.target.value)}
-            />
-          </label>
-
-          <label>
-            Границы применимости и ограничения
-            <input
-              type="text"
-              required
-              placeholder="Например: Только наблюдаемый период снимка; не охватывает личные сообщения"
-              value={scopeStatement}
-              onChange={(e) => setScopeStatement(e.target.value)}
-            />
-          </label>
-
-          <div className="composer-form-row">
-            <label>
-              Сильнейшее альтернативное объяснение
-              <input
-                type="text"
-                placeholder="Что ещё может объяснить эти примеры?"
-                value={alternativeExplanation}
-                onChange={(e) => setAlternativeExplanation(e.target.value)}
-              />
-            </label>
-            <label>
-              Следующий вопрос для проверки
-              <input
-                type="text"
-                placeholder="Какие реплики могли бы ослабить вывод?"
-                value={nextQuestion}
-                onChange={(e) => setNextQuestion(e.target.value)}
-              />
-            </label>
-          </div>
-
-          <label className="composer-checkbox">
-            <input
-              type="checkbox"
-              disabled={publishMutation.isPending}
-              checked={includeComparison}
-              onChange={(e) => setIncludeComparison(e.target.checked)}
-            />
-            <Scale aria-hidden="true" size={14} /> Прикрепить количественное сравнение (разложение
-            Китагавы и границы при неразрешённых случаях)
-          </label>
-
-          {includeComparison ? (
-            <div className="comparison-builder-box" aria-label="Конструктор сравнения Китагавы">
-              <div className="composer-form-row">
-                <label>
-                  Тип сравнения
-                  <select
-                    aria-label="Тип сравнения"
-                    disabled={publishMutation.isPending}
-                    value={comparisonKind}
-                    onChange={(e) =>
-                      setComparisonKind(
-                        e.target.value as 'period_rates' | 'contextual_slices' | 'pair_baseline',
-                      )
-                    }
-                  >
-                    <option value="period_rates">Сравнение периодов</option>
-                    <option value="contextual_slices">Контекстные срезы</option>
-                    <option value="pair_baseline">База пары</option>
-                  </select>
-                </label>
-                <label>
-                  Единица знаменателя
-                  <input
-                    type="text"
-                    maxLength={80}
-                    disabled={publishMutation.isPending}
-                    value={comparisonUnit}
-                    onChange={(e) => setComparisonUnit(e.target.value)}
                   />
-                </label>
-              </div>
-              <div className="composer-form-row">
-                <label>
-                  Подпись периода / среза «До»
-                  <input
-                    type="text"
-                    maxLength={160}
-                    disabled={publishMutation.isPending}
-                    value={beforeLabel}
-                    onChange={(e) => setBeforeLabel(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Подпись периода / среза «После»
-                  <input
-                    type="text"
-                    maxLength={160}
-                    disabled={publishMutation.isPending}
-                    value={afterLabel}
-                    onChange={(e) => setAfterLabel(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              {(
-                [
-                  {
-                    sideKey: 'before',
-                    heading: `Страты «${beforeLabel || 'До'}»`,
-                    rows: beforeStrata,
-                    setter: setBeforeStrata,
-                  },
-                  {
-                    sideKey: 'after',
-                    heading: `Страты «${afterLabel || 'После'}»`,
-                    rows: afterStrata,
-                    setter: setAfterStrata,
-                  },
-                ] as const
-              ).map((group) => (
-                <div key={group.sideKey} className="strata-group-block">
-                  <div className="composer-basket-header">
-                    <strong>{group.heading}</strong>
-                    <button
-                      type="button"
-                      className="link-inline"
-                      disabled={publishMutation.isPending}
-                      onClick={() =>
-                        group.setter((prev) => [
-                          ...prev,
-                          {
-                            id: `${group.sideKey}-${Date.now()}-${prev.length + 1}`,
-                            stratum_key: `s${prev.length + 1}`,
-                            label: '',
-                            eligible: 10,
-                            confirmed: 5,
-                            unresolved: 0,
-                          },
-                        ])
-                      }
-                    >
-                      <Plus aria-hidden="true" size={13} /> Добавить страту
-                    </button>
-                  </div>
-                  {group.rows.map((row, idx) => (
-                    <div key={row.id} className="stratum-row-grid">
-                      <label>
-                        Ключ
-                        <input
-                          type="text"
-                          maxLength={120}
-                          aria-label={`${group.sideKey} ключ страты ${idx + 1}`}
-                          disabled={publishMutation.isPending}
-                          value={row.stratum_key}
-                          onChange={(e) =>
-                            group.setter((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id ? { ...r, stratum_key: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <label>
-                        Подпись
-                        <input
-                          type="text"
-                          maxLength={240}
-                          aria-label={`${group.sideKey} подпись страты ${idx + 1}`}
-                          placeholder={row.stratum_key || 'Подпись контекста'}
-                          disabled={publishMutation.isPending}
-                          value={row.label}
-                          onChange={(e) =>
-                            group.setter((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id ? { ...r, label: e.target.value } : r,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <label>
-                        Всего (eligible)
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label={`${group.sideKey} eligible страты ${idx + 1}`}
-                          disabled={publishMutation.isPending}
-                          value={row.eligible}
-                          onChange={(e) =>
-                            group.setter((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id
-                                  ? { ...r, eligible: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
-                                  : r,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <label>
-                        Подтв. (confirmed)
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label={`${group.sideKey} confirmed страты ${idx + 1}`}
-                          disabled={publishMutation.isPending}
-                          value={row.confirmed}
-                          onChange={(e) =>
-                            group.setter((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id
-                                  ? { ...r, confirmed: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
-                                  : r,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <label>
-                        Неразр. (unresolved)
-                        <input
-                          type="number"
-                          min={0}
-                          aria-label={`${group.sideKey} unresolved страты ${idx + 1}`}
-                          disabled={publishMutation.isPending}
-                          value={row.unresolved}
-                          onChange={(e) =>
-                            group.setter((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id
-                                  ? { ...r, unresolved: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
-                                  : r,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="link-inline"
-                        disabled={publishMutation.isPending || group.rows.length <= 1}
-                        aria-label={`Удалить страту ${idx + 1} (${group.sideKey})`}
-                        onClick={() =>
-                          group.setter((prev) => prev.filter((r) => r.id !== row.id))
-                        }
-                      >
-                        <Trash2 aria-hidden="true" size={13} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                </td>
               ))}
-              {comparisonValidationError ? (
-                <div className="search-banner error" role="alert">
-                  {comparisonValidationError}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <label className="composer-checkbox">
-            <input
-              type="checkbox"
-              checked={savePinned}
-              onChange={(e) => setSavePinned(e.target.checked)}
-            />
-            Сразу сохранить как закреплённое исследование (в разделе «Исследования»)
-          </label>
-
-          {submitError ? (
-            <div className="search-banner error" role="alert">
-              Не удалось опубликовать исследование: {submitError}
-            </div>
-          ) : null}
-
-          <div className="composer-form-actions">
-            <button
-              type="button"
-              className="secondary-btn"
-              disabled={publishMutation.isPending}
-              onClick={safeClose}
-            >
-              Отмена
-            </button>
-            <button type="submit" className="primary-btn" disabled={!canSubmit}>
-              <BookmarkCheck aria-hidden="true" size={16} />{' '}
-              {publishMutation.isPending ? 'Сохраняем…' : 'Опубликовать исследование'}
-            </button>
-          </div>
-        </form>
-      </div>
+              <td>
+                <button
+                  type="button"
+                  className="dl-icon"
+                  disabled={disabled || rows.length <= 1}
+                  aria-label={`${side}: убрать группу ${index + 1}`}
+                  onClick={() => onChange(rows.filter((other) => other.id !== row.id))}
+                >
+                  <Trash2 aria-hidden="true" size={15} />
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <button
+        type="button"
+        className="ov-link"
+        disabled={disabled}
+        aria-label={`Добавить группу, ${side.toLowerCase()}`}
+        onClick={() => onChange([...rows, emptyStratum()])}
+      >
+        <Plus aria-hidden="true" size={15} /> Добавить группу
+      </button>
     </div>
   )
 }

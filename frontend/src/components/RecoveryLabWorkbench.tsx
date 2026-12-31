@@ -10,38 +10,126 @@ import {
   runRecoveryLabTemplate,
 } from '../api/client'
 import type { RecoveryReport } from '../api/types'
-import { AnalysisPreflightDetails } from './AnalysisPreflight'
-import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
+import { countRu, dateRu, intRu, shareRu } from './ui/formatRu'
+import {
+  Fold,
+  MethodError,
+  MethodFigure,
+  MethodLoading,
+  MethodPage,
+  MethodSection,
+  MethodTable,
+  MethodTrust,
+  MoreButton,
+} from './ui/MethodFrame'
+import { numRu } from './ui/methodLabels'
+import { useMore } from './ui/useMore'
 
-const engineNames: Record<string, string> = {
-  receiver_choice: 'Receiver choice / REM',
-  survival: 'Kaplan–Meier survival',
-  change_point: 'Change-point diagnostics',
-  hmm: 'Hard-EM HMM',
-  receiver_null: 'Receiver-label nulls',
-  community: 'Leiden communities',
-  hawkes_timing: 'Fitted Hawkes timing',
+const LABEL = 'Лаборатория восстановления'
+
+const ENGINES: Record<string, string> = {
+  change_point: 'Точки изменения',
+  community: 'Сообщества Leiden',
+  hmm: 'Скрытые состояния',
+  receiver_choice: 'Выбор адресата',
+  receiver_null: 'Нулевые модели',
+  semantic_change_apd: 'Семантический сдвиг',
+  survival: 'Время ожидания',
+  hawkes_timing: 'Процесс Хоукса',
+}
+/** The order of the columns. «Без тренда» accompanies «Эффекта нет», so it gets no column of its own. */
+const CONDITIONS: Record<string, string> = {
+  no_effect: 'Эффекта нет',
+  weak_effects: 'Слабый эффект',
+  short_histories: 'Короткая история',
+  irregular_gaps: 'Неровные паузы',
+  informative_truncation_missingness: 'Пропуски',
+  misspecification: 'Неверная модель',
+  actor_churn: 'Смена состава',
+  spurious_missed_relational_events: 'Ошибки событий',
+}
+const OTHER_CONDITIONS: Record<string, string> = {
+  stationary: 'Без тренда',
+  deferred_engine: 'Метода ещё нет',
+}
+const NOT_BUILT = 'deferred_engine'
+
+const EVIDENCE: Record<string, { text: string; tone: string }> = {
+  development_measurement_only: { text: 'Измерено при разработке', tone: '' },
+  engine_unavailable: { text: 'Результатов нет', tone: 'warn' },
+  frozen_development_contract: { text: 'Правила заморожены', tone: '' },
+  held_out_manifest_passed: { text: 'Контрольная проверка пройдена', tone: 'acc' },
+  held_out_manifest_failed: { text: 'Контрольная проверка не пройдена', tone: 'warn' },
+  held_out_manifest_incomplete: { text: 'Контрольная проверка не закончена', tone: 'dash' },
+}
+const FAMILIES: Record<string, string> = {
+  'semantic-change-window-family': 'Окна для семантического сдвига',
 }
 
-function formatMetric(value: unknown) {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return String(value)
-    return Math.abs(value) >= 100 ? value.toFixed(1) : value.toFixed(3)
-  }
-  if (typeof value === 'string') return value
-  if (value === null) return 'unavailable'
-  return JSON.stringify(value)
+const engineRu = (engine: string) => ENGINES[engine] ?? engine
+const conditionRu = (code: string) => CONDITIONS[code] ?? OTHER_CONDITIONS[code] ?? code
+
+function EvidenceChip({ status }: { status: string }) {
+  const known = EVIDENCE[status]
+  return <span className={`vw-chip ${known?.tone ?? ''}`}>{known?.text ?? status}</span>
 }
 
-function metricRows(report: RecoveryReport) {
-  return Object.entries(report.metrics)
-    .filter(([, value]) => ['number', 'string'].includes(typeof value) || value === null)
-    .slice(0, 10)
+type CellState = 'none' | 'frozen' | 'run' | 'passed' | 'unknown'
+const CELLS: Record<CellState, string> = {
+  passed: 'Контрольная проверка пройдена',
+  run: 'Есть прогон разработки',
+  frozen: 'Сценарий есть, не запускался',
+  none: 'Сценария нет',
+  unknown: 'Метод ещё не реализован',
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : null
+function ReportCard({ report }: { report: RecoveryReport }) {
+  const { repetitions, available_repetitions: available, convergence_rate: converged } = report.metrics
+  const measured = Object.entries(report.metrics).filter(
+    ([, value]) => value === null || typeof value === 'number' || typeof value === 'string',
+  )
+  return (
+    <article className="lab-card">
+      <header>
+        <h3>{engineRu(report.engine)}</h3>
+        <EvidenceChip status={report.evidence_status} />
+      </header>
+      <p className="ov-note">
+        {report.manifest_role === 'DEVELOPMENT' ? 'Прогон разработки' : 'Контрольный прогон'},{' '}
+        {dateRu(report.created_at)}
+        {report.scenarios?.length ? `: ${report.scenarios.map((item) => item.scenario_key).join(', ')}` : ''}
+      </p>
+      <p>
+        {typeof repetitions === 'number' ? `Повторов ${repetitions}. ` : null}
+        {typeof available === 'number' ? `Результат получен в ${available}. ` : null}
+        {typeof converged === 'number' ? `Сошлось ${shareRu(converged)}. ` : null}
+        {report.interpretation_scope.scientific_fit_gate_updated === true
+          ? 'Рабочий порог изменён.'
+          : 'Рабочий порог не менялся.'}
+      </p>
+      {measured.length ? (
+        <Fold title={`Все показатели: ${measured.length}`}>
+          <MethodTable
+            head={['Показатель', 'Значение']}
+            numeric={[1]}
+            minWidth={260}
+            rows={measured.map(([name, value]) => ({
+              key: name,
+              cells: [
+                <code>{name}</code>,
+                typeof value === 'number'
+                  ? numRu(value, Number.isInteger(value) ? 0 : 3)
+                  : value === null
+                    ? '—'
+                    : String(value),
+              ],
+            }))}
+          />
+        </Fold>
+      ) : null}
+    </article>
+  )
 }
 
 export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
@@ -62,228 +150,318 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     queryKey: ['specification-families', corpusId],
     queryFn: () => fetchSpecificationFamilies(corpusId),
   })
+  const refresh = () => client.invalidateQueries({ queryKey: ['recovery-lab-reports', corpusId] })
   const run = useMutation({
-    mutationFn: (templateId: string) => runRecoveryLabTemplate(corpusId, {
-      template_id: templateId,
-      manifest_role: 'DEVELOPMENT',
-    }),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ['recovery-lab-reports', corpusId] })
-    },
+    mutationFn: (templateId: string) =>
+      runRecoveryLabTemplate(corpusId, { template_id: templateId, manifest_role: 'DEVELOPMENT' }),
+    onSuccess: refresh,
   })
   const evaluateHeldOut = useMutation({
     mutationFn: (contractId: string) => evaluateRecoveryHeldOutManifest(corpusId, contractId),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ['recovery-lab-reports', corpusId] })
-    },
+    onSuccess: refresh,
   })
+  const results = [...(reports.data ?? [])]
+    .filter((report) => report.report_kind !== 'recovery_contract')
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const shownResults = useMore(results, 3)
 
-  if (templates.isLoading || reports.isLoading || families.isLoading || preflights.isLoading) {
-    return <main className="recovery-empty">Загружаем LAB-01…</main>
-  }
-  if (templates.error || reports.error || families.error || preflights.error) {
+  const failed = templates.error ?? reports.error ?? families.error ?? preflights.error
+  if (failed)
     return (
-      <main className="recovery-empty" aria-label="Лаборатория надёжности">
-        <ShieldCheck />
-        <h1>Не удалось открыть LAB-01</h1>
-        <p>{String(templates.error ?? reports.error ?? families.error ?? preflights.error)}</p>
-      </main>
-    )
-  }
-
-  const templateItems = templates.data ?? []
-  const reportItems = reports.data ?? []
-  const familyItems = families.data ?? []
-  const contracts = reportItems.filter((report) => report.report_kind === 'recovery_contract')
-  return (
-    <main className="recovery-workbench" aria-label="Лаборатория надёжности">
-      <header>
-        <span>LAB-01 · RECOVERY TESTS · PROVISIONAL</span>
-        <h1 className="method-heading">Лаборатория восстановления <MethodTip tip="recoveryLab" /></h1>
-        <p>
-          Синтетическая проверка статистических движков. Development evidence выбирает правила;
-          held-out manifest оценивает уже замороженный контракт. Production fit gate не меняется
-          автоматически.
+      <MethodPage
+        label={LABEL}
+        title="Лаборатория не открылась"
+        lead="Сценарии и отчёты не загрузились. Данные архива это не затронуло."
+      >
+        <p className="mt-error" role="alert">
+          {failed.message}
         </p>
-      </header>
-      {run.error || evaluateHeldOut.error
-        ? <div className="recovery-error">{String(run.error ?? evaluateHeldOut.error)}</div>
-        : null}
-      <section className="recovery-grid">
-        <article className="recovery-wide">
-          <h2>Замороженные сценарии</h2>
-          <small>
-            Held-out seed values намеренно скрыты; отображается только hash manifest. Повторный
-            held-out запуск того же scenario manifest переиспользует исходный результат.
-          </small>
-          {templateItems.map((template) => {
-            const preflight = preflights.data?.[template.id]
-            return (
-              <div className="recovery-scenario" key={template.id}>
-                <div>
-                  <strong>{template.id}</strong>
-                  <span>{engineNames[template.engine] ?? template.engine}</span>
-                  <small>{template.conditions.join(' · ')}</small>
-                  <small>
-                    reps {template.repetitions} · dev seeds {template.development_seed_schedule.length}
-                    {' · '}held-out {template.held_out_seed_schedule_hash.slice(0, 12)}…
-                  </small>
-                </div>
-                <div className="recovery-actions">
-                  {preflight ? <AnalysisPreflightDetails preflight={preflight} /> : null}
+      </MethodPage>
+    )
+  if (!templates.data || !reports.data || !families.data || !preflights.data)
+    return <MethodLoading label={LABEL}>Загружаем сценарии…</MethodLoading>
+
+  const contracts = reports.data.filter((report) => report.report_kind === 'recovery_contract')
+  const passed = results.filter((report) => report.evidence_status === 'held_out_manifest_passed')
+  const keysOf = (items: RecoveryReport[]) =>
+    new Set(items.flatMap((item) => (item.scenarios ?? []).map((scenario) => scenario.scenario_key)))
+  const passedKeys = keysOf(passed)
+  const runKeys = keysOf(results)
+
+  /* Which method was tried under which condition */
+  const present = new Set(templates.data.flatMap((template) => template.conditions))
+  const columns = [
+    ...Object.keys(CONDITIONS).filter((code) => present.has(code)),
+    ...[...present].filter((code) => !(code in CONDITIONS) && !(code in OTHER_CONDITIONS)),
+  ]
+  const known = Object.keys(ENGINES)
+  const engines = [...new Set(templates.data.map((template) => template.engine))].sort(
+    (a, b) => (known.indexOf(a) + 1 || 99) - (known.indexOf(b) + 1 || 99),
+  )
+  const cell = (engine: string, condition: string): CellState => {
+    const own = templates.data.filter((template) => template.engine === engine)
+    if (own.every((template) => template.conditions.includes(NOT_BUILT))) return 'unknown'
+    const here = own.filter((template) => template.conditions.includes(condition))
+    if (!here.length) return 'none'
+    if (here.every((template) => passedKeys.has(template.id))) return 'passed'
+    return here.some((template) => runKeys.has(template.id)) ? 'run' : 'frozen'
+  }
+  const matrix = engines.map((engine) => columns.map((condition) => cell(engine, condition)))
+  const used = (Object.keys(CELLS) as CellState[]).filter((state) =>
+    matrix.some((row) => row.includes(state)),
+  )
+
+  return (
+    <MethodPage
+      label={LABEL}
+      title="Лаборатория восстановления"
+      lead="Мы сами создаём данные с известным ответом и смотрим, найдёт ли его метод. Если не находит на синтетике, верить ему на архиве рано."
+    >
+      <MethodError error={run.error ?? evaluateHeldOut.error} />
+      {columns.length ? (
+        <MethodFigure
+          title={`${countRu(templates.data.length, 'испытание', 'испытания', 'испытаний')} для ${countRu(engines.length, 'метода', 'методов', 'методов')}. Пустые клетки — непроверенные условия`}
+          cap="Зёрна контрольных прогонов намеренно скрыты, виден только хеш. Повторный контрольный прогон вернёт первый результат."
+        >
+          <div className="ov-table-wrap">
+            <table className="lab-matrix">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    <span className="sr-only">Метод</span>
+                  </th>
+                  {columns.map((condition) => (
+                    <th key={condition} scope="col">
+                      {conditionRu(condition)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {engines.map((engine, row) => (
+                  <tr key={engine}>
+                    <th scope="row">{engineRu(engine)}</th>
+                    {matrix[row].map((state, column) => (
+                      <td key={columns[column]}>
+                        <span className={`lab-cell ${state}`} title={CELLS[state]}>
+                          <i aria-hidden="true" />
+                          <span className="sr-only">{CELLS[state]}</span>
+                        </span>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ul className="lab-key">
+            {used.map((state) => (
+              <li key={state}>
+                <span className={`lab-cell ${state}`} aria-hidden="true">
+                  <i />
+                </span>
+                {CELLS[state]}
+              </li>
+            ))}
+          </ul>
+        </MethodFigure>
+      ) : null}
+
+      <div className="vw-two">
+        <MethodSection
+          rule={false}
+          title={results.length ? `Отчёты: ${results.length}` : 'Отчётов пока нет'}
+        >
+          {results.length ? (
+            shownResults.shown.map((report) => <ReportCard key={report.id} report={report} />)
+          ) : (
+            <p>
+              Запустите любой сценарий разработки ниже. Рабочие пороги от этого не изменятся.
+            </p>
+          )}
+          <MoreButton list={shownResults} />
+        </MethodSection>
+        <MethodSection
+          rule={false}
+          title={
+            <>
+              Семейства проверок <MethodTip tip="specificationFamilies" />
+            </>
+          }
+          sub="Заранее объявленные варианты настроек. Лучший не выбирается."
+        >
+          {families.data.length ? (
+            families.data.map((family) => {
+              const available = family.members.filter((member) => member.status === 'bound').length
+              const unavailable = family.members.length - available
+              const summary = family.evaluation?.summary
+              return (
+                <article className="lab-card" key={family.id}>
+                  <header>
+                    <h3>{FAMILIES[family.family_key] ?? family.family_key}</h3>
+                  </header>
+                  <div className="lab-units" aria-hidden="true">
+                    {family.members.map((member) => (
+                      <i key={member.member_id} className={member.status === 'bound' ? '' : 'none'} />
+                    ))}
+                  </div>
+                  <p>
+                    Посчитано вариантов: {available} из {family.members.length}.{' '}
+                    {unavailable ? `Недоступно: ${unavailable}. ` : null}
+                    {summary
+                      ? `С ошибкой: ${summary.failed_member_ids.length}. `
+                      : 'Общей оценки ещё нет. '}
+                    {family.dependence_policy.correlated_specifications_are_independent_replications
+                      ? null
+                      : 'Варианты связаны между собой и не заменяют независимое повторение.'}
+                  </p>
+                </article>
+              )
+            })
+          ) : (
+            <p>Ни одного семейства не зарегистрировано.</p>
+          )}
+        </MethodSection>
+      </div>
+
+      <MethodSection
+        title="Замороженные правила"
+        sub="Правило решает, какой результат на синтетике считать достаточным. Человек замораживает его до контрольного прогона."
+      >
+        {contracts.length ? (
+          <div className="lab-cards">
+            {contracts.map((contract) => {
+              const evaluated = results.find(
+                (item) =>
+                  item.report_kind === 'held_out_manifest_evaluation' &&
+                  item.source_report_ids.includes(contract.id),
+              )
+              const manifest = contract.interpretation_scope.held_out_manifest as
+                | { content_hash?: unknown }
+                | null
+                | undefined
+              const hash = typeof manifest?.content_hash === 'string' ? manifest.content_hash : null
+              return (
+                <article className="lab-card" key={contract.id}>
+                  <header>
+                    <h3>{engineRu(contract.engine)}</h3>
+                    <EvidenceChip status={(evaluated ?? contract).evidence_status} />
+                  </header>
+                  <p>
+                    Допусков: {Object.keys(contract.recovery_tolerances).length}. Требований к
+                    данным: {Object.keys(contract.sample_eligibility_rules).length}.{' '}
+                    {contract.interpretation_scope.development_grid_coverage === 'partial'
+                      ? 'При разработке пройдены не все сценарии метода.'
+                      : null}
+                  </p>
+                  <p className="ov-note">
+                    {hash ? `Хеш контрольного набора: ${hash.slice(0, 12)}` : 'Контрольного набора нет'}
+                  </p>
                   <button
                     type="button"
-                    disabled={run.isPending || !preflight?.allowed}
+                    className="vw-btn sm"
+                    disabled={evaluateHeldOut.isPending || Boolean(evaluated) || !hash}
+                    onClick={() => evaluateHeldOut.mutate(contract.id)}
+                  >
+                    <ShieldCheck size={15} aria-hidden="true" />{' '}
+                    {evaluated
+                      ? 'Контрольный прогон проведён'
+                      : evaluateHeldOut.isPending
+                        ? 'Проверяем…'
+                        : 'Провести контрольный прогон'}
+                  </button>
+                  {evaluated ? null : (
+                    <p className="ov-note">Прогон один: после него правило менять поздно.</p>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <p>Замороженных правил пока нет. Программа сама порогов не создаёт.</p>
+        )}
+      </MethodSection>
+
+      <MethodSection
+        title="Все сценарии"
+        sub="Прогон разработки помогает выбрать правила. Контрольный оценивает уже замороженные."
+      >
+        <MethodTable
+          head={['Сценарий', 'Метод', 'Условия', 'Объём', 'Прогон']}
+          numeric={[3]}
+          minWidth={860}
+          rows={templates.data.map((template) => {
+            const preflight = preflights.data[template.id]
+            const notBuilt = template.conditions.includes(NOT_BUILT)
+            const running = run.isPending && run.variables === template.id
+            return {
+              key: template.id,
+              cells: [
+                <code>{template.id}</code>,
+                engineRu(template.engine),
+                template.conditions.map((code) => conditionRu(code).toLowerCase()).join(', '),
+                `${preflight ? intRu(preflight.estimated_input.units) : '—'}, повторов ${template.repetitions}`,
+                <>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    aria-label={`Запустить ${template.id}`}
+                    disabled={run.isPending || notBuilt || !preflight?.allowed}
                     onClick={() => run.mutate(template.id)}
                   >
-                    <Play /> Development
+                    <Play size={14} aria-hidden="true" /> {running ? 'Считаем…' : 'Запустить'}
                   </button>
-                </div>
-              </div>
-            )
+                  {preflight && !preflight.allowed ? (
+                    <small className="lab-refusal">{preflight.refusal_reason}</small>
+                  ) : null}
+                </>,
+              ],
+            }
           })}
-        </article>
+        />
+      </MethodSection>
 
-        <article>
-          <h2>Recovery contracts</h2>
-          <small>
-            Пороговые правила здесь только читаются. Сервер не создаёт recovery tolerance или
-            sample-eligibility threshold автоматически.
-          </small>
-          {contracts.length === 0 ? <p>Замороженных development-контрактов пока нет.</p> : null}
-          {contracts.map((report) => {
-            const evaluated = reportItems.find(
-              (item) => item.report_kind === 'held_out_manifest_evaluation'
-                && item.source_report_ids.includes(report.id),
-            )
-            const manifest = asRecord(report.interpretation_scope.held_out_manifest)
-            const manifestHash = typeof manifest?.content_hash === 'string'
-              ? manifest.content_hash
-              : null
-            return (
-              <div key={report.id}>
-                <strong>{engineNames[report.engine] ?? report.engine}</strong>
-                <span>{report.evidence_status}</span>
-                <small>
-                  development grid {String(report.interpretation_scope.development_grid_coverage ?? 'unknown')}
-                  {manifestHash ? ` · held-out ${manifestHash.slice(0, 12)}…` : ''}
-                </small>
-                <small>
-                  tolerances {Object.keys(report.recovery_tolerances).length} · eligibility rules{' '}
-                  {Object.keys(report.sample_eligibility_rules).length}
-                </small>
-                <button
-                  type="button"
-                  disabled={evaluateHeldOut.isPending || Boolean(evaluated) || !manifestHash}
-                  onClick={() => evaluateHeldOut.mutate(report.id)}
-                >
-                  <ShieldCheck /> {evaluated ? 'Held-out manifest выполнен' : 'Held-out manifest один раз'}
-                </button>
-                {evaluated ? <small>{evaluated.evidence_status}</small> : null}
-              </div>
-            )
-          })}
-        </article>
+      <MethodSection title="Что это доказывает">
+        <ul className="mt-limits lab-scope">
+          <li>Синтетика проверяет только объявленный способ порождения данных.</li>
+          <li>Русские языковые метки и причинные выводы она не подтверждает.</li>
+          <li>Без достаточных свидетельств метод остаётся диагностикой или недоступен.</li>
+          <li>Грубая оценка возбуждения не считается подогнанной моделью Хоукса.</li>
+        </ul>
+      </MethodSection>
 
-        <article>
-          <h2>Научная граница</h2>
-          <p>Simulation evidence относится только к объявленным synthetic DGP.</p>
-          <p>Русские linguistic labels и причинные интерпретации этим не валидируются.</p>
-          <p>Текущий excitation moment baseline не считается fitted Hawkes timing model.</p>
-          <p>Недостаток evidence оставляет метод diagnostic-only или unavailable.</p>
-        </article>
-
-        <article className="recovery-wide">
-          <h2 className="method-heading">
-            Specification families <MethodTip tip="specificationFamilies" />
-          </h2>
-          <small>
-            LAB-02 · finite predeclared sensitivity families. Correlated specifications are not
-            independent replications, and the service never selects a “best” result.
-          </small>
-          {familyItems.length === 0 ? <p>Specification families ещё не зарегистрированы.</p> : null}
-          {familyItems.map((family) => {
-            const available = family.members.filter((member) => member.status === 'bound').length
-            const unavailable = family.members.length - available
-            return (
-              <div className="recovery-report" key={family.id}>
-                <div>
-                  <strong>{family.family_key}@{family.family_version}</strong>
-                  <span>{family.manifest_role} · {family.members.length}/{family.budget} members</span>
-                  <small>{family.estimand}</small>
-                  <small>
-                    bound {available} · unavailable {unavailable} · population{' '}
-                    {family.population_hash.slice(0, 12)}…
-                  </small>
-                </div>
-                <dl>
-                  <div>
-                    <dt>winner selection</dt>
-                    <dd>{String(family.selection_policy.best_result_selection)}</dd>
-                  </div>
-                  <div>
-                    <dt>independent replications</dt>
-                    <dd>
-                      {String(
-                        family.dependence_policy
-                          .correlated_specifications_are_independent_replications,
-                      )}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>evaluation</dt>
-                    <dd>{family.evaluation ? 'recorded' : 'not evaluated'}</dd>
-                  </div>
-                </dl>
-                {family.evaluation ? (
-                  <small>
-                    denominator {family.evaluation.summary.family_member_denominator} · failed{' '}
-                    {family.evaluation.summary.failed_member_ids.length} · unavailable{' '}
-                    {family.evaluation.summary.unavailable_member_ids.length} · winner selected no
-                  </small>
-                ) : null}
-              </div>
-            )
-          })}
-        </article>
-
-        <article className="recovery-wide">
-          <h2>Recovery reports</h2>
-          {reportItems.filter((report) => report.report_kind !== 'recovery_contract').length === 0
-            ? <p>Запусков пока нет.</p>
-            : null}
-          {reportItems.filter((report) => report.report_kind !== 'recovery_contract').map((report) => (
-            <div className="recovery-report" key={report.id}>
-              <div>
-                <strong>{engineNames[report.engine] ?? report.engine}</strong>
-                <span>{report.manifest_role} · {report.evidence_status}</span>
-                <small>report {report.id.slice(0, 8)} · {report.content_hash.slice(0, 12)}…</small>
-              </div>
-              <dl>
-                {metricRows(report).map(([key, value]) => (
-                  <div key={key}>
-                    <dt>{key}</dt>
-                    <dd>{formatMetric(value)}</dd>
-                  </div>
-                ))}
-              </dl>
-              <small>
-                production gate updated:{' '}
-                {report.interpretation_scope.scientific_fit_gate_updated === true ? 'yes' : 'no'}
-              </small>
-            </div>
-          ))}
-        </article>
-      </section>
-
-      <ArtifactDetails
-        title="Полный технический результат лаборатории"
+      <MethodTrust
         value={{
-          templates: templateItems,
-          reports: reportItems,
-          specification_families: familyItems,
+          templates: templates.data,
+          reports: reports.data,
+          specification_families: families.data,
         }}
+        run={
+          results.length
+            ? { text: `Прогонов: ${results.length}`, done: true }
+            : { text: 'Прогонов нет', done: false }
+        }
+        limits={[
+          'Отчёта о валидности для лаборатории нет.',
+          passed.length
+            ? `Контрольную проверку прошли: ${[...new Set(passed.map((report) => engineRu(report.engine)))].join(', ')}.`
+            : 'Ни один метод пока не прошёл контрольную проверку.',
+        ]}
+        tech={[
+          ...families.data.map(
+            (family): [string, string] => [
+              `${family.family_key}@${family.family_version}`,
+              `${family.manifest_role}, вариантов ${family.members.length} из ${family.budget}, выбор лучшего: ${String(family.selection_policy.best_result_selection)}, популяция ${family.population_hash.slice(0, 12)}`,
+            ],
+          ),
+          ...reports.data.map(
+            (report): [string, string] => [
+              `Отчёт ${report.id.slice(0, 8)}`,
+              `${report.engine}, ${report.evidence_status}, ${report.content_hash.slice(0, 12)}`,
+            ],
+          ),
+        ]}
       />
-    </main>
+    </MethodPage>
   )
 }

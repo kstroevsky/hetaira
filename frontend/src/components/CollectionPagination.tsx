@@ -4,6 +4,7 @@ export function CollectionPagination({
   label,
   pagination,
 }: {
+  /** What is being paged, in Russian: «записи реестра». */
   label: string
   pagination: Pick<
     PagedItems<unknown>,
@@ -13,26 +14,25 @@ export function CollectionPagination({
   if (pagination.pageCount <= 1) return null
 
   return (
-    <nav className="collection-pagination" aria-label={`${label} pagination`}>
+    <nav className="collection-pagination" aria-label={`Страницы: ${label}`}>
       <button
-        aria-label={`Previous ${label} page`}
+        className="vw-btn sm"
         disabled={pagination.page === 0}
         onClick={() => pagination.setPage(pagination.page - 1)}
         type="button"
       >
-        ← Назад
+        Назад
       </button>
-      <span>
-        {pagination.start + 1}–{pagination.end} / {pagination.total} · страница{' '}
-        {pagination.page + 1}/{pagination.pageCount}
+      <span aria-live="polite">
+        {pagination.start + 1}–{pagination.end} из {pagination.total}
       </span>
       <button
-        aria-label={`Next ${label} page`}
+        className="vw-btn sm"
         disabled={pagination.page + 1 >= pagination.pageCount}
         onClick={() => pagination.setPage(pagination.page + 1)}
         type="button"
       >
-        Дальше →
+        Дальше
       </button>
     </nav>
   )

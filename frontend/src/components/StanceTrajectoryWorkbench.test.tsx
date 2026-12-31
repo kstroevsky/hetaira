@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { makeValidityReport } from '../test/validity'
+import { techValue } from '../test/tech'
 import { StanceTrajectoryWorkbench } from './StanceTrajectoryWorkbench'
 
 afterEach(() => {
@@ -129,29 +130,40 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
 
   const { onOpenEvidence } = renderWorkbench()
 
-  expect(await screen.findByText(/agreement edges unavailable/i)).toBeVisible()
-  expect(screen.getByText(/observed endpoint difference/i)).toBeVisible()
-  expect(screen.getByText(/carry-forward no/i)).toBeVisible()
-  expect(screen.getByText(/uncertainty PROVISIONAL \/ RESOLVED → DISPUTED \/ DISPUTED/i)).toBeVisible()
-  expect(screen.getByText(/shared target · OUTSIDE_OR_UNDECLARED_TIME_SUPPORT · SIGNED_COMPARABLE/i)).toBeVisible()
-  expect(screen.getByText('observed unsigned')).toBeVisible()
-  expect(screen.getByText(/Анна support ↔ Борис oppose · gap 180s/i)).toBeVisible()
-  expect(screen.getByText(/ABSTAIN · DISPUTED/i)).toBeVisible()
-  expect(screen.getByText(/weight 0.5/i)).toBeVisible()
-  expect(screen.getByText(/attributed to Анна; not speaker position/i)).toBeVisible()
-  expect(screen.getByText(/coalition: GATED/i)).toBeVisible()
-  expect(screen.getByText(/persuasion: GATED/i)).toBeVisible()
+  expect(await screen.findByText('Согласие пар пока не считается')).toBeVisible()
+  expect(screen.getByText('Повторные высказывания об одном: 1')).toBeVisible()
+  const change = screen.getByText('За → против').closest('li')!
+  expect(change).toHaveTextContent(/через 4 мин/)
+  expect(change).toHaveTextContent(
+    /Первая позиция: предварительно\. Вторая: оспорено\. Перенос вперёд не применялся/,
+  )
+  expect(
+    screen.getByRole('row', { name: 'План готов Анна: за Борис: против 3 мин правило не задано' }),
+  ).toBeVisible()
+  expect(screen.getByText('Без знака')).toBeVisible()
+  const unclear = screen.getByText('Согласен, это важно.').closest('li')!
+  expect(unclear).toHaveTextContent(/0,5 План готов/)
+  expect(screen.getByText('передаёт слова: Анна, не своя позиция')).toBeVisible()
+  expect(screen.getByText('Коалиции и убеждение не выводятся.')).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Коалиции')).toBe('GATED')
+  expect(techValue('Убеждение')).toBe('GATED')
+  expect(techValue('Перенос вперёд')).toBe('NONE')
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: /Открыть source evidence: message-s1/i }))
-  fireEvent.click(screen.getByRole('button', { name: /Открыть source evidence: message-epistemic/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Первая реплика' }))
+  fireEvent.click(
+    within(screen.getByRole('row', { name: /считает верным/ })).getByRole('button', {
+      name: 'Открыть реплику',
+    }),
+  )
   expect(onOpenEvidence).toHaveBeenCalledWith('message-s1')
   expect(onOpenEvidence).toHaveBeenCalledWith('message-epistemic')
 
-  fireEvent.change(screen.getByLabelText(/maximum stance observation gap/i), {
-    target: { value: '900' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: /build explicit specification/i }))
+  const build = screen.getByRole('button', { name: 'Построить с этим правилом' })
+  expect(build).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Наибольший разрыв, секунд'), { target: { value: '900' } })
+  fireEvent.click(build)
 
   await waitFor(() => {
     expect(requests.some(({ url }) => url.endsWith('/stance-trajectory-runs'))).toBe(true)

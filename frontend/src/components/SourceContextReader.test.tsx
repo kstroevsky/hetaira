@@ -290,7 +290,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
       'Исходный вопрос до правки.',
     )
     expect(screen.getByText('Следующая реплика соседа.')).toBeVisible()
-    expect(screen.getByText('ID: 204')).toBeVisible()
+    expect(screen.getByRole('heading', { name: /Разбор реплики № 204/ })).toBeVisible()
 
     // Verified snapshot-scoped API routes were invoked with exact revision & span hash.
     expect(
@@ -423,7 +423,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
     expect(await screen.findByText(/некорректные координаты фрагмента/)).toBeVisible()
     expect(sourceCalls).toBe(0)
     expect(screen.queryByText('Микроскоп S2 (актуальная ревизия)')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Скопировать точную ссылку' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Копировать ссылку' })).toBeDisabled()
 
     // 2. Shared candidate-set link displays notice instead of misleading per-link review buttons.
     act(() => {
@@ -611,7 +611,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
     )
   })
 
-  it('opens scoped context when clicking "Показать в контексте" inside AnalysisMicroscope', async () => {
+  it('opens scoped context when clicking "В контексте" inside AnalysisMicroscope', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -645,7 +645,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
 
     renderApp()
     fireEvent.click(await screen.findByRole('button', { name: 'Корпусы' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Показать в контексте' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'В контексте' }))
     expect(await screen.findByLabelText('Точный источник и контекст')).toBeVisible()
     expect(window.location.search).toContain('snapshot=snap-latest2')
     expect(window.location.search).toContain('message=m1')
@@ -1044,7 +1044,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
         requestedMicroscopeUrls.some((u) => u.includes('/snapshots/snap-old1111/messages/m204/microscope')),
       ).toBe(true),
     )
-    expect(screen.queryByLabelText('Микроскоп анализа')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Разбор реплики')).not.toBeInTheDocument()
 
     resolveSource(
       new Response(JSON.stringify({ detail: 'span_hash does not match requested slice' }), {
@@ -1052,7 +1052,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
       }),
     )
     expect(await screen.findByText(/span_hash does not match/)).toBeVisible()
-    expect(screen.queryByLabelText('Микроскоп анализа')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Разбор реплики')).not.toBeInTheDocument()
     expect(
       screen.queryByText(/Загружаем микроскоп закреплённого снимка/),
     ).not.toBeInTheDocument()
@@ -1084,10 +1084,10 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
       )
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    const micro = await screen.findByLabelText('Микроскоп анализа')
+    const micro = await screen.findByLabelText('Разбор реплики')
     expect(micro).toBeVisible()
     expect(screen.queryByText(/c1-query/)).not.toBeInTheDocument()
-    const mark = micro.querySelector('mark.highlight')
+    const mark = micro.querySelector('mark.cs-mark')
     expect(mark?.textContent).toBe('a')
     expect(
       requestedMicroscopeUrls.some((u) => u.includes('rev-c1-unrelated')),
@@ -1118,7 +1118,7 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
       )
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    await waitFor(() => expect(screen.getByLabelText('Микроскоп анализа')).toBeVisible())
+    await waitFor(() => expect(screen.getByLabelText('Разбор реплики')).toBeVisible())
     expect(
       requestedMicroscopeUrls.some((u) => u.includes('rev-stale-search-selection')),
     ).toBe(false)

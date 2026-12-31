@@ -9,30 +9,118 @@ import {
   fetchOutcomeRuns,
   fetchOutcomes,
 } from '../api/client'
-import type { OutcomeObject } from '../api/types'
+import type { OutcomeEvent, OutcomeObject } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
-import { ArtifactDetails } from './ArtifactDetails'
 import { CollectionPagination } from './CollectionPagination'
-import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
-import { SourceEvidenceButton } from './SourceEvidenceButton'
+import { usePagedItems } from './pagedCollection'
+import { RunPicker, SourceQuote } from './ui/DomainKit'
+import { countRu, dateTimeRu, intRu } from './ui/formatRu'
+import {
+  Fold,
+  MethodEmpty,
+  MethodError,
+  MethodFigure,
+  MethodLoading,
+  MethodPage,
+  MethodTrust,
+  RunButton,
+} from './ui/MethodFrame'
+import { availabilityRu, hindsightRu, OUTCOME_KINDS, outcomeStateRu } from './ui/methodLabels'
+import { revealCard } from './ui/revealCard'
 
-function formatTime(value: string) {
-  return new Date(value).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
-}
+const LABEL = 'Исходы'
+const SQUARES_SHOWN = 120
 
-function endpointLabel(item: OutcomeObject) {
-  const endpoint = item.endpoint
-  const text = endpoint.text
-  if (typeof text === 'string' && text) return text
-  const kind = endpoint.kind
-  return typeof kind === 'string' ? kind : item.source.exact_text
+const GOALS: Record<string, string> = {
+  brainstorming: 'Придумать варианты',
+  decision: 'Принять решение',
+  learning: 'Разобраться',
+  negotiation: 'Договориться',
+  planning: 'Спланировать',
+  social_bonding: 'Пообщаться',
+  support: 'Поддержать',
+  technical_debugging: 'Найти ошибку',
 }
+const REVIEW: Record<string, string> = {
+  PROVISIONAL: 'не проверено',
+  CONFIRMED: 'подтверждено',
+  DISPUTED: 'спорно',
+  REJECTED: 'отклонено',
+  ABSTAIN: 'воздержались',
+}
+const goalRu = (code: string) => GOALS[code] ?? code
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 function localTimeToIso(value: string) {
   if (!value) return undefined
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
+}
+
+/** What is known about one outcome, in a few words. */
+function stateOf(item: OutcomeObject): string {
+  const seen = item.reviewed_outcome_observation
+  if (seen.state === 'CONFLICTED')
+    return `записи спорят: ${(seen.tied_latest_confirmed_statuses ?? []).map(outcomeStateRu).join(' или ')}`
+  return item.accepted_status
+    ? `${outcomeStateRu(item.accepted_status)}, подтверждено`
+    : `${outcomeStateRu(item.candidate_status)}, не проверено`
+}
+
+const evidenceText = (item: Record<string, unknown>) =>
+  typeof item.text === 'string' ? item.text : String(item.kind ?? item.object_type ?? 'без описания')
+
+function Entry({
+  event,
+  onOpenEvidence,
+}: {
+  event: OutcomeEvent
+  onOpenEvidence: (messageId: string) => void
+}) {
+  const byRule = event.review.state === 'PROVISIONAL'
+  return (
+    <li>
+      <span className={`oc-n${event.review.state === 'CONFIRMED' ? ' done' : ''}`}>{event.sequence}</span>
+      <div>
+        <b>{capital(outcomeStateRu(event.status))}</b>
+        <span className="ov-note">
+          {' '}
+          {REVIEW[event.review.state ?? ''] ?? event.review.state ?? 'проверка неизвестна'}
+        </span>
+        <p className="ov-note">
+          {dateTimeRu(event.occurred_at)}.{' '}
+          {byRule ? 'Найдено правилом.' : `Записал человек${event.review.reviewer ? `: ${event.review.reviewer}` : ''}.`}{' '}
+          Добавлено {dateTimeRu(event.observed_at)}.
+          {event.availability && !event.availability.available_at
+            ? ` ${availabilityRu(event.availability)}.`
+            : ''}
+        </p>
+        {event.evidence.length && !byRule ? (
+          <p>Основание: {event.evidence.map(evidenceText).join('; ')}</p>
+        ) : null}
+        {event.alternatives.length ? (
+          <p>
+            Другие варианты:{' '}
+            {event.alternatives
+              .map((item) =>
+                typeof item.status === 'string' ? outcomeStateRu(item.status) : evidenceText(item),
+              )
+              .join(', ')}
+          </p>
+        ) : null}
+        {event.source_message_id && !byRule ? (
+          <button
+            type="button"
+            className="ov-link"
+            onClick={() => onOpenEvidence(event.source_message_id as string)}
+          >
+            Открыть реплику
+          </button>
+        ) : null}
+      </div>
+    </li>
+  )
 }
 
 export function OutcomeWorkbench(props: {
@@ -51,6 +139,7 @@ function OutcomeWorkbenchInner({
 }) {
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
+  const cardRef = useRef<HTMLElement>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -70,9 +159,6 @@ function OutcomeWorkbenchInner({
   const [eventEvidence, setEventEvidence] = useState('')
   const [goal, setGoal] = useState('planning')
   const [goalAction, setGoalAction] = useState<'ADD' | 'END'>('ADD')
-  const [goalBasis, setGoalBasis] = useState<'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'>(
-    'HUMAN_DECLARED',
-  )
   const [manualObjectType, setManualObjectType] = useState<OutcomeObject['object_type']>('DECISION')
   const [manualReviewer, setManualReviewer] = useState('')
   const [manualRevisionId, setManualRevisionId] = useState('')
@@ -121,7 +207,7 @@ function OutcomeWorkbenchInner({
     () => artifact?.episode_goals.filter((item) => item.episode_id === selectedObject?.episode_id) ?? [],
     [artifact?.episode_goals, selectedObject?.episode_id],
   )
-  const objectPage = usePagedItems(artifact?.objects ?? [])
+  const objectPage = usePagedItems(artifact?.objects ?? [], 10)
   const eventPage = usePagedItems(selectedObject?.events ?? [])
   const episodeGoalPage = usePagedItems(selectedEpisodeGoals)
 
@@ -134,14 +220,14 @@ function OutcomeWorkbenchInner({
       eventTimeText: string
       eventEvidenceText: string
     }) => {
-      if (!vars.status) throw new Error('Select an outcome and status')
+      if (!vars.status) throw new Error('Выберите исход и состояние')
       const occurredAt = localTimeToIso(vars.eventTimeText)
       const confirmingCandidate = vars.status === vars.outcomeObject.candidate_status
       if (!confirmingCandidate && !occurredAt) {
-        throw new Error('A transition needs an explicitly entered event time')
+        throw new Error('Для смены состояния укажите, когда это произошло')
       }
       if (!confirmingCandidate && vars.eventEvidenceText.trim() === '') {
-        throw new Error('A transition needs explicit review evidence')
+        throw new Error('Для смены состояния укажите, на что вы опираетесь')
       }
       await appendOutcomeEvent(vars.outcomeObject.id, {
         status: vars.status,
@@ -173,16 +259,12 @@ function OutcomeWorkbenchInner({
       episodeId: string
       goalValue: string
       action: 'ADD' | 'END'
-      basis: 'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'
       reviewerName: string
     }) => {
-      if (vars.basis === 'PROVISIONALLY_INFERRED') {
-        throw new Error('Provisional inferred goals require producer evidence and are API-only')
-      }
       await appendEpisodeGoal(vars.episodeId, {
         goal: vars.goalValue,
         action: vars.action,
-        basis: vars.basis,
+        basis: 'HUMAN_DECLARED',
         reviewer: vars.reviewerName.trim(),
       })
       return vars
@@ -211,18 +293,18 @@ function OutcomeWorkbenchInner({
     }) => {
       const startTrim = vars.startText.trim()
       const endTrim = vars.endText.trim()
-      if (!vars.revisionId.trim()) throw new Error('Укажите source_revision_id')
-      if (!vars.reviewerName.trim()) throw new Error('Укажите имя ревьюера')
+      if (!vars.revisionId.trim()) throw new Error('Укажите версию реплики')
+      if (!vars.reviewerName.trim()) throw new Error('Укажите, кто записывает')
       if (vars.objectType !== 'QUESTION' && !vars.propositionId.trim()) {
-        throw new Error('Для не-QUESTION объекта исхода требуется proposition_id')
+        throw new Error('Для всего, кроме вопроса, укажите идентификатор утверждения')
       }
       if (!/^\d+$/.test(startTrim) || !/^\d+$/.test(endTrim)) {
-        throw new Error('Укажите корректный диапазон кодовых точек (end > start >= 0)')
+        throw new Error('Конец фрагмента должен быть больше начала, начало не меньше нуля')
       }
       const start = Number.parseInt(startTrim, 10)
       const end = Number.parseInt(endTrim, 10)
       if (start < 0 || end <= start) {
-        throw new Error('Укажите корректный диапазон кодовых точек (end > start >= 0)')
+        throw new Error('Конец фрагмента должен быть больше начала, начало не меньше нуля')
       }
       const data = await createOutcomeObject(vars.corpusId, {
         run_id: vars.runId,
@@ -253,567 +335,525 @@ function OutcomeWorkbenchInner({
     },
   })
 
-  const availableRuns = runsQuery.data ?? []
-
-  if (outcomeQuery.isLoading) {
-    return <main className="outcome-workbench"><p>Загружаем outcome history…</p></main>
+  const runs = runsQuery.data ?? []
+  const selectRun = (id: string) => {
+    setSelectedRunId(id)
+    setSelectedObjectState({ runId: id, objectId: '' })
+    createObjectMutation.reset()
   }
 
-  if (outcomeQuery.error || !artifact) {
-    const showEmptyRunSelector = availableRuns.length > 0 || Boolean(selectedRunId)
-    const missingSelectedInList = Boolean(
-      selectedRunId && !availableRuns.some((item) => item.id === selectedRunId),
-    )
+  if (outcomeQuery.isLoading) return <MethodLoading label={LABEL}>Загружаем исходы…</MethodLoading>
+  if (outcomeQuery.error || !artifact)
     return (
-      <main className="outcome-workbench outcome-empty">
-        <header>
-          <div>
-            <span>DOM-03 · EXPLICIT OUTCOMES</span>
-            <h1>Исходы и цели эпизодов</h1>
-            <p>
-              {selectedRunId
-                ? 'Выбранный исторический запуск недоступен.'
-                : 'Запуска ещё нет. Детерминированные правила создают только кандидатов; terminal outcome state появляется только после явного review evidence.'}
-            </p>
-          </div>
-          <MethodTip tip="outcomes" />
-        </header>
+      <MethodEmpty
+        label={LABEL}
+        title={selectedRunId ? 'Этот расчёт недоступен' : 'Исходы ещё не собирали'}
+        text="Найдёт вопросы, предложения и споры. Закрыть их сможет только человек, со ссылкой на реплику."
+        kind="outcomes"
+        caption="Каждая строка — путь одного вопроса, предложения или решения."
+        action={
+          <RunButton
+            primary
+            pending={buildMutation.isPending}
+            onRun={() => buildMutation.mutate({ corpusId })}
+          >
+            Найти кандидатов
+          </RunButton>
+        }
+      >
+        <MethodError error={buildMutation.error} />
         {outcomeQuery.error &&
         (selectedRunId || !/not found|has not been built/i.test(String(outcomeQuery.error))) ? (
-          <p role="alert">{String(outcomeQuery.error)}</p>
+          <p className="mt-error" role="alert">
+            {outcomeQuery.error.message}
+          </p>
         ) : null}
-        {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
-        {showEmptyRunSelector ? (
-          <label>
-            Запуск outcome-events
-            <select
-              aria-label="Запуск outcome-events"
-              value={selectedRunId}
-              onChange={(event) => {
-                const nextRunId = event.target.value
-                setSelectedRunId(nextRunId)
-                setSelectedObjectState({ runId: nextRunId, objectId: '' })
-              }}
-            >
-              <option value="">Последний снимок (не построен)</option>
-              {missingSelectedInList ? (
-                <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
-              ) : null}
-              {availableRuns.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {selectedRunId ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRunId('')
-              setSelectedObjectState({ runId: '', objectId: '' })
-            }}
-          >
-            Вернуться к последнему запуску
-          </button>
-        ) : null}
+        <RunPicker
+          runs={runs}
+          current={null}
+          selected={selectedRunId}
+          onSelect={selectRun}
+          error={runsQuery.error}
+        />
         <AnalysisPreflight corpusId={corpusId} runType="outcome-events" />
-        <button
-          disabled={buildMutation.isPending}
-          onClick={() => buildMutation.mutate({ corpusId })}
-          type="button"
-        >
-          {buildMutation.isPending ? 'Строим…' : 'Построить outcome candidates'}
-        </button>
-        {buildMutation.error ? <p role="alert">{String(buildMutation.error)}</p> : null}
-      </main>
+      </MethodEmpty>
     )
-  }
 
-  const activeGoals = selectedObject
-    ? artifact.active_episode_goals[selectedObject.episode_id] ?? {
-        human_declared: [],
-        provisionally_inferred: [],
-      }
-    : { human_declared: [], provisionally_inferred: [] }
-  const validityReasons = artifact.validity_report.unavailable_reasons ?? []
-  const currentRunMissingFromList = !availableRuns.some((item) => item.id === artifact.run.id)
-  const showActiveRunSelector =
-    availableRuns.length > 1 ||
-    (availableRuns.length >= 1 && currentRunMissingFromList) ||
-    Boolean(selectedRunId)
+  const objects = artifact.objects
+  const confirmed = objects.filter((item) => item.accepted_status).length
+  const squares = Math.min(objects.length, SQUARES_SHOWN)
+  const filled = objects.length ? Math.round((confirmed / objects.length) * squares) : 0
+  const nameOf = (id: string) =>
+    artifact.participants.find((item) => item.id === id)?.display_name
+  const author = selectedObject?.participants.find((item) => item.role === 'AUTHOR')
+  const observation = selectedObject?.reviewed_outcome_observation
+  const isChange = Boolean(selectedObject) && effectiveStatus !== selectedObject?.candidate_status
+  const activeGoals = (selectedObject && artifact.active_episode_goals[selectedObject.episode_id]) || {
+    human_declared: [],
+    provisionally_inferred: [],
+  }
+  const goalCount = activeGoals.human_declared.length + activeGoals.provisionally_inferred.length
+  const manualStates = artifact.outcome_vocabulary[manualObjectType] ?? []
+  const manualState = manualStates.includes(manualInitialStatus)
+    ? manualInitialStatus
+    : (manualStates[0] ?? 'reached')
+  const recorder = manualReviewer.trim() || reviewer.trim()
+  const manifest = artifact.consumption_manifest
 
   return (
-    <main className="outcome-workbench">
-      <header>
-        <div>
-          <span>DOM-03 · {artifact.analysis_version}</span>
-          <h1>Исходы и цели эпизодов</h1>
-          <p>
-            Candidate state и accepted state показаны отдельно. Reply, silence, ANSWERS/ACCEPTS и
-            topic change не закрывают вопрос, предложение или commitment автоматически.
-          </p>
-        </div>
-        <MethodTip tip="outcomes" />
-      </header>
-
-      <section className="outcome-contract" aria-label="Outcome contract">
-        <strong>Evidence boundary</strong>
-        <span>segmentation {artifact.dependencies.segmentation_run_id.slice(0, 8)}…</span>
-        <span>identity {artifact.dependencies.semantic_identity_state_hash.slice(0, 12)}…</span>
-        <span>objects {artifact.objects.length}</span>
-        <span>accepted only by explicit review</span>
-        {artifact.state_ordering_policy ? (
-          <span>ordering: {artifact.state_ordering_policy}</span>
-        ) : null}
-        {artifact.temporal_scope ? (
-          <span>
-            availability: {artifact.temporal_scope.availability_status ?? 'UNKNOWN'} ·{' '}
-            {artifact.temporal_scope.predictive_eligible ? 'predictive' : 'retrospective only'}
-            {artifact.temporal_scope.unknown_reasons?.length
-              ? ` (${artifact.temporal_scope.unknown_reasons.join(', ')})`
-              : ''}
-          </span>
-        ) : null}
-        {artifact.consumption_manifest ? (
-          <span>
-            state hash: {artifact.consumption_manifest.content_hash.slice(0, 12)}… (
-            {artifact.consumption_manifest.event_count} events ·{' '}
-            {artifact.consumption_manifest.episode_goal_count} goals)
-          </span>
-        ) : null}
-        {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
-        {showActiveRunSelector ? (
+    <MethodPage
+      label={LABEL}
+      title="Исходы"
+      lead="Чем закончились вопросы, предложения и споры. Закрыть их может только человек, со ссылкой на реплику."
+    >
+      <RunPicker
+        runs={runs}
+        current={artifact.run}
+        selected={selectedRunId}
+        onSelect={selectRun}
+        error={runsQuery.error}
+      />
+      <MethodFigure
+        title={
           <>
-            <label>
-              Запуск outcome-events
-              <select
-                aria-label="Запуск outcome-events"
-                value={selectedRunId || artifact.run.id}
-                onChange={(event) => {
-                  const nextRunId = event.target.value
-                  setSelectedRunId(nextRunId)
-                  setSelectedObjectState({ runId: nextRunId, objectId: '' })
-                  createObjectMutation.reset()
-                }}
-              >
-                {currentRunMissingFromList ? (
-                  <option value={artifact.run.id}>
-                    {artifact.run.id.slice(0, 8)} · снимок {artifact.run.snapshot_id.slice(0, 8)} · текущий
-                  </option>
-                ) : null}
-                {availableRuns.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {selectedRunId ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedRunId('')
-                  setSelectedObjectState({ runId: '', objectId: '' })
-                  createObjectMutation.reset()
-                }}
-              >
-                К последнему снимку
-              </button>
-            ) : null}
+            {objects.length
+              ? `${countRu(objects.length, 'кандидат', 'кандидата', 'кандидатов')}, ${
+                  confirmed ? `подтверждено ${intRu(confirmed)}` : 'ни одного подтверждённого исхода'
+                }`
+              : 'Правила не нашли ни одного кандидата'}{' '}
+            <MethodTip tip="outcomes" />
           </>
-        ) : null}
-      </section>
-
-      <div className="outcome-grid">
-        <section aria-label="Outcome objects">
-          <div className="outcome-section-title">
-            <div><span>SOURCE-LINKED OBJECTS</span><h2>Questions / proposals / decisions</h2></div>
-            <small>{artifact.objects.length} objects</small>
-          </div>
-          <div className="outcome-list">
-            {objectPage.items.map((item) => (
-              <button
-                className={item.id === selectedObject?.id ? 'selected' : ''}
-                key={item.id}
-                onClick={() => {
-                  setSelectedObjectState({ runId: selectedRunId, objectId: item.id })
-                  setEventStatus('')
-                  setEventTime('')
-                }}
-                type="button"
-              >
-                <strong>{item.object_type}</strong>
-                <span>{item.source.exact_text}</span>
-                <small>
-                  candidate {item.candidate_status ?? 'none'} · accepted {item.accepted_status ?? 'none'} ·{' '}
-                  observation {item.reviewed_outcome_observation.state}
-                  {item.reviewed_outcome_observation.state === 'CONFLICTED' &&
-                  item.reviewed_outcome_observation.tied_latest_confirmed_statuses?.length
-                    ? ` (${item.reviewed_outcome_observation.tied_latest_confirmed_statuses.join(' / ')})`
-                    : ''}
-                  {item.availability ? ` · availability ${item.availability.availability_status}` : ''}
-                </small>
-              </button>
-            ))}
-          </div>
-          <CollectionPagination label="outcome objects" pagination={objectPage} />
-        </section>
-
-        <section aria-label="Outcome event history">
-          <div className="outcome-section-title">
-            <div><span>APPEND-ONLY HISTORY</span><h2>{selectedObject?.object_type ?? 'Outcome'}</h2></div>
-            <small>{selectedObject?.events.length ?? 0} events</small>
-          </div>
-          {selectedObject ? (
-            <>
-              <div className="outcome-endpoint">
-                <strong>{endpointLabel(selectedObject)}</strong>
-                <span>episode {selectedObject.episode_id.slice(0, 8)}…</span>
-                <small>{selectedObject.discovery_basis} · exact source hash {selectedObject.source.exact_text_hash.slice(0, 12)}…</small>
-                {selectedObject.availability ? (
-                  <small>
-                    object availability {selectedObject.availability.availability_status}
-                    {selectedObject.availability.available_at
-                      ? ` · ${formatTime(selectedObject.availability.available_at)}`
-                      : selectedObject.availability.reason
-                        ? ` · ${selectedObject.availability.reason}`
-                        : ''}
-                  </small>
-                ) : null}
-                {selectedObject.reviewed_outcome_observation.state === 'CONFLICTED' ? (
-                  <p role="status">
-                    CONFLICTED: совпадающая временная метка подтверждённых статусов (
-                    {(selectedObject.reviewed_outcome_observation.tied_latest_confirmed_statuses ?? []).join(' / ')}
-                    )
-                    {selectedObject.reviewed_outcome_observation.tied_latest_confirmed_event_ids?.length
-                      ? ` · events: ${selectedObject.reviewed_outcome_observation.tied_latest_confirmed_event_ids.join(', ')}`
-                      : ''}
-                  </p>
-                ) : null}
-                <SourceEvidenceButton
-                  messageId={selectedObject.source.message_id}
-                  revisionId={selectedObject.source.revision_id}
-                  onOpenEvidence={onOpenEvidence}
-                />
-              </div>
-              <div className="outcome-history">
-                {eventPage.items.map((event) => (
-                  <article key={event.id}>
-                    <strong>#{event.sequence} · {event.status}</strong>
-                    <span>
-                      {event.review.state ?? 'UNKNOWN'} · occurred {formatTime(event.occurred_at)} ·{' '}
-                      observed {formatTime(event.observed_at)}
-                    </span>
-                    <small>{event.producer}</small>
-                    {event.availability ? (
-                      <small>
-                        availability {event.availability.availability_status}
-                        {event.availability.available_at
-                          ? ` · ${formatTime(event.availability.available_at)}`
-                          : event.availability.reason
-                            ? ` · ${event.availability.reason}`
-                            : ''}
-                      </small>
-                    ) : null}
-                    <small>
-                      {event.source_revision_id
-                        ? `source revision ${event.source_revision_id.slice(0, 8)}…`
-                        : `explicit evidence items ${event.evidence.length}`}
-                    </small>
-                    {event.evidence.length ? (
-                      <small>evidence: {JSON.stringify(event.evidence)}</small>
-                    ) : null}
-                    {event.alternatives.length ? (
-                      <small>alternatives: {JSON.stringify(event.alternatives)}</small>
-                    ) : null}
-                    {event.source_message_id ? (
-                      <SourceEvidenceButton
-                        messageId={event.source_message_id}
-                        revisionId={event.source_revision_id}
-                        onOpenEvidence={onOpenEvidence}
-                      />
-                    ) : null}
-                  </article>
-                ))}
-              </div>
-              <CollectionPagination label="outcome event history" pagination={eventPage} />
-            </>
-          ) : null}
-        </section>
-      </div>
-
-      {selectedObject ? (
-        <section aria-label="Human outcome review" className="outcome-review">
-          <div className="outcome-section-title">
-            <div><span>HUMAN REVIEW</span><h2>Append evidence-bearing state</h2></div>
-          </div>
-          <div className="outcome-controls">
-            <label>
-              Reviewer
-              <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} />
-            </label>
-            <label>
-              Status
-              <select value={effectiveStatus} onChange={(event) => setEventStatus(event.target.value)}>
-                {allowedStatuses.map((status) => <option key={status}>{status}</option>)}
-              </select>
-            </label>
-            <label>
-              Transition event time (explicit when status changes)
-              <input
-                aria-label="Outcome event time"
-                type="datetime-local"
-                value={eventTime}
-                onChange={(event) => setEventTime(event.target.value)}
-              />
-            </label>
-            <label>
-              Evidence note (required when status changes)
-              <textarea
-                aria-label="Outcome event evidence"
-                value={eventEvidence}
-                onChange={(event) => setEventEvidence(event.target.value)}
-              />
-            </label>
-            <button
-              disabled={eventMutation.isPending || reviewer.trim() === ''}
-              onClick={() =>
-                eventMutation.mutate({
-                  corpusId,
-                  outcomeObject: selectedObject,
-                  status: effectiveStatus,
-                  reviewerName: reviewer,
-                  eventTimeText: eventTime,
-                  eventEvidenceText: eventEvidence,
-                })
-              }
-              type="button"
-            >
-              Append reviewed event
-            </button>
-          </div>
-          {eventMutation.error ? <p>{String(eventMutation.error)}</p> : null}
-        </section>
-      ) : null}
-
-      {selectedObject ? (
-        <section aria-label="Episode goals" className="outcome-goals">
-          <div className="outcome-section-title">
-            <div><span>EPISODE GOALS</span><h2>Multiple goals and changes</h2></div>
-          </div>
-          <div className="outcome-goal-state">
-            <span>human: {activeGoals.human_declared.join(', ') || 'none'}</span>
-            <span>provisional: {activeGoals.provisionally_inferred.join(', ') || 'none'}</span>
-          </div>
-          <div className="outcome-controls">
-            <label>
-              Goal
-              <select value={goal} onChange={(event) => setGoal(event.target.value)}>
-                {artifact.episode_goal_vocabulary.map((value) => <option key={value}>{value}</option>)}
-              </select>
-            </label>
-            <label>
-              Change
-              <select value={goalAction} onChange={(event) => setGoalAction(event.target.value as 'ADD' | 'END')}>
-                <option value="ADD">ADD</option>
-                <option value="END">END</option>
-              </select>
-            </label>
-            <label>
-              Basis
-              <select
-                value={goalBasis}
-                onChange={(event) => setGoalBasis(event.target.value as typeof goalBasis)}
-              >
-                <option value="HUMAN_DECLARED">HUMAN_DECLARED</option>
-                <option value="PROVISIONALLY_INFERRED">PROVISIONALLY_INFERRED</option>
-              </select>
-            </label>
-            <button
-              disabled={goalMutation.isPending || reviewer.trim() === '' || goalBasis !== 'HUMAN_DECLARED'}
-              onClick={() =>
-                goalMutation.mutate({
-                  corpusId,
-                  episodeId: selectedObject.episode_id,
-                  goalValue: goal,
-                  action: goalAction,
-                  basis: goalBasis,
-                  reviewerName: reviewer,
-                })
-              }
-              type="button"
-            >
-              Append goal change
-            </button>
-          </div>
-          <div className="outcome-history">
-            {episodeGoalPage.items.map((item) => (
-                <article key={item.id}>
-                  <strong>#{item.sequence} · {item.action} {item.goal}</strong>
-                  <span>{item.basis}</span>
-                  <small>{formatTime(item.occurred_at)}</small>
-                  {item.availability ? (
-                    <small>
-                      availability {item.availability.availability_status}
-                      {item.availability.available_at
-                        ? ` · ${formatTime(item.availability.available_at)}`
-                        : item.availability.reason
-                          ? ` · ${item.availability.reason}`
-                          : ''}
-                    </small>
-                  ) : null}
-                </article>
-              ))}
-          </div>
-          <CollectionPagination label="episode goal history" pagination={episodeGoalPage} />
-        </section>
-      ) : null}
-
-      <section aria-label="Создать объект исхода" className="outcome-review">
-        <div className="outcome-section-title">
+        }
+      >
+        <div className="vw-two">
           <div>
-            <span>MANUAL OUTCOME OBJECT</span>
-            <h2>Создать решение или объект исхода (Decision)</h2>
+            <div className="lab-units" aria-hidden="true">
+              {Array.from({ length: squares }, (_, index) => (
+                <i key={index} className={index < filled ? 'accent' : 'empty'} />
+              ))}
+            </div>
+            <p className="ov-note oc-key">
+              Контур — найдено правилами. Заливка — подтвердил человек.
+              {objects.length > squares ? ` Один квадрат — примерно ${intRu(objects.length / squares)}.` : ''}
+            </p>
           </div>
+          <ul className="oc-not">
+            {(
+              [
+                ['Ответили', 'решено'],
+                ['Замолчали', 'согласились'],
+                ['Сменили тему', 'закрыли вопрос'],
+              ] as const
+            ).map(([left, right]) => (
+              <li key={left}>
+                <b>{left}</b>
+                <svg width="34" height="22" viewBox="0 0 34 22" role="img" aria-label="не значит">
+                  <path
+                    d="M4 7h26M4 15h26M24 1 10 21"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{right}</span>
+              </li>
+            ))}
+          </ul>
         </div>
-        <div className="outcome-controls">
-          <label>
-            Тип объекта исхода
-            <select
-              aria-label="Тип объекта исхода"
-              value={manualObjectType}
-              onChange={(event) => {
-                const nextType = event.target.value as OutcomeObject['object_type']
-                setManualObjectType(nextType)
-                const nextStatuses = artifact.outcome_vocabulary[nextType] ?? []
-                if (nextStatuses[0]) setManualInitialStatus(nextStatuses[0])
+      </MethodFigure>
+
+      {selectedObject && observation ? (
+        <div className="vw-two id-two">
+          <section className="ov-sec" aria-label="Кандидаты">
+            <h2>Кандидаты</h2>
+            <div className="vw-picks">
+              {objectPage.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={item.id === selectedObject.id}
+                  onClick={() => {
+                    setSelectedObjectState({ runId: selectedRunId, objectId: item.id })
+                    setEventStatus('')
+                    setEventTime('')
+                    eventMutation.reset()
+                    revealCard(cardRef.current)
+                  }}
+                >
+                  <span className="vw-pick-text oc-pick">
+                    <b>{OUTCOME_KINDS[item.object_type] ?? item.object_type}</b>
+                    <span>{item.source.exact_text}</span>
+                    <small>{stateOf(item)}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <CollectionPagination label="кандидаты" pagination={objectPage} />
+          </section>
+
+          <section className="hx-fig" aria-label="Выбранный исход" ref={cardRef}>
+            <div className="vw-chips">
+              <span className="vw-chip acc">
+                {OUTCOME_KINDS[selectedObject.object_type] ?? selectedObject.object_type}
+              </span>
+              <span className={`vw-chip${selectedObject.accepted_status ? ' ok' : ' dash'}`}>
+                {capital(stateOf(selectedObject))}
+              </span>
+            </div>
+            <SourceQuote
+              name={author ? nameOf(author.participant_id) : undefined}
+              at={selectedObject.events.find((event) => event.source_message_id)?.occurred_at}
+              text={selectedObject.source.exact_text}
+              messageId={selectedObject.source.message_id}
+              onOpenEvidence={onOpenEvidence}
+            />
+            {observation.state === 'CONFLICTED' ? (
+              <p role="status">
+                <span className="vw-chip warn">Записи спорят</span> На одно и то же время
+                подтверждены разные состояния:{' '}
+                {(observation.tied_latest_confirmed_statuses ?? []).map(outcomeStateRu).join(' и ')}.
+                Чтобы снять спор, добавьте более позднюю запись.
+              </p>
+            ) : null}
+            {selectedObject.availability && !selectedObject.availability.available_at ? (
+              <p className="ov-note">{availabilityRu(selectedObject.availability)}.</p>
+            ) : null}
+            <h3>Записи только добавляются</h3>
+            <ol className="oc-log" aria-label="История исхода">
+              {eventPage.items.map((event) => (
+                <Entry key={event.id} event={event} onOpenEvidence={onOpenEvidence} />
+              ))}
+              <li>
+                <span className="oc-n add" aria-hidden="true">
+                  +
+                </span>
+                <section className="oc-add" aria-label="Проверка человеком">
+                  <b>Добавить проверенное состояние</b>
+                  <div className="vw-form mt-form">
+                    <label>
+                      Проверяющий
+                      <input
+                        className="vw-in"
+                        value={reviewer}
+                        placeholder="Имя"
+                        onChange={(event) => setReviewer(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Состояние
+                      <select
+                        value={effectiveStatus}
+                        onChange={(event) => setEventStatus(event.target.value)}
+                      >
+                        {allowedStatuses.map((status) => (
+                          <option key={status} value={status}>
+                            {capital(outcomeStateRu(status))}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Когда это произошло
+                      <input
+                        className="vw-in"
+                        type="datetime-local"
+                        value={eventTime}
+                        onChange={(event) => setEventTime(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      На что опираетесь
+                      <input
+                        className="vw-in"
+                        value={eventEvidence}
+                        placeholder="Реплика и пояснение"
+                        onChange={(event) => setEventEvidence(event.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className="vw-acts">
+                    <button
+                      type="button"
+                      className="vw-btn primary"
+                      disabled={eventMutation.isPending || reviewer.trim() === ''}
+                      onClick={() =>
+                        eventMutation.mutate({
+                          corpusId,
+                          outcomeObject: selectedObject,
+                          status: effectiveStatus,
+                          reviewerName: reviewer,
+                          eventTimeText: eventTime,
+                          eventEvidenceText: eventEvidence,
+                        })
+                      }
+                    >
+                      {eventMutation.isPending ? 'Сохраняем…' : 'Добавить запись'}
+                    </button>
+                  </div>
+                  <p className="ov-note">
+                    {reviewer.trim() ? null : 'Укажите имя проверяющего. '}
+                    {isChange
+                      ? 'Для смены состояния нужны время и основание.'
+                      : 'Вы подтверждаете то, что нашло правило: время и основание можно не указывать.'}
+                  </p>
+                  {eventMutation.error ? (
+                    <p className="mt-error" role="alert">
+                      Запись не добавлена: {eventMutation.error.message}
+                    </p>
+                  ) : null}
+                </section>
+              </li>
+            </ol>
+            <CollectionPagination label="записи исхода" pagination={eventPage} />
+          </section>
+        </div>
+      ) : null}
+
+      <div className="oc-folds">
+        {selectedObject ? (
+          <Fold title={`Цели этой части разговора: ${goalCount || 'не объявлены'}`}>
+            <p>
+              Объявил человек: {activeGoals.human_declared.map(goalRu).join(', ') || 'нет'}. Предположила
+              программа: {activeGoals.provisionally_inferred.map(goalRu).join(', ') || 'нет'}.
+            </p>
+            <div className="vw-form mt-form">
+              <label>
+                Цель
+                <select value={goal} onChange={(event) => setGoal(event.target.value)}>
+                  {artifact.episode_goal_vocabulary.map((value) => (
+                    <option key={value} value={value}>
+                      {goalRu(value)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Изменение
+                <select
+                  value={goalAction}
+                  onChange={(event) => setGoalAction(event.target.value as 'ADD' | 'END')}
+                >
+                  <option value="ADD">Добавить</option>
+                  <option value="END">Снять</option>
+                </select>
+              </label>
+              <label>
+                Кто объявляет цель
+                <input
+                  className="vw-in"
+                  value={reviewer}
+                  placeholder="Имя"
+                  onChange={(event) => setReviewer(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="vw-acts">
+              <button
+                type="button"
+                className="vw-btn"
+                disabled={goalMutation.isPending || reviewer.trim() === ''}
+                onClick={() =>
+                  goalMutation.mutate({
+                    corpusId,
+                    episodeId: selectedObject.episode_id,
+                    goalValue: goal,
+                    action: goalAction,
+                    reviewerName: reviewer,
+                  })
+                }
+              >
+                {goalMutation.isPending ? 'Сохраняем…' : 'Записать цель'}
+              </button>
+              {reviewer.trim() ? null : <span className="ov-note">Укажите имя.</span>}
+            </div>
+            {goalMutation.error ? (
+              <p className="mt-error" role="alert">
+                Цель не записана: {goalMutation.error.message}
+              </p>
+            ) : null}
+            {episodeGoalPage.total ? (
+              <ol className="oc-log" aria-label="История целей">
+                {episodeGoalPage.items.map((item) => (
+                  <li key={item.id}>
+                    <span className={`oc-n${item.basis === 'HUMAN_DECLARED' ? ' done' : ''}`}>
+                      {item.sequence}
+                    </span>
+                    <div>
+                      <b>
+                        {item.action === 'END' ? 'Снята' : 'Добавлена'}: {goalRu(item.goal).toLowerCase()}
+                      </b>
+                      <p className="ov-note">
+                        {dateTimeRu(item.occurred_at)}.{' '}
+                        {item.basis === 'HUMAN_DECLARED' ? 'Объявил человек.' : 'Предположила программа.'}
+                        {item.availability ? ` ${availabilityRu(item.availability)}.` : ''}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+            <CollectionPagination label="цели" pagination={episodeGoalPage} />
+          </Fold>
+        ) : null}
+
+        <Fold title="Записать исход вручную">
+          <p>Если правило пропустило решение или вопрос, укажите реплику, где он прозвучал.</p>
+          {selectedObject ? (
+            <button
+              type="button"
+              className="ov-link"
+              onClick={() => {
+                const { proposition_id: propositionId } = selectedObject.endpoint
+                setManualRevisionId(selectedObject.source.revision_id)
+                setManualStart(String(selectedObject.source.start_codepoint))
+                setManualEnd(String(selectedObject.source.end_codepoint))
+                setManualPropositionId(typeof propositionId === 'string' ? propositionId : '')
               }}
             >
-              {Object.keys(artifact.outcome_vocabulary).map((kind) => (
-                <option key={kind} value={kind}>
-                  {kind}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Начальный статус объекта
-            <select
-              aria-label="Начальный статус объекта"
-              value={
-                (artifact.outcome_vocabulary[manualObjectType] ?? []).includes(manualInitialStatus)
-                  ? manualInitialStatus
-                  : (artifact.outcome_vocabulary[manualObjectType]?.[0] ?? '')
+              Взять реплику выбранного кандидата
+            </button>
+          ) : null}
+          <div className="vw-form mt-form">
+            <label>
+              Что это
+              <select
+                value={manualObjectType}
+                onChange={(event) => {
+                  const next = event.target.value as OutcomeObject['object_type']
+                  setManualObjectType(next)
+                  setManualInitialStatus(artifact.outcome_vocabulary[next]?.[0] ?? '')
+                }}
+              >
+                {Object.keys(artifact.outcome_vocabulary).map((kind) => (
+                  <option key={kind} value={kind}>
+                    {OUTCOME_KINDS[kind] ?? kind}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Начальное состояние
+              <select value={manualState} onChange={(event) => setManualInitialStatus(event.target.value)}>
+                {manualStates.map((status) => (
+                  <option key={status} value={status}>
+                    {capital(outcomeStateRu(status))}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Кто записывает
+              <input
+                className="vw-in"
+                value={manualReviewer}
+                placeholder={reviewer || 'Имя'}
+                onChange={(event) => setManualReviewer(event.target.value)}
+              />
+            </label>
+            <label>
+              Идентификатор версии реплики
+              <input
+                className="vw-in"
+                value={manualRevisionId}
+                onChange={(event) => setManualRevisionId(event.target.value)}
+              />
+            </label>
+            <label>
+              Начало фрагмента
+              <input
+                className="vw-in"
+                type="number"
+                min={0}
+                value={manualStart}
+                onChange={(event) => setManualStart(event.target.value)}
+              />
+            </label>
+            <label>
+              Конец фрагмента
+              <input
+                className="vw-in"
+                type="number"
+                min={1}
+                value={manualEnd}
+                onChange={(event) => setManualEnd(event.target.value)}
+              />
+            </label>
+            <label>
+              Идентификатор утверждения{manualObjectType === 'QUESTION' ? ' (можно не указывать)' : ''}
+              <input
+                className="vw-in"
+                value={manualPropositionId}
+                onChange={(event) => setManualPropositionId(event.target.value)}
+              />
+            </label>
+            <label>
+              Обоснование
+              <textarea
+                className="vw-in"
+                value={manualEvidence}
+                onChange={(event) => setManualEvidence(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="vw-acts">
+            <button
+              type="button"
+              className="vw-btn primary"
+              disabled={createObjectMutation.isPending || !recorder || !manualRevisionId.trim()}
+              onClick={() =>
+                createObjectMutation.mutate({
+                  corpusId,
+                  runId: artifact.run.id,
+                  selectedRunKey: selectedRunId,
+                  objectType: manualObjectType,
+                  initialStatus: manualState,
+                  revisionId: manualRevisionId,
+                  startText: manualStart,
+                  endText: manualEnd,
+                  reviewerName: recorder,
+                  propositionId: manualPropositionId,
+                  evidenceText: manualEvidence,
+                })
               }
-              onChange={(event) => setManualInitialStatus(event.target.value)}
             >
-              {(artifact.outcome_vocabulary[manualObjectType] ?? []).map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Ревьюер объекта
-            <input
-              aria-label="Ревьюер объекта"
-              value={manualReviewer}
-              placeholder={reviewer || 'Имя ревьюера'}
-              onChange={(event) => setManualReviewer(event.target.value)}
-            />
-          </label>
-          <label>
-            ID исходной ревизии (source_revision_id)
-            <input
-              aria-label="ID исходной ревизии"
-              value={manualRevisionId}
-              onChange={(event) => setManualRevisionId(event.target.value)}
-              placeholder="UUID MessageRevision в снимке"
-            />
-          </label>
-          <label>
-            Начало спана (start_codepoint)
-            <input
-              aria-label="Начало спана"
-              type="number"
-              min={0}
-              value={manualStart}
-              onChange={(event) => setManualStart(event.target.value)}
-            />
-          </label>
-          <label>
-            Конец спана (end_codepoint)
-            <input
-              aria-label="Конец спана"
-              type="number"
-              min={1}
-              value={manualEnd}
-              onChange={(event) => setManualEnd(event.target.value)}
-            />
-          </label>
-          <label>
-            {manualObjectType === 'QUESTION'
-              ? 'ID пропозиции (опционально для QUESTION)'
-              : 'ID пропозиции (обязательно для не-QUESTION)'}
-            <input
-              aria-label="ID пропозиции объекта"
-              value={manualPropositionId}
-              onChange={(event) => setManualPropositionId(event.target.value)}
-            />
-          </label>
-          <label>
-            Обоснование создания объекта
-            <textarea
-              aria-label="Обоснование создания объекта"
-              value={manualEvidence}
-              onChange={(event) => setManualEvidence(event.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            disabled={
-              createObjectMutation.isPending ||
-              !(manualReviewer.trim() || reviewer.trim()) ||
-              !manualRevisionId.trim()
-            }
-            onClick={() => {
-              const allowedManualStatuses = artifact.outcome_vocabulary[manualObjectType] ?? ['reached']
-              const status = allowedManualStatuses.includes(manualInitialStatus)
-                ? manualInitialStatus
-                : allowedManualStatuses[0]
-              createObjectMutation.mutate({
-                corpusId,
-                runId: artifact.run.id,
-                selectedRunKey: selectedRunId,
-                objectType: manualObjectType,
-                initialStatus: status,
-                revisionId: manualRevisionId,
-                startText: manualStart,
-                endText: manualEnd,
-                reviewerName: manualReviewer.trim() || reviewer.trim(),
-                propositionId: manualPropositionId,
-                evidenceText: manualEvidence,
-              })
-            }}
-          >
-            {createObjectMutation.isPending ? 'Создаём…' : 'Создать объект исхода'}
-          </button>
-        </div>
-        {createObjectMutation.error ? (
-          <p role="alert">{String(createObjectMutation.error)}</p>
-        ) : null}
-      </section>
+              {createObjectMutation.isPending ? 'Создаём…' : 'Создать запись'}
+            </button>
+            {recorder && manualRevisionId.trim() ? null : (
+              <span className="ov-note">Нужны имя и версия реплики.</span>
+            )}
+          </div>
+          {createObjectMutation.error ? (
+            <p className="mt-error" role="alert">
+              Запись не создана: {createObjectMutation.error.message}
+            </p>
+          ) : null}
+        </Fold>
+      </div>
 
-      <section className="outcome-validity" aria-label="Scientific validity boundary">
-        <strong>Scientific validity: {artifact.validity_report.scientific_validity ?? 'unassessed'}</strong>
-        <span>promotion: {artifact.validity_report.promotion_disposition ?? 'provisional'}</span>
-        {validityReasons.map((reason) => <small key={reason}>{reason}</small>)}
-      </section>
-
-      <ArtifactDetails value={artifact} />
-    </main>
+      <MethodTrust
+        value={artifact}
+        report={artifact.validity_report}
+        completedAt={artifact.run.completed_at}
+        limits={[
+          'Правила находят только кандидатов.',
+          'Исходы не проверены независимо.',
+          hindsightRu(artifact.temporal_scope),
+          'Если записи сделаны на одно и то же время, порядок считается спорным.',
+        ]}
+        tech={[
+          ['Метод', artifact.analysis_version],
+          ['Сегментация', artifact.dependencies.segmentation_run_id.slice(0, 8)],
+          ['Идентичность', artifact.dependencies.semantic_identity_state_hash.slice(0, 12)],
+          ['Порядок записей', artifact.state_ordering_policy ?? '—'],
+          ['Данные на момент события', artifact.temporal_scope?.availability_status ?? 'UNKNOWN'],
+          [
+            'Состояние',
+            manifest
+              ? `${manifest.content_hash.slice(0, 12)}, ${countRu(manifest.event_count, 'запись', 'записи', 'записей')}, ${countRu(manifest.episode_goal_count, 'цель', 'цели', 'целей')}`
+              : '—',
+          ],
+        ]}
+      />
+    </MethodPage>
   )
 }

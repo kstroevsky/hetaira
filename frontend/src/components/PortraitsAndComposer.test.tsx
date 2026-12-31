@@ -46,6 +46,14 @@ function makeGroupPortrait(overrides?: Partial<GroupPortraitResponse>): GroupPor
         'Все наблюдения ограничены этим снимком архива: первые появления не равны дате вступления.',
       unresolved_excluded_note: 'Сообщений с неразрешённым отправителем: 2.',
     },
+    reply_activity: {
+      day_basis: 'stored_sent_at_utc',
+      days: [
+        { date: '2025-01-01', answered: 10, unanswered: 9, outcome_unknown: 1, unresolved_sender: 2, first_message_id: 'm-first' },
+        { date: '2025-01-20', answered: 7, unanswered: 11, outcome_unknown: 2, unresolved_sender: 0, first_message_id: 'm-last' },
+      ],
+      message_outcomes: null,
+    },
     period_comparison: {
       available: true,
       unavailable_reason: null,
@@ -708,6 +716,77 @@ afterEach(() => {
   window.history.replaceState({}, '', '/')
 })
 
+function openRow(title: string) {
+  fireEvent.click(screen.getByText(title, { selector: 'summary, summary b' }))
+}
+
+describe('Group Portrait replies over time', () => {
+  it.each([
+    ['snap-1', true],
+    ['snap-newer', false],
+  ])('draws messages of snapshot %s: %s', async (messagesSnapshotId, drawn) => {
+    const portrait = makeGroupPortrait()
+    portrait.reply_activity!.message_outcomes = [{ message_id: 'm1', state: 'unanswered' }]
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(portrait))
+    renderWithQuery(
+      <GroupPortraitPanel
+        corpusId="corpus-1"
+        snapshotId="snap-1"
+        lens=""
+        onOpenSourceAnchor={vi.fn()}
+        onNavigatePlacement={vi.fn()}
+        messagesSnapshotId={messagesSnapshotId}
+        messages={[
+          { id: 'm1', external_id: '1', sender_id: 'p1', sender_name: 'Анна', sender_initials: 'А', sent_at: '2025-01-01T10:00:00Z', text: 'Синтетика', reply_count: 0, attachments: [], selected: false },
+        ]}
+      />,
+    )
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(screen.queryAllByRole('button', { name: /#1 · Анна/ })).toHaveLength(drawn ? 1 : 0)
+  })
+
+  it('stays usable when the server does not send the daily data yet', async () => {
+    const portrait = makeGroupPortrait({ reply_activity: undefined })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(portrait))
+    renderWithQuery(
+      <GroupPortraitPanel corpusId="corpus-1" lens="" onOpenSourceAnchor={vi.fn()} onNavigatePlacement={vi.fn()} />,
+    )
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(screen.queryByRole('slider')).toBeNull()
+  })
+})
+
+describe('Group Portrait headline', () => {
+  const headline = async (
+    after: { eligible: number; confirmed: number; unresolved: number },
+    bounds: { diff_lower: string; crosses_zero: boolean },
+  ) => {
+    const portrait = makeGroupPortrait()
+    const result = portrait.period_comparison.all_participants!.result
+    result.totals = { before: { eligible: 100, confirmed: 50, unresolved: 0 }, after }
+    result.missingness_bounds = { ...result.missingness_bounds!, ...bounds }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(portrait))
+    renderWithQuery(
+      <GroupPortraitPanel corpusId="corpus-1" lens="" onOpenSourceAnchor={vi.fn()} onNavigatePlacement={vi.fn()} />,
+    )
+    return screen.findByRole('heading', { name: /без ответа/ })
+  }
+
+  it('names a direction only when the missing outcomes cannot reverse it', async () => {
+    expect(
+      await headline({ eligible: 100, confirmed: 20, unresolved: 5 }, { diff_lower: '-3/10', crosses_zero: false }),
+    ).toHaveTextContent('Реплики чаще остаются без ответа: было 50 из 100, стало 75 из 100')
+    cleanup()
+    expect(
+      await headline({ eligible: 100, confirmed: 80, unresolved: 5 }, { diff_lower: '3/10', crosses_zero: false }),
+    ).toHaveTextContent('Реплики реже остаются без ответа: было 50 из 100, стало 15 из 100')
+    cleanup()
+    expect(
+      await headline({ eligible: 100, confirmed: 45, unresolved: 20 }, { diff_lower: '-1/20', crosses_zero: true }),
+    ).toHaveTextContent('Реплики без ответа: было 50 из 100, стало 35 из 100')
+  })
+})
+
 describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portrait & P1.5 Composer', () => {
   it('renders P1.1 Group Portrait with Kitagawa reversal, unresolved disclosure, cultural entries, split_at change, and lead navigation', async () => {
     const requestedUrls: string[] = []
@@ -732,20 +811,41 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
-    expect(screen.getByText(/До:\s*50\.0%\s*→\s*После:\s*35\.0%/)).toBeVisible()
-    expect(screen.getByText(/Без установленного автора:\s*2/i)).toBeVisible()
-    expect(screen.getAllByText(/парадокс Симпсона/i).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText(/Постоянная когорта \(2\)/i)).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(screen.getByText(/2 реплики без установленного автора/)).toBeVisible()
+    expect(screen.getAllByText(/парадокс Симпсона/i)[0]).toBeVisible()
+
+    // Method details and people are folded, but their one-line takeaways are on the page
+    const cohort = screen.getByText(/до\s*50,0\s%, после\s*35,0\s%/)
+    expect(cohort).not.toBeVisible()
+    openRow('Как посчитали')
+    expect(cohort).toBeVisible()
+    expect(cohort).toHaveTextContent(/писал в обоих периодах \(2\): \+12,5\sп\.п\./)
+    expect(screen.getByText(/1 цепочка по 4 реплики, в каждой 3 человека/)).toBeVisible()
+    openRow('Общие обмены')
     expect(screen.getByText(/единое совместное событие/i)).toBeVisible()
+    openRow('Вопросы без ответа')
     expect(screen.getByText(/молчание ≠ отказ/i)).toBeVisible()
+    openRow('Участники')
+    expect(screen.getByText(/61,1–66,7\s%/)).toBeVisible()
+    openRow('Активные ветки')
+    fireEvent.click(screen.getByRole('button', { name: 'Критерии доказательности' }))
+    expect(onNavigatePlacement).toHaveBeenLastCalledWith('idea', 'criteria-debate', '')
+
+    // The by-day chart covers the snapshot although no messages were passed, and opens its source
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть первое сообщение дня' }))
+    expect(onOpenSourceAnchor).toHaveBeenLastCalledWith({
+      corpusId: 'corpus-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-last',
+    })
 
     // Click discovery lead jumping to participant
-    fireEvent.click(screen.getByRole('button', { name: 'Перейти к разбору' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Анна: больше полученных ответов, чем своих' }))
     expect(onNavigatePlacement).toHaveBeenCalledWith('participant', 'p-alice', '')
 
     // Click cultural discovery lead jumping directly to source anchor
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть исходный обмен' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Первое наблюдаемое появление: Дарья' }))
     expect(onOpenSourceAnchor).toHaveBeenCalledWith({
       corpusId: 'corpus-1',
       snapshotId: 'snap-1',
@@ -754,6 +854,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     })
 
     // Pin welcome turn to Evidence Basket
+    openRow('Первые реплики')
     const pinButtons = screen.getAllByRole('button', { name: /В доказательства/i })
     fireEvent.click(pinButtons[0])
     expect(onPinEvidence).toHaveBeenCalledWith(
@@ -766,7 +867,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     )
 
     // Change split_at date -> refetches with split_at query param
-    fireEvent.change(screen.getByLabelText('Дата разбиения периодов'), {
+    fireEvent.change(screen.getByLabelText('Граница периодов'), {
       target: { value: '2025-01-12' },
     })
     await waitFor(() => {
@@ -843,15 +944,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Что вносит участник (исходящие вклады)')).toBeVisible()
-    expect(screen.getByText('С чем к нему обращаются и как откликаются')).toBeVisible()
-    expect(screen.getByText('Согласие: 2')).toBeVisible()
-    expect(screen.getByText('Несогласие: 3')).toBeVisible()
-    expect(screen.getByText('Уточнение / ремонт: 1')).toBeVisible()
-    expect(screen.getByText(/Неразрешённых авторов в снимке:\s*2/i)).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1 })).toBeVisible()
+    expect(screen.getByText('Прочитать самому')).toBeVisible()
+    expect(screen.getByText(/согласие 2, несогласие 3, уточнение 1/)).toBeVisible()
+    expect(screen.getByText(/2\sреплики без автора не приписаны никому/)).toBeVisible()
 
     // Click partner cross-link -> jumps to Relationships Atlas with canonical pair_key
-    fireEvent.click(screen.getByRole('button', { name: /Борис \(4→ \/ ←5\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Борис/ }))
     expect(onNavigatePlacement).toHaveBeenCalledWith('pair', 'p-alice:p-boris', '')
 
     // Click thread cross-link -> jumps to Ideas view with thread_key
@@ -900,12 +999,12 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     // Default purpose comparison loads with sparse warning
     expect(await screen.findByText('Вопросы (реплики с «?»)')).toBeVisible()
     expect(screen.getAllByText(/Разреженный срез/i).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText(/-50\.0 п\.п\./).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/−50,0\sп\.п\./).length).toBeGreaterThanOrEqual(1)
 
     // Switch to partner dimension -> selects Boris automatically and lets user pick Vera as Slice B
-    fireEvent.click(screen.getByRole('tab', { name: 'По собеседнику' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По собеседнику' }))
     expect(await screen.findByText('Адресовано собеседнику: Борис')).toBeVisible()
-    fireEvent.change(screen.getByLabelText('Собеседник среза B'), {
+    fireEvent.change(screen.getByLabelText('С кем сравнить'), {
       target: { value: 'p-vera' },
     })
     await waitFor(() => {
@@ -917,13 +1016,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     })
 
     // Switch to topic dimension -> surfaces honest empty-slice unavailable banner
-    fireEvent.click(screen.getByRole('tab', { name: 'По теме / ветке' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По теме' }))
     expect(
       await screen.findByText('Один из сравниваемых срезов пуст (0 сообщений): расчёт недоступен.'),
     ).toBeVisible()
 
     // Switch to period dimension
-    fireEvent.click(screen.getByRole('tab', { name: 'Ранний vs поздний период' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Раньше и позже' }))
     expect(await screen.findByText('Ранний период')).toBeVisible()
   })
 
@@ -959,18 +1058,18 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    await screen.findByText('Что вносит участник (исходящие вклады)')
+    await screen.findByText('Прочитать самому')
     compareCalls.mockClear()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'По собеседнику' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По собеседнику' }))
     expect(
-      await screen.findByText(/У участника пока нет явных направленных обменов/i),
+      await screen.findByText(/Сравнить не с кем/),
     ).toBeVisible()
     expect(compareCalls).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'По теме / ветке' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По теме' }))
     expect(
-      await screen.findByText(/У участника пока нет сообщений в зафиксированных продолжающихся ветках/i),
+      await screen.findByText(/Сравнить нечего/),
     ).toBeVisible()
     expect(compareCalls).not.toHaveBeenCalled()
   })
@@ -1046,13 +1145,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     fireEvent.change(screen.getByLabelText('Раздел размещения'), {
       target: { value: 'participant' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Анна задаёт больше уточняющих вопросов Борису, но есть исключения.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Только снимок января 2025, n=18.' },
     })
-    fireEvent.change(screen.getByLabelText('Сильнейшее альтернативное объяснение'), {
+    fireEvent.change(screen.getByLabelText('Сильнейшее другое объяснение'), {
       target: { value: 'Различие вызвано темой, а не собеседником.' },
     })
 
@@ -1216,8 +1315,9 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     // Navigate to Group Overview ("Обзор") and pin a welcome turn into Evidence Basket
     const overviewNav = await screen.findByRole('button', { name: 'Обзор' })
     fireEvent.click(overviewNav)
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
 
+    openRow('Первые реплики')
     const pinBtn = screen.getAllByRole('button', { name: /В доказательства/i })[0]
     fireEvent.click(pinBtn)
     expect(
@@ -1256,13 +1356,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
     // Lens switcher is accessible on Обзор even when live_claims.items is empty!
     fireEvent.click(screen.getByRole('button', { name: 'Культурная' }))
     expect(onLensChange).toHaveBeenCalledWith('cultural')
 
     // Trigger 422 error via split date -> Авто-середина reset button remains visible and recovers!
-    fireEvent.change(screen.getByLabelText('Дата разбиения периодов'), {
+    fireEvent.change(screen.getByLabelText('Граница периодов'), {
       target: { value: '2025-01-12' },
     })
     expect(await screen.findByRole('alert')).toHaveTextContent(/Invalid split_at date/i)
@@ -1345,10 +1445,10 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     fireEvent.change(screen.getByLabelText('Раздел размещения'), {
       target: { value: 'pair' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Сочетают несогласие с подробными уточнениями.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Снимок 1.' },
     })
 
@@ -1419,7 +1519,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
 
     expect(screen.getByText('снимок snap-111')).toBeVisible()
     expect(screen.getByText('снимок snap-222')).toBeVisible()
-    fireEvent.click(screen.getByLabelText('Удалить доказательство m-same (snap-111)'))
+    fireEvent.click(screen.getByLabelText('Убрать реплику m-same, снимок snap-111'))
     expect(onRemoveItem).toHaveBeenCalledWith('snap-1111', 'm-same', 'r-same')
   })
 
@@ -1485,7 +1585,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
 
     renderWithQuery(<App />)
     fireEvent.click(await screen.findByRole('button', { name: 'Обзор' }))
-    await screen.findByText('Портрет сообщества по снимку архива')
+    await screen.findByRole('heading', { name: 'Портрет сообщества' })
     fireEvent.click(screen.getAllByRole('button', { name: /В доказательства/i })[0])
     fireEvent.click(await screen.findByRole('button', { name: /Корзина доказательств \(1\)/i }))
 
@@ -1518,9 +1618,9 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
         onNavigatePlacement={vi.fn()}
       />,
     )
-    await screen.findByText('Что вносит участник (исходящие вклады)')
-    fireEvent.click(screen.getByRole('tab', { name: 'Ранний vs поздний период' }))
-    fireEvent.change(await screen.findByLabelText('Дата разбиения периодов участника'), {
+    await screen.findByText('Прочитать самому')
+    fireEvent.click(screen.getByRole('button', { name: 'Раньше и позже' }))
+    fireEvent.change(await screen.findByLabelText('Граница периодов'), {
       target: { value: '2025-01-10' },
     })
     await waitFor(() => {

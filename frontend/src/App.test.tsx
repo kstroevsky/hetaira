@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { techValue } from './test/tech'
 import App from './App'
 
 const workspace = {
@@ -145,7 +146,19 @@ beforeEach(() => {
   }))
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  window.history.replaceState({}, '', '/')
+})
+
+async function openMethod(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Методы и проверка' }))
+  fireEvent.click(await screen.findByRole('button', { name }))
+}
+
+async function openRow(title: string) {
+  fireEvent.click(await screen.findByText(title, { selector: 'summary b' }))
+}
 
 describe('Prometheus workbench', () => {
   it('renders the evidence-first workspace', async () => {
@@ -156,33 +169,76 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByLabelText('Многомерный обзор корпуса')).toBeInTheDocument()
+    await openRow('Технические сведения')
     fireEvent.click(screen.getByLabelText('Что означает: Сообщения'))
     expect(screen.getByText(/Число сообщений и системных событий/)).toBeVisible()
     fireEvent.click(screen.getByLabelText('Что означает: Участники'))
     expect(screen.getByText(/не объединяются в вымышленного участника/)).toBeVisible()
     expect(screen.queryByText('Чаще в первой половине')).not.toBeInTheDocument()
-    expect(screen.getByText('О чём говорили — и когда это менялось')).toBeInTheDocument()
-    expect(screen.getByText(/^descriptive discovery only · family 0 · none · inference unavailable$/)).toBeVisible()
-    expect(screen.getByText(/terms: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
-    expect(screen.getByText(/change points: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
+    // Every search over months or words says that it is a description, not a finding
+    const descriptive = screen.getAllByText(
+      /^только описание, гипотез проверено: 0, поправка: не применялась, статистический вывод: недоступен/,
+    )
+    expect(descriptive).toHaveLength(3)
+    for (const note of descriptive) expect(note).toBeVisible()
+    expect(screen.getByText('измерено 4 признака из 4')).toBeVisible()
+    await openRow('Темы')
+    expect(screen.getByText('О чём говорили и когда это менялось')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /рецептор · молекула/ }))
     expect(screen.getByRole('heading', { name: 'рецептор · молекула · исследование' })).toBeVisible()
+    await openRow('Объём')
     fireEvent.click(screen.getAllByLabelText('Идентичность участника: Иван')[0])
     expect(await screen.findByText('Иван Старый')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /Разобрать 1/ }))
     expect(await screen.findByLabelText('Микроскоп эпизода')).toBeVisible()
     expect(await screen.findByText('Давайте проверим стенд')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Корпусы' }))
-    expect(await screen.findByText('Микроскоп анализа')).toBeInTheDocument()
-    expect(screen.getByText('Цепочка доказательств')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Разбор реплики')).toBeInTheDocument()
+    expect(screen.getByLabelText('Цепочка доказательств')).toBeInTheDocument()
     expect(screen.getByText('LOCAL ONLY')).toBeInTheDocument()
     expect(screen.getByLabelText('Активный снимок корпуса')).toHaveTextContent('snapshot')
+    fireEvent.click(screen.getByRole('button', { name: 'Методы и проверка' }))
     for (const name of [
       'Граф диалога', 'Лингвистика', 'Аргументы', 'Динамика', 'Состояния',
       'Сети', 'Статистика', 'Эксперименты',
     ]) {
-      expect(screen.getByRole('button', { name })).toBeVisible()
+      expect(await screen.findByRole('button', { name })).toBeVisible()
     }
+  })
+
+  it('gives «Корпусы» and every method an address that survives reload and Back', async () => {
+    const open = () =>
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <App />
+        </QueryClientProvider>,
+      )
+    const current = () => document.querySelector('.sidebar [aria-current="page"]')
+    const page = open()
+    await openMethod('Разметка')
+    expect(window.location.search).toBe('?view=methods&corpus=c1&method=reference-annotations')
+    const methodUrl = window.location.search
+
+    fireEvent.click(screen.getByRole('button', { name: 'Корпусы' }))
+    expect(window.location.search).toBe('?view=corpora&corpus=c1')
+    page.unmount()
+    open()
+    expect(await screen.findByLabelText('Разбор реплики')).toBeInTheDocument()
+    expect(current()).toHaveTextContent('Корпусы')
+
+    act(() => {
+      window.history.replaceState({}, '', methodUrl)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByText('Эталонной разметки ещё нет')).toBeInTheDocument()
+    expect(current()).toHaveTextContent('Разметка')
+
+    // An unknown method leads to the list of methods, not to a blank page.
+    act(() => {
+      window.history.replaceState({}, '', '/?view=methods&corpus=c1&method=nope')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(current()).toHaveTextContent('Методы и проверка')
   })
 
   it('opens the Russian annotation desk from primary navigation', async () => {
@@ -192,9 +248,9 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
-    expect(await screen.findByText('Русский пилот разметки ещё не создан')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Создать reference pilot' })).toBeEnabled()
+    await openMethod('Разметка')
+    expect(await screen.findByText('Эталонной разметки ещё нет')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Создать пилотный набор' })).toBeEnabled()
   })
 
   it('keeps source replies and inferred graph proposals visibly separate', async () => {
@@ -256,14 +312,18 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Граф диалога' }))
-    expect(await screen.findByText('Исходные ответы')).toBeVisible()
-    expect(screen.getByText('Кандидаты ответа')).toBeVisible()
-    expect(screen.getByText('Дискурсивные отношения')).toBeVisible()
-    expect(screen.getAllByText('REPLIES_TO').length).toBeGreaterThan(0)
-    expect(screen.getByText('отвечает')).toBeVisible()
-    expect(screen.getByText('relation candidate')).toBeVisible()
-    fireEvent.click(screen.getAllByLabelText('Подтвердить связь')[0])
+    await openMethod('Граф диалога')
+    const section = async (name: RegExp) =>
+      (await screen.findByRole('heading', { name })).closest('section') as HTMLElement
+    const source = await section(/^Явные ответы из источника/)
+    const guesses = await section(/^Догадки программы/)
+    const relations = await section(/^Как реплика относится к предыдущей/)
+    expect(within(source).getByRole('row', { name: /Да, проверим\..*Проверим\?/ })).toBeVisible()
+    // What the source says is not up for review
+    expect(within(source).queryByRole('button', { name: /Подтвердить/ })).not.toBeInTheDocument()
+    expect(within(guesses).getByText('на неё и ответили')).toBeVisible()
+    expect(within(relations).getByText('Отвечает на вопрос')).toHaveClass('dash')
+    fireEvent.click(within(guesses).getByRole('button', { name: 'Подтвердить: № 1 → № 0' }))
     await waitFor(() => expect(
       calls.some((call) => call.url.includes('/annotations/annotation-1/reviews')),
     ).toBe(true))
@@ -327,10 +387,11 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Лингвистика' }))
+    await openMethod('Лингвистика')
     expect(await screen.findByLabelText('Токены и морфология')).toHaveTextContent('давать')
     expect(screen.getAllByText('Иван').length).toBeGreaterThan(0)
-    expect(screen.getByText('unavailable_without_local_parser')).toBeVisible()
+    expect(screen.getByText(/неизвестно: нужен локальный парсер/)).toBeVisible()
+    expect(techValue('dependencies')).toBe('unavailable_without_local_parser')
   })
 
   it('shows full-set gold-ru-v1 validation statistics', async () => {
@@ -351,12 +412,18 @@ describe('Prometheus workbench', () => {
       agreement: { comparable_unit_kinds: 4, exact: 3, raw_rate: 0.75 },
       freeze_ready: false, manifest_hash: null,
     }
+    const goldUnit = (split: string, ordinal: number) => ({
+      id: `unit-${split}`, ordinal, object_type: 'message', object_id: `m-${split}`,
+      revision_id: `r-${split}`, group_id: `g-${split}`, split, strata: {}, status: 'reviewed',
+      sender_id: 'p1', sent_at: '2025-01-01T09:00:00Z', text: 'Синтетическая реплика',
+      text_hash: 'hash', annotations: [],
+    })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       const data = url.includes('/statistics')
         ? statistics
         : url.includes('/units')
-        ? { items: [], next_ordinal: null }
+        ? { items: (['train', 'development', 'test'] as const).map(goldUnit), next_ordinal: null }
         : url.includes('/annotation-sets')
         ? [annotationSet]
         : url.includes('/observatory')
@@ -377,12 +444,15 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
-    expect(await screen.findByLabelText('Контроль научной валидации')).toBeVisible()
-    expect(await screen.findByText('48 / 16 / 16')).toBeVisible()
-    expect(screen.getByText('4 / 24')).toBeVisible()
-    expect(screen.getAllByText('2 / 80')).toHaveLength(2)
-    expect(screen.getByText('75%')).toBeVisible()
+    await openMethod('Разметка')
+    // The figure counts the whole set, although only three units are loaded
+    expect(await screen.findByRole('heading', { name: /^Размечено 2 из 80 реплик/ })).toBeVisible()
+    expect(screen.getByText(/Итоговых решений: 2\./)).toHaveTextContent(
+      /Двойная разметка: 4 из 24\..*одинаково в 75\s?% случаев.*Показаны первые 3 из 80/,
+    )
+    expect(screen.getByText('2 из 80', { selector: 'small' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Заморозить набор' })).toBeDisabled()
+    expect(screen.getByText(/когда у каждой реплики есть итоговое решение/)).toBeVisible()
   })
 
   it('keeps A/B judgments blind and submits an explicit absence', async () => {
@@ -463,19 +533,20 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
-    expect(await screen.findByText('слепой режим A · 2 сообщений в эпизоде')).toBeVisible()
+    await openMethod('Разметка')
+    expect(await screen.findByText('размечается')).toBeVisible()
+    expect(screen.getByLabelText('Режим')).toHaveValue('A')
     expect(screen.getByText('Это так?')).toBeVisible()
-    expect(screen.getByText('ANCHOR · размечается')).toBeVisible()
-    expect(screen.getByText('Blind mode: суждения другого аннотатора и FINAL скрыты.')).toBeVisible()
+    expect(screen.getByText('на неё отвечают')).toBeVisible()
+    expect(screen.getByText(/Слепой режим: решения второго аннотатора и итог скрыты/)).toBeVisible()
     expect(screen.queryByText('annotator-b')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить экземпляр' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё один фрагмент' }))
     fireEvent.change(screen.getByLabelText('Начало'), { target: { value: '4' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить экземпляр' }))
-    expect(screen.getByLabelText('Экземпляры текущего суждения')).toHaveTextContent(
-      'dialogue_act #2',
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить суждение' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё один фрагмент' }))
+    const fragments = screen.getByLabelText('Фрагменты этого решения')
+    expect(within(fragments).getAllByRole('listitem')).toHaveLength(2)
+    expect(fragments).toHaveTextContent('«именно.»')
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить решение' }))
     await waitFor(() => expect(calls.some((call) => call.url.includes('/judgments/dialogue_act/A'))).toBe(true))
     const submission = calls.find((call) => call.url.includes('/judgments/dialogue_act/A'))
     const submittedPresent = JSON.parse(String(submission?.init?.body))
@@ -484,9 +555,9 @@ describe('Prometheus workbench', () => {
     })
     expect(submittedPresent.annotations).toHaveLength(2)
 
-    fireEvent.change(screen.getByLabelText('Измерение'), { target: { value: 'proposition' } })
-    fireEvent.change(screen.getByLabelText('Результат задачи'), { target: { value: 'ABSENT' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить суждение' }))
+    fireEvent.change(screen.getByLabelText('Что размечаем'), { target: { value: 'proposition' } })
+    fireEvent.change(screen.getByLabelText('Есть ли это в реплике'), { target: { value: 'ABSENT' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить решение' }))
     await waitFor(() => expect(calls.some((call) => call.url.includes('/judgments/proposition/A'))).toBe(true))
     const absence = calls.find((call) => call.url.includes('/judgments/proposition/A'))
     expect(JSON.parse(String(absence?.init?.body))).toMatchObject({

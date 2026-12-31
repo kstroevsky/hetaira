@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { NetworkSequenceWorkbench } from './NetworkSequenceWorkbench'
 
 afterEach(() => cleanup())
@@ -19,13 +20,13 @@ it('submits exact snapshot and segmentation selectors for a new sequence analysi
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  fireEvent.change(await screen.findByLabelText('ID снимка'), {
+  fireEvent.change(await screen.findByLabelText(/^Снимок/), {
     target: { value: 'snapshot-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID segmentation run'), {
+  fireEvent.change(screen.getByLabelText(/^Сегментация/), {
     target: { value: 'segmentation-1' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Построить модели' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Построить сети' }))
 
   await waitFor(() => {
     const request = requests.find((item) => item.init?.method === 'POST')
@@ -89,14 +90,21 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText(/unavailable · opportunity-receiver-label-permutation-v1/)).toBeVisible()
-  expect(screen.getByText(/valid 0 · distinct 1 · duplicates 0/)).toBeVisible()
-  expect(screen.getByText(/family 2 · holm · planned B 200 · p-min —/)).toBeVisible()
-  expect(screen.getAllByText('no_meaningful_counterfactual_variability')).toHaveLength(3)
-  expect(screen.getByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
-  expect(screen.getByText('outcome_dependent_pattern_discovery_requires_registered_evaluation_family')).toBeVisible()
-  expect(screen.getByText('Exponential excitation moment baseline')).toBeVisible()
-  expect(screen.getByText(/scientific unavailable · recovery unavailable/)).toBeVisible()
+  expect(await screen.findByText('Сравнения нет')).toBeVisible()
+  expect(
+    screen.getByText('Причина: случайные варианты почти не отличаются друг от друга.'),
+  ).toBeVisible()
+  expect(techValue('Случайная сеть: метод')).toBe('opportunity-receiver-label-permutation-v1')
+  expect(techValue('Случайная сеть: принято перестановок')).toBe('0')
+  expect(techValue('Случайная сеть: разных')).toBe('1')
+  expect(techValue('Случайная сеть: повторов')).toBe('0')
+  expect(techValue('Случайная сеть: семейство')).toBe(
+    '2 проверок, holm, запланировано 200, наименьшее p —',
+  )
+  expect(techValue('Последовательности: семейство')).toBe('0 проверок, none')
+  expect(techValue('Возбуждение: проверка на синтетике')).toBe('unavailable')
+  expect(screen.getByText('Оценки нет')).toBeVisible()
+  expect(screen.getByText('Причина: меньше 20 сообщений.')).toBeVisible()
 })
 
 it('shows LAB-05 lineage, held-out sequence, and conditional receiver diagnostics', async () => {
@@ -166,14 +174,41 @@ it('shows LAB-05 lineage, held-out sequence, and conditional receiver diagnostic
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText('Условный receiver-choice GOF')).toBeVisible()
-  expect(screen.getByText((_, element) => (
-    element?.tagName === 'SMALL'
-    && element.textContent?.includes('does_not_generate_timing') === true
-  ))).toBeVisible()
-  expect(screen.getByText(/eligible episodes 10 · development 8 · held-out 2/)).toBeVisible()
-  expect(screen.getByText(/support 0.500 \(1\/2\) · confidence 0.500 · lift 1.000/)).toBeVisible()
-  expect(screen.getByText('Линии interaction-сообществ')).toBeVisible()
-  expect(screen.getByText(/VI 0.200 · overlap 0.800 · shared 5/)).toBeVisible()
-  expect(screen.getByText(/events 2 · ambiguous 1/)).toBeVisible()
+  expect(
+    await screen.findByText('Ни одно отличие от случайного выбора не подтвердилось'),
+  ).toBeVisible()
+  expect(screen.getByText('Сосредоточенность адресатов')).toBeVisible()
+  expect(screen.getByText('0,500 против 0,300')).toBeVisible()
+  expect(techValue('Выбор адресата: время')).toMatch(/does_not_generate_timing/)
+  expect(screen.getByText('Искали в сессиях: 8. Отложили для проверки: 2.')).toBeVisible()
+  expect(techValue('Последовательности: подходящих сессий')).toBe('10')
+  // The held-out test: seen in 1 of 2 sessions, p after correction 0.03.
+  expect(screen.getByText('чаще случайного')).toBeVisible()
+  expect(
+    screen
+      .getByText('1 из 2')
+      .closest('tr')
+      ?.textContent,
+  ).toBe('A → B1 из 20,5001,0000,400,030')
+  expect(screen.getByText('Январь 2026 → Февраль 2026').closest('tr')?.textContent).toBe(
+    'Январь 2026 → Февраль 2026580\u00a0%0,200',
+  )
+  expect(techValue('Преемственность групп')).toMatch(/событий 2, неоднозначных 1/)
+})
+
+it('does not show an act transition as absent when only the most frequent ones were returned', async () => {
+  const transitions = Array.from({ length: 30 }, (_, i) => ({ from: `A${i}`, to: 'B', count: 30 - i }))
+  const payload = {
+    multilayer_communities: { layers: {}, dynamic_interaction: [], knowledge_flow: { reason: 'x' } },
+    excitation_moment_baseline: { status: 'unavailable' },
+    network_motifs: { status: 'unavailable', permutations: 0, motifs: {} },
+    dialogue_sequences: { status: 'available', frequent_patterns: [], transitions },
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { container } = render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
+
+  expect(await screen.findByText('Что обычно идёт за чем')).toBeVisible()
+  expect(container.querySelectorAll('.hx-hmat-cell.zero')).toHaveLength(0)
+  expect(container.querySelectorAll('.hx-hmat-cell.hatched')).toHaveLength(31 * 31 - 30)
 })

@@ -84,14 +84,16 @@ it('keeps deterministic reply features inspectable and unavailable dependencies 
     </QueryClientProvider>,
   )
 
-  const summary = await screen.findByText(
-    'Challenger features · reply-candidate-features@0.1.0 · ranking effect none',
+  fireEvent.click(await screen.findByText('Как посчитаны эти догадки'))
+  expect(screen.getByText(/влияние на порядок:/)).toHaveTextContent(
+    'Признаки reply-candidate-features@0.1.0, влияние на порядок: none',
   )
-  fireEvent.click(summary)
   expect(screen.getByText('time_gap')).toBeVisible()
   expect(screen.getByText('topic_context_similarity')).toBeVisible()
   expect(screen.getByText('pinned_per_message_topic_feature_contract_not_defined')).toBeVisible()
-  expect(screen.getByText(/uncertainty PROVISIONAL · endpoint NO_LINK_ALLOWED/)).toBeVisible()
+  expect(screen.getByText(/предложена как связь/)).toHaveTextContent(
+    /uncertainty PROVISIONAL, endpoint NO_LINK_ALLOWED, probability unavailable, sampling unavailable/,
+  )
 })
 
 it('creates a durable graph run before execution and exposes live progress', async () => {
@@ -158,7 +160,40 @@ it('creates a durable graph run before execution and exposes live progress', asy
 
   fireEvent.click(await screen.findByRole('button', { name: /Построить граф/ }))
   const progress = await screen.findByRole('region', { name: 'Прогресс графового анализа' })
-  expect(progress).toHaveTextContent('running')
-  expect(progress).toHaveTextContent('60%')
+  expect(progress).toHaveTextContent('Считаем')
+  expect(progress).toHaveTextContent(/60\s%/)
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/graph-run-ops/resume'))).toBe(true)
+})
+
+it('draws replies by day from the whole snapshot of the run, not from the loaded links', async () => {
+  const message = (id: string) => ({
+    id, conversation_id: 'c1', external_id: id, revision_id: `r-${id}`, sender_id: 'p1', sender_name: 'Анна',
+    sent_at: '2025-01-01T09:00:00Z', text: 'Синтетика', text_hash: 'a'.repeat(64),
+  })
+  const graph = {
+    run: { id: 'run-1', snapshot_id: 'snapshot-old', run_type: 'conversation-graph', status: 'completed', progress: 1, configuration: {}, started_at: null, completed_at: null, error: null, tasks: [] },
+    validity_report: {}, messages: [message('m1')], explicit_replies: [], response_candidates: [],
+    discourse_relations: [], page: { offset: 0, limit: 250 }, guardrail: 'Provisional only.',
+  }
+  const day = (date: string, id: string) => ({ date, answered: 40, unanswered: 2, outcome_unknown: 0, unresolved_sender: 0, first_message_id: id })
+  const portrait = { coverage: {}, period_comparison: {}, reply_activity: { day_basis: 'stored_sent_at_utc', message_outcomes: null, days: [day('2024-01-01', 'm-first'), day('2024-01-05', 'm-late')] } }
+  const urls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    urls.push(url)
+    const payload = url.includes('/group-portrait') ? portrait : url.includes('/annotation-sets') ? [] : graph
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }))
+  const onOpenSourceAnchor = vi.fn()
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ConversationGraphWorkbench corpusId="c1" onOpenEvidence={() => undefined} onOpenSourceAnchor={onOpenSourceAnchor} />
+    </QueryClientProvider>,
+  )
+  const tab = await screen.findByRole('tab', { name: /^Лента/ })
+  expect(urls.some((url) => url.includes('/group-portrait'))).toBe(false)
+  fireEvent.click(tab)
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть первое сообщение дня' }))
+  expect(urls).toContain('/api/corpora/c1/group-portrait?snapshot_id=snapshot-old')
+  expect(onOpenSourceAnchor).toHaveBeenCalledWith({ corpusId: 'c1', snapshotId: 'snapshot-old', messageId: 'm-late' })
 })

@@ -169,7 +169,8 @@ async function run() {
         server5xx.push(`${status} ${url}`)
       } else if (
         status === 404 &&
-        /^\/api\/corpora\/[^/]+\/observatory$/.test(new URL(url).pathname)
+        // Both answer 404 until the analysis has been run; the views then offer to run it
+        /^\/api\/corpora\/[^/]+\/(observatory|conversation-graph)$/.test(new URL(url).pathname)
       ) {
         expectedOptional404s.push(`${status} ${url}`)
       } else if (status >= 400) {
@@ -206,7 +207,8 @@ async function run() {
     await searchInput.press('Enter')
 
     // Wait for hits returned by live PG18 FTS/trigram
-    const firstHitBtn = page.locator('.search-hit-row-wrap .message-row').first()
+    const results = page.getByLabel('Результаты поиска по архиву')
+    const firstHitBtn = results.getByRole('button', { name: 'Открыть источник' }).first()
     await firstHitBtn.waitFor({ state: 'visible' })
     await firstHitBtn.click()
 
@@ -227,7 +229,7 @@ async function run() {
 
     // Pin anchor turn into the Evidence Basket directly from Scoped Source Context Reader
     await page
-      .locator('.source-turn-row.anchor')
+      .locator('.cs-anchor')
       .getByRole('button', { name: /В доказательства/i })
       .click()
     await page.getByRole('button', { name: /Корзина доказательств \(1\)/i }).waitFor({ state: 'visible' })
@@ -245,38 +247,43 @@ async function run() {
     // Flow 3: P1.5 Investigation + Kitagawa Comparison Composer
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: /Корзина доказательств/i }).click()
-    const modal = page.getByRole('dialog', { name: /Собрать исследование из доказательств/i })
+    const modal = page.getByRole('dialog', { name: 'Собрать исследование' })
     await modal.waitFor({ state: 'visible' })
 
     await modal.getByLabel('Название исследования').fill('E2E Сдвиг откликов с разложением Китагавы')
     await modal.getByLabel('Исследовательский вопрос').fill('Меняется ли доля ответов внутри сопоставимых страт?')
     await modal.getByLabel('Раздел размещения').selectOption('participant')
-    await modal.getByLabel('Вывод (интерпретация)').fill('Общий спад объясняется сдвигом состава страт, а не падением отклика.')
-    await modal.getByLabel('Границы применимости и ограничения').fill('Синтетический снимок PG18 E2E.')
+    await modal.getByLabel('Вывод', { exact: true }).fill('Общий спад объясняется сдвигом состава страт, а не падением отклика.')
+    await modal.getByLabel('Границы применимости').fill('Синтетический снимок PG18 E2E.')
 
     // Enable Kitagawa Comparison Builder inside InvestigationComposerModal
     await modal.getByLabel(/Прикрепить количественное сравнение/i).check()
-    await modal.getByLabel('before ключ страты 1').fill('direct')
-    await modal.getByLabel('before подпись страты 1').fill('Прямые вопросы')
-    await modal.getByLabel('before eligible страты 1').fill('20')
-    await modal.getByLabel('before confirmed страты 1').fill('14')
-    await modal.getByLabel('before unresolved страты 1').fill('1')
-    await modal.getByLabel('after ключ страты 1').fill('direct')
-    await modal.getByLabel('after подпись страты 1').fill('Прямые вопросы')
-    await modal.getByLabel('after eligible страты 1').fill('20')
-    await modal.getByLabel('after confirmed страты 1').fill('16')
-    await modal.getByLabel('after unresolved страты 1').fill('1')
+    await modal.getByLabel('Что считаем').fill('вопросы')
+    await modal.getByLabel('До, группа 1: название').fill('Прямые вопросы')
+    await modal.getByLabel('До, группа 1: всего').fill('20')
+    await modal.getByLabel('До, группа 1: подтверждено').fill('14')
+    await modal.getByLabel('До, группа 1: неизвестно').fill('1')
+    await modal.getByLabel('После, группа 1: название').fill('Прямые вопросы')
+    await modal.getByLabel('После, группа 1: всего').fill('20')
+    await modal.getByLabel('После, группа 1: подтверждено').fill('16')
+    await modal.getByLabel('После, группа 1: неизвестно').fill('1')
 
     await modal.getByRole('button', { name: 'Опубликовать исследование' }).click()
     await modal.waitFor({ state: 'hidden' })
 
     // Redirects to Исследования (pinned SavedInvestigation) with Kitagawa block rendered!
-    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.getByLabel('Сохранённые исследования').waitFor({ state: 'visible' })
     await page.getByText('E2E Сдвиг откликов с разложением Китагавы').first().waitFor({ state: 'visible' })
-    await page.getByText(/Разложение Китагавы/i).waitFor({ state: 'visible' })
+    // 14 of 20 against 16 of 20 inside one stratum: all of the change is behaviour, none is composition
+    await page.getByText(/70,0\s%\s→\s80,0\s%/).waitFor({ state: 'visible' })
+    await page.getByText('Или просто сменился состав?').waitFor({ state: 'visible' })
+    await page.getByText('Да, выросла', { exact: true }).waitFor({ state: 'visible' })
+    await page.getByText(/^\+10,0\sп\.п\.$/).first().waitFor({ state: 'visible' })
+    await page.getByText(/от \+5,0 до \+15,0\sп\.п\./).waitFor({ state: 'visible' })
 
     // Verify the SAME shared claim card is live on Обзор!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.locator('summary', { hasText: 'Выводы группы' }).click()
     await page.getByText('Общий спад объясняется сдвигом состава страт, а не падением отклика.').waitFor({ state: 'visible' })
     console.log('ok 3 - E2E_FLOW_3_OK: comparison_composer_and_shared_live_cards')
 
@@ -288,27 +295,28 @@ async function run() {
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
 
     // Ensure the participant attached to the shared claim is selected (Анна is first alphabetically)
-    await page.getByRole('button', { name: /Уточнить имя \/ идентичность/i }).click()
+    await page.getByRole('button', { name: 'Уточнить имя' }).click()
     const idForm = page.getByLabel(/Коррекция имени участника/i)
     await idForm.waitFor({ state: 'visible' })
     await idForm.getByLabel('Новое отображаемое имя').fill('Анна Соколова')
     await idForm.getByLabel('Основание правки').fill('E2E проверка сопоставления имени')
-    await idForm.getByRole('button', { name: 'Сохранить правку идентичности' }).click()
+    await idForm.getByRole('button', { name: 'Сохранить правку' }).click()
 
     await page.getByText(/Имя обновлено → «Анна Соколова»/i).waitFor({ state: 'visible' })
 
     // Check Обзор: shared claim MUST show "Требует пересмотра" atomically!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.locator('summary', { hasText: 'Выводы группы' }).click()
     await page.getByText(/Требует пересмотра: изменилась зависимость/i).waitFor({ state: 'visible' })
 
     // Supersede with explicit opt-in acknowledgment (starts unchecked!)
     const claimCard = page.locator('.shared-claim-card').first()
-    await claimCard.getByRole('button', { name: /Новая ревизия/i }).click()
-    const ackBox = claimCard.getByLabel(/Подтвердить актуальные зависимости/i)
+    await claimCard.getByRole('button', { name: 'Новая версия' }).click()
+    const ackBox = claimCard.getByLabel(/Зависимости проверены/)
     assert.equal(await ackBox.isChecked(), false, 'Opt-in ack box MUST start unchecked')
     await ackBox.check()
     await claimCard.getByLabel(/Обновлённый вывод/i).fill('Перепроверено после уточнения имени Анны Соколовой.')
-    await claimCard.getByRole('button', { name: 'Принять новую ревизию' }).click()
+    await claimCard.getByRole('button', { name: 'Принять новую версию' }).click()
 
     await page.getByText('Перепроверено после уточнения имени Анны Соколовой.').waitFor({ state: 'visible' })
     await page.waitForFunction(
@@ -326,8 +334,10 @@ async function run() {
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Отношения', exact: true }).click()
     await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
-    await page.getByText(/Вовлечённость \(отдельно от согласия\)/i).waitFor({ state: 'visible' })
-    await page.getByText(/Выраженное согласие и расхождения/i).waitFor({ state: 'visible' })
+    await page
+      .getByText(/Ответ не означает согласия|Прямых ответов друг другу/)
+      .first()
+      .waitFor({ state: 'visible' })
 
     await page.getByRole('button', { name: 'Идеи и споры', exact: true }).click()
     await page.getByLabel(/История идей, дискуссий и сквозных веток/i).waitFor({ state: 'visible' })
@@ -365,7 +375,7 @@ async function run() {
 
     // Navigate to Исследования in Legacy mode, then Back to '/' -> MUST remain on Корпусы!
     await page.getByRole('button', { name: 'Исследования', exact: true }).click()
-    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.getByLabel('Сохранённые исследования').waitFor({ state: 'visible' })
     await page.goBack({ waitUntil: 'networkidle' })
     assert.equal(
       await page.getByRole('button', { name: 'Отношения', exact: true }).count(),
@@ -384,7 +394,7 @@ async function run() {
 
     // Narrow viewport (640x900 <= 700px): Search & Filters MUST remain visible & usable!
     await page.setViewportSize({ width: 640, height: 900 })
-    const narrowSearch = page.getByPlaceholder(/Поиск по всему снимку архива/i)
+    const narrowSearch = page.getByLabel('Поиск по архиву', { exact: true })
     await narrowSearch.waitFor({ state: 'visible' })
     await page.getByRole('button', { name: 'Фильтры', exact: true }).waitFor({ state: 'visible' })
     console.log('ok 6 - E2E_FLOW_6_OK: pilot_legacy_toggle_and_narrow_viewport')
@@ -397,7 +407,7 @@ async function run() {
     //         -> reload persistence -> reset back to S2)
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
-    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    await page.getByText(/^8 сообщений за/).waitFor({ state: 'visible' })
     const snapSelect = page.getByLabel('Снимок корпуса', { exact: true })
     await snapSelect.waitFor({ state: 'visible' })
     const snapOptions = await snapSelect.locator('option').evaluateAll((opts) =>
@@ -409,7 +419,7 @@ async function run() {
 
     await snapSelect.selectOption(historicalSnap.value)
     await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
-    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+    await page.getByText(/^6 сообщений за/).waitFor({ state: 'visible' })
     assert.equal(
       new URL(page.url()).searchParams.get('scope_snapshot'),
       historicalSnap.value,
@@ -419,11 +429,11 @@ async function run() {
     // Full reload MUST preserve historical S1 scope!
     await page.reload({ waitUntil: 'networkidle' })
     await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
-    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+    await page.getByText(/^6 сообщений за/).waitFor({ state: 'visible' })
 
     // Reset back to latest snapshot S2
     await page.getByRole('button', { name: 'К текущему снимку' }).click()
-    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    await page.getByText(/^8 сообщений за/).waitFor({ state: 'visible' })
     assert.equal(new URL(page.url()).searchParams.get('scope_snapshot'), null)
     console.log('ok 7 - E2E_FLOW_7_OK: shared_snapshot_selector_and_historical_replay')
 
@@ -431,19 +441,27 @@ async function run() {
     // Flow 8: M1 Cross-View Lens + Cross-Link + Reload + Back +
     //         P0.4 Continuing Thread Composer
     // ------------------------------------------------------------------
-    await page.getByRole('button', { name: 'Отношения', exact: true }).click()
-    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
-    // Switch lens to Интеллектуальная -> breadcrumb displays lens pill
+    // A pair without conclusions has no lens row, so the lens is chosen on Обзор and MUST carry over
     await page
-      .getByRole('tablist', { name: /Линзы пары/i })
+      .getByRole('group', { name: 'Линзы портрета группы' })
       .getByRole('button', { name: 'Интеллектуальная' })
       .click()
+    await page.getByRole('button', { name: 'Отношения', exact: true }).click()
+    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
+    await page
+      .getByRole('group', { name: 'Линзы пары' })
+      .getByRole('button', { name: 'Интеллектуальная', pressed: true })
+      .waitFor({ state: 'visible' })
     await page.getByText('Линза: Интеллектуальная').waitFor({ state: 'visible' })
     const relUrlWithLens = page.url()
     assert.equal(new URL(relUrlWithLens).searchParams.get('lens'), 'intellectual')
 
     // Follow cross-link to participant portrait -> origin return button appears & lens carries over!
-    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page
+      .getByRole('group', { name: 'Портреты участников пары' })
+      .getByRole('button')
+      .first()
+      .click()
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
     await page.getByRole('button', { name: /Вернуться: Отношения/i }).waitFor({ state: 'visible' })
     const destUrl = page.url()
@@ -461,7 +479,11 @@ async function run() {
     )
 
     // Re-enter cross-link, reload destination -> preserves lens & subject, then Back restores Отношения!
-    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page
+      .getByRole('group', { name: 'Портреты участников пары' })
+      .getByRole('button')
+      .first()
+      .click()
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
     await page.reload({ waitUntil: 'networkidle' })
     assert.equal(page.url(), destUrl)
@@ -476,14 +498,17 @@ async function run() {
     const sInput2 = page.getByPlaceholder(/Поиск по всему снимку архива/i)
     await sInput2.fill('методология')
     await sInput2.press('Enter')
-    const pinBtn = page.locator('.search-hit-pin-btn').first()
+    const pinBtn = page
+      .getByLabel('Результаты поиска по архиву')
+      .getByRole('button', { name: 'В доказательства' })
+      .first()
     await pinBtn.waitFor({ state: 'visible' })
     await pinBtn.click()
     await page.getByRole('button', { name: 'Собрать ветку спора' }).click()
-    const threadModal = page.getByRole('dialog', { name: /Собрать сквозную ветку/i })
+    const threadModal = page.getByRole('dialog', { name: 'Собрать ветку спора' })
     await threadModal.waitFor({ state: 'visible' })
-    await threadModal.getByLabel('Название ветки / идеи').fill('E2E Ветка второго снимка')
-    await threadModal.getByRole('button', { name: 'Создать сквозную ветку' }).click()
+    await threadModal.getByLabel('Название ветки').fill('E2E Ветка второго снимка')
+    await threadModal.getByRole('button', { name: 'Создать ветку' }).click()
     await threadModal.waitFor({ state: 'hidden' })
     await page.getByLabel(/История идей, дискуссий и сквозных веток/i).waitFor({ state: 'visible' })
     await page.getByText('E2E Ветка второго снимка').first().waitFor({ state: 'visible' })
@@ -502,7 +527,7 @@ async function run() {
     const domainCorpus = corporaList.find((c) => c.name === 'Доменный E2E Архив (PG18)')
     assert.ok(domainCorpus, 'Expected seeded Доменный E2E Архив (PG18)')
 
-    await page.locator('.corpus-selector select').selectOption(domainCorpus.id)
+    await page.getByLabel('Корпус', { exact: true }).selectOption(domainCorpus.id)
 
     // Fetch exact proposition & concept coordinates from live PG18 semantic-identity & knowledge-flow APIs
     const siApiResp = await fetch(`${apiOrigin}/api/corpora/${domainCorpus.id}/semantic-identity`)
@@ -518,29 +543,43 @@ async function run() {
     assert.ok(reusedEvent, 'Expected deterministic REUSED event on domain corpus')
 
     // 1) Open Исходы: verify temporal_scope & state hash, create manual DECISION via UI form
+    // The methods list opens from its hub
+    await page.getByRole('button', { name: 'Методы и проверка', exact: true }).click()
     await page.getByRole('button', { name: 'Исходы', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    const outcomeHashBefore = await page
-      .locator('.outcome-contract')
-      .getByText(/state hash:/)
-      .textContent()
+    const stateHash = () =>
+      page
+        .locator('dt')
+        .filter({ hasText: /^Состояние$/ })
+        .locator('xpath=following-sibling::dd[1]')
+        .textContent()
+    await page.getByText(/Расчёт сделан задним числом/).waitFor({ state: 'visible' })
+    const outcomeHashBefore = await stateHash()
     assert.ok(outcomeHashBefore, 'Expected consumption_manifest state hash on OutcomeWorkbench')
 
-    await page.getByLabel('Тип объекта исхода').selectOption('DECISION')
-    await page.getByLabel('Ревьюер объекта').fill('e2e-r1')
-    await page.getByLabel('ID исходной ревизии').fill(propMention.revision_id)
-    await page.getByLabel('Начало спана').fill(String(propMention.start_codepoint))
-    await page.getByLabel('Конец спана').fill(String(propMention.end_codepoint))
-    await page.getByLabel('ID пропозиции объекта').fill(propMention.id)
-    await page.getByLabel('Обоснование создания объекта').fill('E2E manual decision on PG18')
-    await page.getByRole('button', { name: 'Создать объект исхода' }).click()
+    await page.getByText('Записать исход вручную', { exact: true }).click()
+    await page.getByRole('combobox', { name: 'Что это', exact: true }).selectOption('DECISION')
+    await page.getByLabel('Кто записывает', { exact: true }).fill('e2e-r1')
+    await page.getByLabel('Идентификатор версии реплики', { exact: true }).fill(propMention.revision_id)
+    await page.getByLabel('Начало фрагмента', { exact: true }).fill(String(propMention.start_codepoint))
+    await page.getByLabel('Конец фрагмента', { exact: true }).fill(String(propMention.end_codepoint))
+    await page.getByLabel('Идентификатор утверждения', { exact: true }).fill(propMention.id)
+    await page.getByLabel('Обоснование', { exact: true }).fill('E2E manual decision on PG18')
+    await page.getByRole('button', { name: 'Создать запись', exact: true }).click()
 
-    const decisionBtn = page.locator('.outcome-list button').filter({ hasText: 'DECISION' }).first()
-    await decisionBtn.waitFor({ state: 'visible' })
-    const outcomeHashAfter = await page
-      .locator('.outcome-contract')
-      .getByText(/state hash:/)
-      .textContent()
+    const candidates = page.getByRole('region', { name: 'Кандидаты' })
+    const findDecision = async () => {
+      const decision = candidates.locator('.vw-picks button').filter({ hasText: 'Решение' }).first()
+      const next = candidates.getByRole('button', { name: 'Дальше', exact: true })
+      await candidates.locator('.vw-picks button').first().waitFor({ state: 'visible' })
+      while (!(await decision.count()) && (await next.count()) && (await next.isEnabled())) {
+        await next.click()
+      }
+      await decision.waitFor({ state: 'visible' })
+      return decision
+    }
+    await page.getByText(/подтверждено [1-9]/).first().waitFor({ state: 'visible' })
+    await findDecision()
+    const outcomeHashAfter = await stateHash()
     assert.notEqual(
       outcomeHashAfter,
       outcomeHashBefore,
@@ -556,99 +595,102 @@ async function run() {
 
     // 2) Open Потоки знаний: verify temporal_scope & state hash, submit EXPOSED + INCORPORATED_INTO_DECISION
     await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    await page.locator('.knowledge-contract').getByText(/state hash:/).waitFor({ state: 'visible' })
+    await page.getByText(/Расчёт сделан задним числом/).waitFor({ state: 'visible' })
+    assert.ok(await stateHash(), 'Expected consumption_manifest state hash on KnowledgeFlowWorkbench')
 
     // Manual EXPOSED event
-    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
-    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
-    await page.getByLabel('Ревьюер события').fill('e2e-r1')
-    await page.getByLabel('ID участника события').fill(reusedEvent.actor_id)
-    await page.getByLabel('Обоснование события').fill('E2E concept-specific exposure on PG18')
-    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
-    await page.locator('.knowledge-event-chain').getByText('EXPOSED').first().waitFor({
-      state: 'visible',
+    await page.getByText('Записать событие вручную', { exact: true }).click()
+    await page.getByRole('combobox', { name: 'Вид упоминания', exact: true }).selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('Идентификатор упоминания', { exact: true }).fill(reusedEvent.subject_id)
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r1')
+    await page.getByLabel('Участник', { exact: true }).fill(reusedEvent.actor_id)
+    await page
+      .getByLabel('Обоснование', { exact: true })
+      .fill('E2E concept-specific exposure on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие', exact: true }).click()
+    await page.locator('.kf-events').getByText('Увидел', { exact: true }).first().waitFor({
+      state: 'attached',
     })
 
     // Switch to INCORPORATED_INTO_DECISION (verifying exposure auto-resets to UNKNOWN)
-    await page.getByLabel('Тип события знания').selectOption('INCORPORATED_INTO_DECISION')
+    await page.getByRole('combobox', { name: 'Событие', exact: true }).selectOption('INCORPORATED_INTO_DECISION')
     assert.equal(
-      await page.getByLabel('Уровень exposure').inputValue(),
+      await page.getByRole('combobox', { name: 'Видел ли мысль раньше', exact: true }).inputValue(),
       'UNKNOWN',
       'Switching away from EXPOSED MUST auto-reset exposure_level to UNKNOWN',
     )
-    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
-    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
-    await page.getByLabel('ID ревизии события').fill(reusedEvent.source_revision_id)
-    await page.getByLabel('Начало спана события').fill(String(reusedEvent.source_start_codepoint))
-    await page.getByLabel('Конец спана события').fill(String(reusedEvent.source_end_codepoint))
-    await page.getByLabel('ID решения DOM-03').fill(createdDecision.id)
-    await page.getByLabel('Время события знания').fill('2026-01-02T12:00')
-    await page.getByLabel('Обоснование события').fill('E2E decision incorporation on PG18')
-    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
-
-    const bindingsSection = page.getByLabel('Decision incorporation bindings')
-    await bindingsSection.waitFor({ state: 'visible' })
-    await bindingsSection.getByText(/at incorporation: reached · current: NOT_REVERSED/).waitFor({
-      state: 'visible',
-    })
-
-    // 3) Reverse the Decision in Исходы via UI -> verify Потоки знаний discloses REVERSED live!
-    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
-    const decisionBtnAgain = page
-      .locator('.outcome-list button')
-      .filter({ hasText: 'DECISION' })
-      .first()
-    await decisionBtnAgain.waitFor({ state: 'visible' })
-    await decisionBtnAgain.click()
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
+    await page.getByRole('combobox', { name: 'Вид упоминания', exact: true }).selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('Идентификатор упоминания', { exact: true }).fill(reusedEvent.subject_id)
     await page
-      .getByRole('region', { name: 'Human outcome review' })
-      .locator('select')
-      .selectOption('reversed')
-    await page.getByLabel('Outcome event time').fill('2026-01-03T12:00')
-    await page.getByLabel('Outcome event evidence').fill('E2E explicit decision reversal')
-    await page.getByRole('button', { name: 'Append reviewed event' }).click()
-    await page.locator('.outcome-history').getByText(/reversed/).waitFor({ state: 'visible' })
+      .getByLabel('Идентификатор версии реплики', { exact: true })
+      .fill(reusedEvent.source_revision_id)
+    await page
+      .getByLabel('Начало фрагмента', { exact: true })
+      .fill(String(reusedEvent.source_start_codepoint))
+    await page
+      .getByLabel('Конец фрагмента', { exact: true })
+      .fill(String(reusedEvent.source_end_codepoint))
+    await page.getByLabel('Идентификатор решения', { exact: true }).fill(createdDecision.id)
+    await page.getByLabel('Когда', { exact: true }).fill('2026-01-02T12:00')
+    await page.getByLabel('Обоснование', { exact: true }).fill('E2E decision incorporation on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие', exact: true }).click()
+    const bindingRow = page.getByRole('row').filter({ hasText: createdDecision.id.slice(0, 8) })
+    await bindingRow.filter({ hasText: /решено.*не отменено/ }).first().waitFor({ state: 'visible' })
+
+    // 3) Reverse the Decision in Исходы via UI -> verify Потоки знаний discloses the reversal live!
+    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
+    await (await findDecision()).click()
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r2')
+    await page.getByRole('combobox', { name: 'Состояние', exact: true }).selectOption('reversed')
+    await page.getByLabel('Когда это произошло', { exact: true }).fill('2026-01-03T12:00')
+    await page.getByLabel('На что опираетесь', { exact: true }).fill('E2E explicit decision reversal')
+    await page.getByRole('button', { name: 'Добавить запись', exact: true }).click()
+    await page
+      .getByRole('list', { name: 'История исхода' })
+      .getByText('Отменено', { exact: true })
+      .first()
+      .waitFor({ state: 'visible' })
 
     await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
-    await page
-      .getByLabel('Decision incorporation bindings')
-      .getByText(/at incorporation: reached · current: REVERSED/)
+    await bindingRow
+      .filter({ hasText: /решено\s*отменено/ })
+      .first()
       .waitFor({ state: 'visible' })
 
     // 4) SemanticIdentityWorkbench: Confirm (r1) -> Reject (r2) -> CONTESTED -> inline SPLIT
     await page.getByRole('button', { name: 'Идентичность', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    const nonExactCandidate = page
-      .locator('.semantic-identity-candidates button.identity-candidate')
-      .filter({ hasNotText: 'similarity 1.000' })
+    await page.getByText(/Проверка сделана задним числом/).waitFor({ state: 'visible' })
+    const pairList = page.getByRole('region', { name: 'Пары на проверку' })
+    await pairList.waitFor({ state: 'visible' })
+    const nonExactCandidate = pairList
+      .locator('.vw-picks button')
+      .filter({ hasNotText: 'близость 1,000' })
       .first()
     if ((await nonExactCandidate.count()) > 0) {
       await nonExactCandidate.click()
     }
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r1')
-    await page.getByLabel('Semantic relation', { exact: true }).selectOption('SEMANTICALLY_EQUIVALENT')
-    await page.getByRole('button', { name: 'Confirm typed relation' }).click()
-    await page.getByText(/e2e-r1/).waitFor({ state: 'visible' })
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r1')
+    await page
+      .getByRole('combobox', { name: 'Если связь есть, какая', exact: true })
+      .selectOption('SEMANTICALLY_EQUIVALENT')
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click()
+    await page.getByText(/^e2e-r1, .*связь подтверждена/).waitFor({ state: 'visible' })
 
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
-    await page.getByRole('button', { name: 'Reject', exact: true }).click()
-    await page.getByRole('status').filter({ hasText: /CONTESTED/ }).waitFor({ state: 'visible' })
-    await page.getByText(/status CONTESTED · требуется явное разделение \(SPLIT\)/).waitFor({
-      state: 'visible',
-    })
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r2')
+    await page.getByRole('button', { name: 'Отклонить', exact: true }).click()
+    await page.getByRole('status').filter({ hasText: /Решения спорят/ }).waitFor({ state: 'visible' })
 
-    const contestedClusterCard = page
-      .locator('.identity-cluster-list article')
-      .filter({ hasText: /status CONTESTED/ })
+    const contestedCluster = page.getByRole('row').filter({ hasText: /оспорена, нужно разделить/ }).first()
+    await contestedCluster.waitFor({ state: 'visible' })
+    await contestedCluster.getByRole('button', { name: 'Разделить', exact: true }).click()
+    await page.getByLabel('Почему', { exact: true }).fill('E2E live PG18 cluster split retraction')
+    await page.getByRole('button', { name: 'Разделить группу', exact: true }).click()
+    await page
+      .getByRole('row')
+      .filter({ hasText: /разделение/ })
+      .filter({ hasText: /1 упоминание/ })
       .first()
-    await contestedClusterCard
-      .getByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' })
-      .click()
-    await page.getByLabel('Обоснование разделения').fill('E2E live PG18 cluster split retraction')
-    await page.getByRole('button', { name: 'Подтвердить SPLIT' }).click()
-    await page.getByText(/SPLIT · 1 members/).first().waitFor({ state: 'visible' })
+      .waitFor({ state: 'visible' })
 
     console.log('ok 9 - E2E_FLOW_9_OK: domain_operator_split_decision_uptake_incorporation')
 
@@ -656,17 +698,17 @@ async function run() {
     // Flow 10: CLOSE-01 CapabilitiesWorkbench & CLOSE-07 ReferenceReliabilityPanel
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Возможности', exact: true }).click()
-    await page.getByText('Реестр возможностей и научной зрелости').waitFor({ state: 'visible' })
-    await page.getByText('39 / 39').waitFor({ state: 'visible' })
-    await page.getByText('0 / 40 promoted').waitFor({ state: 'visible' })
-    await page.getByText('40 / 40').waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: /Реализовано 40 из 40, научно подтверждено 0/ }).waitFor({ state: 'visible' })
+    await page.getByText(/Пунктов плана закрыто: 39 из 39/).waitFor({ state: 'visible' })
+    await page.getByText('0 из 40').first().waitFor({ state: 'visible' })
+    await page.getByText(/связано с записями: 40 из 40/).waitFor({ state: 'visible' })
 
-    await page.getByLabel('Фильтр по траншу').selectOption('F')
+    await page.getByLabel('Транш').selectOption('F')
     await page.getByText('DOM-04-D1', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Исторические стадии \(1\)/ }).click()
+    await page.getByRole('button', { name: 'Исторические (1)' }).click()
     await page.getByText('FIX-03-A', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Отложенные \(25\)/ }).click()
-    await page.getByLabel('Поиск по реестру возможностей').fill('DEFER-LLM')
+    await page.getByRole('button', { name: 'Отложенные (25)' }).click()
+    await page.getByLabel('Найти', { exact: true }).fill('DEFER-LLM')
     await page.getByText('DEFER-LLM', { exact: true }).waitFor({ state: 'visible' })
 
     // Open Разметка (AnnotationWorkbench) with a live PG18 reference set and verify ReferenceReliabilityPanel
@@ -691,37 +733,29 @@ async function run() {
     )
 
     await page.getByRole('button', { name: 'Разметка', exact: true }).click()
-    const reliabilityHeading = page.getByText(
-      'Протоколы разбиения, выборки, дрейфа и хронологической оценки',
-    )
-    await reliabilityHeading.waitFor({ state: 'visible' })
-    const deskLayoutBox = await page.locator('.annotation-layout').boundingBox()
-    const panelBox = await page.locator('.reference-reliability-panel').boundingBox()
+    const protocols = page.getByRole('region', { name: 'Как набор защищён от самообмана' })
+    await protocols.waitFor({ state: 'visible' })
+    await page.locator('.an-desk').waitFor({ state: 'visible' })
+    const deskLayoutBox = await page.locator('.an-desk').boundingBox()
+    const panelBox = await protocols.boundingBox()
     assert.ok(
       deskLayoutBox && deskLayoutBox.height >= 200,
-      `Expected AnnotationDesk .annotation-layout height >= 200px, got ${JSON.stringify(deskLayoutBox)}`,
+      `Expected annotation desk height >= 200px, got ${JSON.stringify(deskLayoutBox)}`,
     )
     assert.ok(
       panelBox && panelBox.y >= deskLayoutBox.y + deskLayoutBox.height - 1,
-      `Expected ReferenceReliabilityPanel below AnnotationDesk without overlap: desk=${JSON.stringify(deskLayoutBox)}, panel=${JSON.stringify(panelBox)}`,
+      `Expected the protocols below the desk without overlap: desk=${JSON.stringify(deskLayoutBox)}, panel=${JSON.stringify(panelBox)}`,
     )
 
-    await page.getByRole('tab', { name: /Отбор и test/ }).click()
-    await page
-      .getByRole('button', { name: /Заморозить контрольную выборку test/ })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Дрейф REF-03/ }).click()
-    await page
-      .getByRole('button', { name: 'Заморозить протокол дрейфа' })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Хронология REF-05/ }).click()
-    await page
-      .getByRole('button', { name: /Заморозить срез \(REF-05\)/ })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Разбиение/ }).click()
-    await page
-      .getByRole('button', { name: /Зафиксировать унаследованные политики \(REF-04\)/ })
-      .waitFor({ state: 'visible' })
+    for (const [tab, button] of [
+      [/^Отбор и проверка/, 'Заморозить контрольную выборку'],
+      [/^Дрейф/, 'Заморозить протокол'],
+      [/^Хронология/, 'Заморозить срез'],
+      [/^Разбиение/, 'Зафиксировать правила набора'],
+    ]) {
+      await protocols.getByRole('tab', { name: tab }).click()
+      await protocols.getByRole('button', { name: button, exact: true }).waitFor({ state: 'visible' })
+    }
 
     console.log('ok 10 - E2E_FLOW_10_OK: capabilities_projection_and_reference_reliability_panel')
 

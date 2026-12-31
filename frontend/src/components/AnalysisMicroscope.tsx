@@ -1,235 +1,282 @@
-import { ChevronDown, ChevronRight, Copy, GitCompareArrows, Paperclip } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Copy, FileText, Play } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 
-import type { Annotation, Microscope } from '../api/types'
+import type { Annotation, Microscope, MicroscopeSection } from '../api/types'
 import { MethodTip } from './MethodTip'
+import { valueRu } from './ui/annotationLabels'
+import { countRu, dateTimeRu } from './ui/formatRu'
+import { MessageAttachments } from './ui/MessageAttachments'
+import { Fold } from './ui/MethodFrame'
+import { observationRu } from './ui/observationLabels'
 
 type AnalysisMicroscopeProps = {
   microscope: Microscope
+  /** Left out while the source is already open. */
   onShowContext?: () => void
+  /** Starts the first analysis of an archive that has none. */
+  onAnalyze?: () => void
+  analyzing?: boolean
+  analyzeError?: Error | null
 }
 
-const labelTranslations: Record<string, string> = {
-  QUESTION: 'Запрос информации',
-  PROPOSE: 'Предложение плана действий',
-  AGREE: 'Согласие',
-  DISAGREE: 'Возражение',
-  COMMIT: 'Обязательство',
-  ACKNOWLEDGE: 'Сигнал понимания',
-  ASSERT: 'Утверждение',
-  UNCERTAIN: 'Неуверенность',
-  COMMITTED: 'Приверженность утверждению',
-  REASON_GIVING: 'Обоснование',
-  ACKNOWLEDGED: 'Получено и замечено',
-  CLARIFICATION_REQUESTED: 'Запрошено уточнение',
-  REPAIRED: 'Исправление понимания',
-  support: 'Поддержка целевой пропозиции',
-  oppose: 'Возражение против целевой пропозиции',
-  suspend: 'Позиция не принята и не отвергнута',
+/** Word-level detail is folded. Everything else, new kinds included, is always listed. */
+const FOLDED_SECTIONS = new Set([
+  'linguistic_features',
+  'entity_mention',
+  'coreference_candidates',
+  'linguistic_parser_output',
+])
+
+const confidenceRu = (value: number | null) => (value === null ? '' : value.toFixed(2).replace('.', ','))
+
+function rangeOf(annotation: Annotation): [number, number] | null {
+  const evidence = annotation.evidence[0]
+  return evidence?.start_codepoint !== undefined && evidence.end_codepoint !== undefined
+    ? [evidence.start_codepoint, evidence.end_codepoint]
+    : null
 }
 
-function annotationLabel(annotation: Annotation): string {
-  const label = String(
-    annotation.value.label ??
-      annotation.value.position ??
-      annotation.value.text ??
-      annotation.kind,
-  )
-  return labelTranslations[label] ?? label
-}
-
-function AttachmentPills({
-  attachments,
-}: {
-  attachments: Microscope['message']['attachments']
-}) {
-  if (!attachments || attachments.length === 0) return null
-  return (
-    <div className="attachment-pill-row">
-      {attachments.map((att, idx) => (
-        <span
-          key={`${att.label}:${idx}`}
-          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
-        >
-          <Paperclip aria-hidden="true" size={11} />
-          {att.label}
-        </span>
-      ))}
-    </div>
-  )
-}
-
-function EvidenceText({ microscope }: { microscope: Microscope }) {
-  const ranges = useMemo(() => {
-    const output: Array<{ start: number; end: number; kind: string }> = []
-    for (const section of microscope.sections) {
-      for (const annotation of section.annotations) {
-        const evidence = annotation.evidence[0]
-        if (evidence?.start_codepoint !== undefined && evidence.end_codepoint !== undefined) {
-          output.push({
-            start: evidence.start_codepoint,
-            end: evidence.end_codepoint,
-            kind: section.key,
-          })
-        }
-      }
-    }
-    return output
-      .sort((a, b) => a.start - b.start || b.end - a.end)
-      .filter(
-        (range, index, all) =>
-          index === 0 ||
-          range.start !== all[index - 1].start ||
-          range.end !== all[index - 1].end,
-      )
-  }, [microscope])
-  const text = microscope.message.text
-  const attachments = microscope.message.attachments ?? []
-  if (!text.trim()) {
-    return attachments.length > 0 ? (
-      <AttachmentPills attachments={attachments} />
-    ) : (
-      <p className="empty-media-note">(сообщение без текста)</p>
-    )
-  }
-  if (!ranges.length) {
-    return (
-      <>
-        <p>{text}</p>
-        <AttachmentPills attachments={attachments} />
-      </>
-    )
-  }
-  const codepoints = Array.from(text)
-  const parts: React.ReactNode[] = []
+/** Underlines what the observations rest on. Overlapping fragments are skipped, not cut. */
+function MarkedText({ text, marks }: { text: string; marks: Array<{ range: [number, number]; name?: string }> }) {
+  const points = Array.from(text)
+  const parts: ReactNode[] = []
   let cursor = 0
-  for (const range of ranges) {
-    const start = Math.max(0, Math.min(range.start, codepoints.length))
-    const end = Math.max(start, Math.min(range.end, codepoints.length))
-    if (start < cursor) continue
-    if (start > cursor) parts.push(codepoints.slice(cursor, start).join(''))
-    if (end > start) {
-      parts.push(
-        <mark className={`highlight ${range.kind}`} key={`${start}-${end}`}>
-          {codepoints.slice(start, end).join('')}
-        </mark>,
-      )
-    }
+  for (const { range, name } of [...marks].sort((a, b) => a.range[0] - b.range[0])) {
+    const start = Math.max(0, range[0])
+    const end = Math.min(points.length, range[1])
+    if (start < cursor || end <= start) continue
+    parts.push(points.slice(cursor, start).join(''))
+    parts.push(
+      <mark key={start} className="cs-mark">
+        {points.slice(start, end).join('')}
+      </mark>,
+      name ? <sup key={`${start}:name`}>{name}</sup> : null,
+    )
     cursor = end
   }
-  if (cursor < codepoints.length) parts.push(codepoints.slice(cursor).join(''))
+  parts.push(points.slice(cursor).join(''))
+  return <p className="cs-prose">{parts}</p>
+}
+
+function observationText(annotation: Annotation): string {
+  const { kind, value } = annotation
+  if (kind === 'linguistic_features' || kind === 'linguistic_parser_output') return 'Разобрано'
+  if (kind === 'coreference_candidates') return 'Есть варианты, выбор не сделан'
+  return typeof value.text === 'string' ? value.text : valueRu(kind, value)
+}
+
+function Observations({ section }: { section: MicroscopeSection }) {
+  return (
+    <li>
+      <span>{observationRu(section.key, section.title)}</span>
+      {section.annotations.length === 0 ? (
+        <span className="cs-none">Наблюдений нет</span>
+      ) : section.key === 'proposition' ? (
+        <div className="cs-props">
+          {section.annotations.map((annotation, index) => {
+            const range = rangeOf(annotation)
+            return (
+              <span key={annotation.id} title={observationText(annotation)}>
+                <b>П{index + 1}</b> {confidenceRu(annotation.raw_confidence)}{' '}
+                <small>{range ? `знаки ${range[0]}–${range[1]}` : observationText(annotation)}</small>
+              </span>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="vw-chips">
+          {section.annotations.map((annotation) => (
+            <span className="vw-chip" key={annotation.id}>
+              {observationText(annotation)} {confidenceRu(annotation.raw_confidence)}
+            </span>
+          ))}
+        </div>
+      )}
+    </li>
+  )
+}
+
+const WITHOUT_WORDS: Array<[known: boolean, name: string, note: string]> = [
+  [true, 'Лента и источник', 'видна вместе с метками вложений'],
+  [true, 'Число сообщений', 'считается наравне с остальными'],
+  [true, 'Явные ответы', 'учитываются, если они есть в экспорте'],
+  [false, 'Разбор слов и темы', 'читать нечего'],
+  [false, 'Поиск по смыслу', 'сравнивать нечего'],
+  [false, 'Согласие и возражение', 'позицию определить не по чему'],
+]
+
+function MessageWithoutWords() {
   return (
     <>
-      <p>{parts}</p>
-      <AttachmentPills attachments={attachments} />
+      <div className="cs-stack">
+        <h3>Три расчёта её учитывают, три не могут</h3>
+        <p className="ov-note">
+          Реплика есть, но слов в ней нет. Пустой текст не значит, что сказать было нечего.
+        </p>
+      </div>
+      <ul className="cs-uses">
+        {WITHOUT_WORDS.map(([known, name, note]) => (
+          <li key={name} className={known ? undefined : 'unknown'}>
+            <i aria-hidden="true" />
+            <span>
+              <b>{name}</b>
+              <small>{note}</small>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div className="cs-uses-key">
+        <span className="mt-key">
+          <i /> Учтена
+        </span>
+        <span className="mt-key">
+          <i className="none" /> Неизвестно: нет текста
+        </span>
+      </div>
     </>
   )
 }
 
-export function AnalysisMicroscope({ microscope, onShowContext }: AnalysisMicroscopeProps) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+export function AnalysisMicroscope({
+  microscope,
+  onShowContext,
+  onAnalyze,
+  analyzing = false,
+  analyzeError,
+}: AnalysisMicroscopeProps) {
   const [compareOpen, setCompareOpen] = useState(false)
-  const toggle = (key: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
+  const { message, sections } = microscope
+  const main = sections.filter((section) => !FOLDED_SECTIONS.has(section.key))
+  const rest = sections.filter((section) => FOLDED_SECTIONS.has(section.key))
+  const propositions = sections.find((section) => section.key === 'proposition')?.annotations ?? []
+  const acts = sections.find((section) => section.key === 'dialogue_act')?.annotations ?? []
+  const marked = propositions.length ? propositions : main.flatMap((section) => section.annotations)
+  const marks = marked.flatMap((annotation, index) => {
+    const range = rangeOf(annotation)
+    return range ? [{ range, name: propositions.length ? `П${index + 1}` : undefined }] : []
+  })
+  const hasWords = Boolean(message.text.trim())
+  const analyzed =
+    sections.some((section) => section.annotations.length > 0) ||
+    microscope.evidence_chain.some((stage) => stage.level === 'L1' && stage.items.length > 0)
+
   return (
-    <section className="microscope-pane" aria-label="Микроскоп анализа">
-      <div className="pane-heading microscope-heading">
-        <h2 className="method-heading">
-          Микроскоп анализа <MethodTip tip="analysisMicroscope" />
+    <section className="cs-col" aria-label="Разбор реплики">
+      <header className="cs-head">
+        <h2>
+          Разбор реплики № {message.external_id} <MethodTip tip="analysisMicroscope" />
         </h2>
-        <span className="message-id">ID: {microscope.message.external_id}</span>
-      </div>
-      <div className="source-block">
-        <div className="source-title">
-          <strong>Исходный текст сообщения</strong>
-          <span>{new Date(microscope.message.sent_at).toLocaleString('ru-RU')}</span>
-          <button className="plain-icon" type="button" aria-label="Копировать текст">
-            <Copy />
+        {onShowContext ? (
+          <button type="button" className="vw-btn sm" onClick={onShowContext}>
+            <FileText aria-hidden="true" size={15} /> В контексте
           </button>
-        </div>
-        <div className="source-text">
-          <EvidenceText microscope={microscope} />
-        </div>
-        <div className="source-foot">
-          <span>SHA-256 · {microscope.text_hash.slice(0, 12)}…</span>
-          <button type="button" onClick={onShowContext}>
-            Показать в контексте
+        ) : null}
+        <p className="ov-note">
+          {message.sender_name}, {dateTimeRu(message.sent_at)}
+        </p>
+        {hasWords ? (
+          <button
+            type="button"
+            className="ov-link"
+            onClick={() => {
+              void navigator.clipboard?.writeText(message.text)
+            }}
+          >
+            <Copy aria-hidden="true" size={15} />
+            Копировать текст
           </button>
+        ) : null}
+      </header>
+
+      {hasWords ? (
+        <MarkedText text={message.text} marks={marks} />
+      ) : (
+        <p className="cs-notext">
+          {message.attachments?.length ? 'Реплика без текста' : '(сообщение без текста)'}
+        </p>
+      )}
+      <MessageAttachments items={message.attachments} />
+
+      {!analyzed ? (
+        <div className="cs-start">
+          <h3>Базового разбора ещё нет</h3>
+          <p>
+            После расчёта здесь появятся речевые акты, пропозиции и позиции с точными границами в
+            тексте.
+          </p>
+          {onAnalyze ? (
+            <button type="button" className="vw-btn primary" disabled={analyzing} onClick={onAnalyze}>
+              <Play aria-hidden="true" size={15} />
+              {analyzing ? 'Считаем…' : 'Рассчитать базовый разбор'}
+            </button>
+          ) : null}
+          {analyzeError ? (
+            <p className="mt-error" role="alert">
+              Расчёт не выполнен: {analyzeError.message}
+            </p>
+          ) : null}
         </div>
-      </div>
-      <div className="annotation-sections">
-        {microscope.sections.map((section) => {
-          const isCollapsed = collapsed.has(section.key)
-          return (
-            <section className="annotation-group" key={section.key}>
-              <button
-                className="annotation-heading"
-                type="button"
-                onClick={() => toggle(section.key)}
-              >
-                {isCollapsed ? <ChevronRight /> : <ChevronDown />}
-                <strong>{section.title}</strong>
-                <span>{section.annotations.length}</span>
-                <span className="column-label">Уверенность</span>
-                <span className="column-label">Статус</span>
-              </button>
-              {isCollapsed ? null : (
-                <div className="annotation-list">
-                  {section.annotations.length ? (
-                    section.annotations.map((annotation, index) => (
-                      <div className="annotation-row" key={annotation.id}>
-                        <span className="ordinal">{index + 1}</span>
-                        <span className={`evidence-bar ${section.key}`} />
-                        <span className="annotation-name">{annotationLabel(annotation)}</span>
-                        <span className="confidence">
-                          {annotation.raw_confidence?.toFixed(2) ?? '—'}
-                        </span>
-                        <span className="status">
-                          <i />
-                          {annotation.status === 'provisional'
-                            ? 'Предварительно'
-                            : annotation.status}
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="empty-annotation">Наблюдений этого типа пока нет.</div>
-                  )}
+      ) : !hasWords ? (
+        <MessageWithoutWords />
+      ) : (
+        <>
+          <div>
+            <ul className="cs-obs">
+              {main.map((section) => (
+                <Observations key={section.key} section={section} />
+              ))}
+            </ul>
+            {rest.length ? (
+              <Fold title="Слова, имена и синтаксис">
+                <ul className="cs-obs">
+                  {rest.map((section) => (
+                    <Observations key={section.key} section={section} />
+                  ))}
+                </ul>
+              </Fold>
+            ) : null}
+          </div>
+          <p className="ov-note">
+            Числа показывают уверенность правил, а не вероятность. Всё здесь предварительно.
+          </p>
+          <div className="cs-model">
+            <span>
+              <small>Кодбук</small> RU v0.1
+            </span>
+            <span>
+              <small>Модель</small> <code>rules-ru-v1</code>
+            </span>
+            <button
+              type="button"
+              className="vw-btn sm"
+              aria-expanded={compareOpen}
+              onClick={() => setCompareOpen((value) => !value)}
+            >
+              {compareOpen ? 'Скрыть сравнение' : 'Сравнить модели'}
+            </button>
+            {compareOpen ? (
+              <div className="cs-compare">
+                <h3>Второй модели пока нет</h3>
+                <p>
+                  Подключите локальную модель, чтобы увидеть её разметку рядом с правилами.
+                  Детерминированная разметка останется отдельной версией.
+                </p>
+                <div>
+                  <b>rules-ru-v1</b>
+                  <span>{acts.map(observationText).join(', ') || 'Речевых актов нет'}</span>
+                  <span>
+                    {countRu(propositions.length, 'пропозиция', 'пропозиции', 'пропозиций')}
+                  </span>
                 </div>
-              )}
-            </section>
-          )
-        })}
-      </div>
-      <div className="microscope-footer">
-        <label>
-          Схема кодирования:
-          <select defaultValue="ru-v0.1">
-            <option value="ru-v0.1">RU Codebook v0.1</option>
-          </select>
-        </label>
-        <label>
-          Модель:
-          <select defaultValue="rules">
-            <option value="rules">rules-ru-v1</option>
-          </select>
-        </label>
-        <button type="button" onClick={() => setCompareOpen((value) => !value)}>
-          <GitCompareArrows /> Сравнить модели
-        </button>
-      </div>
-      {compareOpen ? (
-        <div className="compare-notice">
-          Подключите локальный или generic HTTP backend, чтобы сопоставить результаты.
-          Детерминированная разметка остаётся отдельной версией.
-        </div>
-      ) : null}
+                <div className="absent">
+                  <b>Локальная модель</b>
+                  <span>Не подключена</span>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
     </section>
   )
 }

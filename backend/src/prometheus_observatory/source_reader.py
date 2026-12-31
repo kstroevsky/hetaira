@@ -26,6 +26,7 @@ from .models import (
 )
 from .schemas import (
     MessageAttachmentSummaryRead,
+    RevisionLookupResponse,
     ScopedSourceLinkReviewRead,
     ScopedSourceProposedLinkRead,
     ScopedSourceProvenanceRead,
@@ -87,6 +88,22 @@ def _turn_read(
 class SourceReaderService:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def lookup_revisions(
+        self, corpus_id: str, snapshot_id: str, revision_ids: list[str]
+    ) -> RevisionLookupResponse:
+        snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+        if snapshot is None or snapshot.corpus_id != corpus_id:
+            raise LookupError("snapshot not found in corpus")
+        rows = self.session.execute(
+            self._scoped_turn_query(corpus_id, snapshot.id)
+            .where(SnapshotMessageRevision.revision_id.in_(sorted(set(revision_ids))))
+            .order_by(Message.sent_at, Message.id)
+        ).all()
+        return RevisionLookupResponse(
+            snapshot_id=snapshot.id,
+            items=[_turn_read(message, revision, person) for message, revision, person, _ in rows],
+        )
 
     def read_scoped_source(
         self,

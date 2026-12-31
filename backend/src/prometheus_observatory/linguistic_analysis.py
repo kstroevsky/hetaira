@@ -27,6 +27,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     Annotation,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -450,6 +451,167 @@ class LinguisticAnalysisService:
                 "Entity and coreference links are provisional textual hypotheses. "
                 "Missing parser output means unavailable analysis, not absence."
             ),
+        }
+
+    @staticmethod
+    def _classify_token_origin(token: dict[str, Any]) -> tuple[str, list[str]]:
+        text = str(token.get("text") or "").strip()
+        upos = str(token.get("upos") or "")
+        if upos == "PUNCT" or (text and not any(ch.isalnum() for ch in text)):
+            return "punct", []
+        morph = token.get("morphology")
+        if not isinstance(morph, dict):
+            return "unparsed", []
+        alternatives = morph.get("alternatives")
+        if (
+            morph.get("status") != "available"
+            or not isinstance(alternatives, list)
+            or not alternatives
+            or upos == "X"
+        ):
+            return "unparsed", []
+        selected_idx = morph.get("selected_index")
+        selected = next(
+            (
+                alt
+                for alt in alternatives
+                if isinstance(alt, dict) and alt.get("index") == selected_idx
+            ),
+            alternatives[0] if isinstance(alternatives[0], dict) else {},
+        )
+        methods = [str(m) for m in (selected.get("analyzer_methods") or [])]
+        if not methods:
+            return "dict", []
+        is_dict = all(m.lower() == "dictionaryanalyzer" for m in methods)
+        is_heuristic = any(
+            token_hint in m.lower()
+            for m in methods
+            for token_hint in ("fake", "unknown", "suffix", "prefix")
+        )
+        if is_heuristic:
+            return "guessed", methods
+        return ("dict" if is_dict else "guessed"), methods
+
+    def corpus_summary(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        run = self._analysis_run(corpus_id, run_id)
+        membership_rows = self.session.execute(
+            select(SnapshotMessageRevision.message_id, Message.external_id)
+            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                CorpusSnapshot.corpus_id == corpus_id,
+                Conversation.corpus_id == corpus_id,
+            )
+            .order_by(Message.sent_at, Message.id)
+        ).all()
+        external_by_msg = {msg_id: ext_id for msg_id, ext_id in membership_rows}
+        ordered_msg_ids = [msg_id for msg_id, _ in membership_rows]
+
+        object_filter = (
+            Annotation.object_id.in_(ordered_msg_ids)
+            if ordered_msg_ids
+            else Annotation.object_id == ""
+        )
+        annotations = list(
+            self.session.scalars(
+                select(Annotation).where(
+                    Annotation.run_id == run.id,
+                    Annotation.kind == "linguistic_features",
+                    object_filter,
+                )
+            )
+        )
+        payload_storage = ImmutablePayloadStorage(self.session, self.settings.object_store)
+        features_by_msg: dict[str, dict[str, Any]] = {}
+        for annotation in annotations:
+            if annotation.object_id not in features_by_msg:
+                features_by_msg[annotation.object_id] = payload_storage.read_annotation_value(
+                    annotation
+                )
+
+        total_dict = 0
+        total_guessed = 0
+        total_unparsed = 0
+        per_message: list[dict[str, Any]] = []
+        guess_groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        for msg_id in ordered_msg_ids:
+            value = features_by_msg.get(msg_id)
+            if not isinstance(value, dict):
+                continue
+            tokens = value.get("tokens") or []
+            m_dict = 0
+            m_guessed = 0
+            m_unparsed = 0
+            for token in tokens:
+                if not isinstance(token, dict):
+                    continue
+                origin, methods = self._classify_token_origin(token)
+                if origin == "punct":
+                    continue
+                if origin == "dict":
+                    m_dict += 1
+                elif origin == "guessed":
+                    m_guessed += 1
+                    surface = str(token.get("text") or "")
+                    lemma = str(token.get("lemma") or "")
+                    upos = str(token.get("upos") or "")
+                    key = (surface.lower(), lemma.lower(), upos)
+                    entry = guess_groups.get(key)
+                    if entry is None:
+                        entry = {
+                            "surface": surface,
+                            "lemma": lemma,
+                            "upos": upos,
+                            "methods": methods,
+                            "count": 0,
+                            "message_ids": [],
+                            "external_ids": [],
+                        }
+                        guess_groups[key] = entry
+                    entry["count"] += 1
+                    if msg_id not in entry["message_ids"]:
+                        entry["message_ids"].append(msg_id)
+                        entry["external_ids"].append(external_by_msg.get(msg_id, ""))
+                else:
+                    m_unparsed += 1
+
+            total_dict += m_dict
+            total_guessed += m_guessed
+            total_unparsed += m_unparsed
+            per_message.append(
+                {
+                    "message_id": msg_id,
+                    "external_id": external_by_msg.get(msg_id, ""),
+                    "word_count": m_dict + m_guessed + m_unparsed,
+                    "dict_count": m_dict,
+                    "guessed_count": m_guessed,
+                    "unparsed_count": m_unparsed,
+                }
+            )
+
+        sorted_guesses = sorted(
+            guess_groups.values(),
+            key=lambda item: (-item["count"], item["surface"].lower()),
+        )
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": run.snapshot_id,
+            "run_id": run.id,
+            "totals": {
+                "messages_analyzed": len(per_message),
+                "total_words": total_dict + total_guessed + total_unparsed,
+                "dict_count": total_dict,
+                "guessed_count": total_guessed,
+                "unparsed_count": total_unparsed,
+            },
+            "messages": per_message,
+            "guesses": sorted_guesses,
         }
 
     def _run_baseline(self, run: AnalysisRun) -> None:

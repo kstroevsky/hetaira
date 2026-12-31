@@ -1,7 +1,9 @@
-import { Filter, Pencil, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
+import { Filter, Lock, Pencil, Search, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import type { Corpus } from '../api/types'
+import type { Corpus, CorpusSnapshotSummary, MessageItem } from '../api/types'
+import { CorpusManagePopover } from './dialogs/CorpusManagePopover'
+import { HetairaLogo } from './ui/HetairaLogo'
 
 type TopbarProps = {
   corpora: Corpus[]
@@ -18,6 +20,17 @@ type TopbarProps = {
   onImport: () => void
   onRenameCorpus?: (id: string, name: string) => Promise<void>
   onDeleteCorpus?: (id: string, confirm: boolean) => Promise<void>
+  snapshots?: CorpusSnapshotSummary[]
+  activeWorkspaceSnapshotId?: string
+  activeWorkspaceManifestHash?: string
+  effectiveSnapshotId?: string
+  snapshotEditable?: boolean
+  invalidSnapshotId?: string | null
+  onSelectSnapshot?: (snapshotId: string) => void
+  /** The whole snapshot; left out while only a part of it is loaded. */
+  messages?: MessageItem[]
+  /** Set on phones, where the header carries the logo instead of the sidebar. */
+  onHome?: () => void
 }
 
 function formatCorpusOption(corpus: Corpus): string {
@@ -33,7 +46,7 @@ function formatCorpusOption(corpus: Corpus): string {
   return `${prefix}${corpus.name}${countPart}${rangePart}`
 }
 
-function formatCorpusMeta(corpus: Corpus | null): string {
+function formatCorpusSubline(corpus: Corpus | null): string {
   if (!corpus) return ''
   const parts: string[] = []
   if (typeof corpus.message_count === 'number' && corpus.message_count > 0) {
@@ -60,17 +73,46 @@ export function Topbar({
   onImport,
   onRenameCorpus,
   onDeleteCorpus,
+  snapshots = [],
+  activeWorkspaceSnapshotId = '',
+  activeWorkspaceManifestHash = '',
+  effectiveSnapshotId = '',
+  snapshotEditable = false,
+  invalidSnapshotId = null,
+  onSelectSnapshot,
+  messages,
+  onHome,
 }: TopbarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [manageOpen, setManageOpen] = useState(false)
-  const [renameDraft, setRenameDraft] = useState('')
-  const [confirmPrimaryDelete, setConfirmPrimaryDelete] = useState(false)
-  const [manageBusy, setManageBusy] = useState(false)
-  const [manageError, setManageError] = useState<string | null>(null)
 
   const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
-  const activeCorpusMeta = formatCorpusMeta(activeCorpus)
+  const activeCorpusSubline = formatCorpusSubline(activeCorpus)
   const canManage = Boolean(activeCorpus && (onRenameCorpus || onDeleteCorpus))
+
+  const activeSnapObj =
+    snapshots.find((s) => s.id === effectiveSnapshotId) ??
+    (!effectiveSnapshotId ? snapshots.find((s) => s.is_latest) ?? null : null)
+  const displaySnapId = invalidSnapshotId || effectiveSnapshotId || activeWorkspaceSnapshotId
+  const displayManifest =
+    activeSnapObj?.manifest_hash ||
+    (!invalidSnapshotId && displaySnapId === activeWorkspaceSnapshotId
+      ? activeWorkspaceManifestHash
+      : '')
+  const isHistoricalSnapshot = Boolean(
+    !invalidSnapshotId &&
+      effectiveSnapshotId &&
+      activeWorkspaceSnapshotId &&
+      effectiveSnapshotId !== activeWorkspaceSnapshotId,
+  )
+  const showSnapshotSelect = Boolean(
+    !invalidSnapshotId && snapshotEditable && onSelectSnapshot && snapshots.length > 1,
+  )
+  const snapshotStatusWord = invalidSnapshotId
+    ? 'Не найден'
+    : isHistoricalSnapshot
+      ? 'Исторический'
+      : 'Текущий'
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -84,20 +126,39 @@ export function Topbar({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  const openManage = () => {
-    if (!activeCorpus) return
-    setRenameDraft(activeCorpus.name)
-    setConfirmPrimaryDelete(false)
-    setManageError(null)
-    setManageOpen((prev) => !prev)
-  }
-
   return (
     <header className="topbar">
-      <div className="corpus-selector-wrap">
-        <label className="corpus-selector">
-          <span className="sr-only">Корпус</span>
+      {onHome ? (
+        <button
+          type="button"
+          className="topbar-brand"
+          aria-label="Hetaira — на главную"
+          onClick={onHome}
+        >
+          <HetairaLogo size={26} />
+        </button>
+      ) : null}
+      <div
+        className={`hx-scope-box${isHistoricalSnapshot ? ' past' : ''}${invalidSnapshotId ? ' bad' : ''}`}
+      >
+        <div className="hx-scope-face co">
+          <span className="hx-face-display">
+            <b className="hx-ell">
+              {activeCorpus?.is_date_slice ? <i className="hx-slc-tag">Срез</i> : null}
+              {activeCorpus?.name ?? 'Корпус'}
+            </b>
+            {activeCorpusSubline ? (
+              <small
+                className="hx-ell"
+                aria-label="Сводка выбранного корпуса"
+              >
+                {activeCorpus?.is_date_slice ? 'Срез · ' : ''}
+                {activeCorpusSubline}
+              </small>
+            ) : null}
+          </span>
           <select
+            aria-label="Корпус"
             value={corpusId}
             title={activeCorpus ? formatCorpusOption(activeCorpus) : undefined}
             onChange={(event) => {
@@ -111,134 +172,79 @@ export function Topbar({
               </option>
             ))}
           </select>
-        </label>
-        {activeCorpusMeta ? (
-          <span
-            className={
-              activeCorpus?.is_date_slice
-                ? 'corpus-meta-badge corpus-meta-slice'
-                : 'corpus-meta-badge'
-            }
-            aria-label="Сводка выбранного корпуса"
-          >
-            {activeCorpus?.is_date_slice ? 'Срез · ' : ''}
-            {activeCorpusMeta}
-          </span>
-        ) : null}
+        </div>
+
         {canManage ? (
           <button
             type="button"
-            className={manageOpen ? 'icon-button active' : 'icon-button'}
+            className={manageOpen ? 'hx-scope-edit active' : 'hx-scope-edit'}
             aria-label="Управление корпусом"
+            aria-expanded={manageOpen}
             title="Переименовать или удалить срез / корпус"
-            onClick={openManage}
+            onClick={() => setManageOpen((prev) => !prev)}
           >
             <Pencil aria-hidden="true" size={14} />
           </button>
         ) : null}
-        {manageOpen && activeCorpus ? (
-          <div className="corpus-manage-popover" role="dialog" aria-label="Управление корпусом">
-            <div className="corpus-manage-head">
-              <strong>
-                {activeCorpus.is_date_slice ? 'Управление срезом' : 'Управление корпусом'}
-              </strong>
-              <button
-                type="button"
-                className="plain-icon"
-                aria-label="Закрыть управление корпусом"
-                onClick={() => setManageOpen(false)}
-              >
-                <X aria-hidden="true" size={14} />
-              </button>
-            </div>
-            {onRenameCorpus ? (
-              <form
-                className="corpus-manage-rename"
-                onSubmit={async (e) => {
-                  e.preventDefault()
-                  const trimmed = renameDraft.trim()
-                  if (!trimmed) return
-                  setManageBusy(true)
-                  setManageError(null)
-                  try {
-                    await onRenameCorpus(activeCorpus.id, trimmed)
-                    setManageOpen(false)
-                  } catch (err) {
-                    setManageError(err instanceof Error ? err.message : String(err))
-                  } finally {
-                    setManageBusy(false)
-                  }
+
+        {displaySnapId ? (
+          showSnapshotSelect ? (
+            <div className="hx-scope-face sn" aria-label="Активный снимок корпуса">
+              <span className="sr-only">Снимок {displaySnapId}</span>
+              <span className="hx-face-display" aria-hidden="true">
+                <b>{snapshotStatusWord}</b>
+                <small className="mono">{displaySnapId.slice(0, 8)}</small>
+              </span>
+              <select
+                aria-label="Снимок корпуса"
+                value={displaySnapId}
+                onChange={(event) => {
+                  const chosen = event.target.value
+                  onSelectSnapshot?.(chosen === activeWorkspaceSnapshotId ? '' : chosen)
                 }}
               >
-                <input
-                  type="text"
-                  aria-label="Новое название корпуса"
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  disabled={manageBusy}
-                />
-                <button
-                  type="submit"
-                  className="secondary-small"
-                  disabled={manageBusy || !renameDraft.trim()}
-                >
-                  Сохранить
-                </button>
-              </form>
-            ) : null}
-            {onDeleteCorpus && corpora.length > 1 ? (
-              <div className="corpus-manage-delete">
-                <p className="muted-note corpus-delete-note">
-                  {activeCorpus.is_date_slice
-                    ? 'Удалит только этот срез в базе; исходный корпус и его файлы не затрагиваются.'
-                    : 'Удалит записи корпуса в базе и неиспользуемые копии экспортов из локального хранилища.'}
-                </p>
-                {!activeCorpus.is_date_slice ? (
-                  <label className="corpus-delete-confirm">
-                    <input
-                      type="checkbox"
-                      checked={confirmPrimaryDelete}
-                      onChange={(e) => setConfirmPrimaryDelete(e.target.checked)}
-                      disabled={manageBusy}
-                    />
-                    <span>Подтвердить удаление основного корпуса</span>
-                  </label>
-                ) : null}
-                <button
-                  type="button"
-                  className="danger-small"
-                  disabled={
-                    manageBusy || (!activeCorpus.is_date_slice && !confirmPrimaryDelete)
-                  }
-                  onClick={async () => {
-                    setManageBusy(true)
-                    setManageError(null)
-                    try {
-                      await onDeleteCorpus(
-                        activeCorpus.id,
-                        activeCorpus.is_date_slice ? false : confirmPrimaryDelete,
-                      )
-                      setManageOpen(false)
-                    } catch (err) {
-                      setManageError(err instanceof Error ? err.message : String(err))
-                    } finally {
-                      setManageBusy(false)
-                    }
-                  }}
-                >
-                  <Trash2 aria-hidden="true" size={12} />{' '}
-                  {activeCorpus.is_date_slice ? 'Удалить срез' : 'Удалить корпус'}
-                </button>
-              </div>
-            ) : null}
-            {manageError ? (
-              <p className="date-slice-error" role="alert">
-                {manageError}
-              </p>
-            ) : null}
-          </div>
+                {snapshots.map((snap) => {
+                  const dateLabel = snap.created_at
+                    ? new Date(snap.created_at).toLocaleDateString('ru-RU')
+                    : ''
+                  return (
+                    <option key={snap.id} value={snap.id}>
+                      {snap.is_latest ? 'Текущий снимок' : 'Исторический'} · {snap.id.slice(0, 8)} (
+                      {snap.message_count} сообщ.
+                      {dateLabel ? ` · ${dateLabel}` : ''})
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+          ) : (
+            <span
+              className="hx-scope-face sn readonly"
+              aria-label="Активный снимок корпуса"
+              title={displayManifest ? `manifest ${displayManifest}` : undefined}
+            >
+              <span className="sr-only">Снимок {displaySnapId}</span>
+              <span className="hx-face-display" aria-hidden="true">
+                <b>{snapshotStatusWord}</b>
+                <small className="mono">{displaySnapId.slice(0, 8)}</small>
+              </span>
+            </span>
+          )
+        ) : null}
+
+        {manageOpen && activeCorpus ? (
+          <CorpusManagePopover
+            key={activeCorpus.id}
+            corpus={activeCorpus}
+            isOnly={corpora.length < 2}
+            messages={messages}
+            onRename={onRenameCorpus}
+            onDelete={onDeleteCorpus}
+            onClose={() => setManageOpen(false)}
+          />
         ) : null}
       </div>
+
       <form
         className="search-field"
         role="search"
@@ -247,7 +253,7 @@ export function Topbar({
           onSearchSubmit()
         }}
       >
-        <Search aria-hidden="true" />
+        <Search aria-hidden="true" size={16} />
         <label className="sr-only" htmlFor="archive-search-input">
           Поиск по архиву
         </label>
@@ -256,7 +262,7 @@ export function Topbar({
           ref={inputRef}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="Поиск по всему снимку архива…"
+          placeholder={onHome ? 'Поиск' : 'Поиск по всему снимку архива…'}
           autoComplete="off"
         />
         {query ? (
@@ -266,9 +272,11 @@ export function Topbar({
             aria-label="Очистить поиск"
             onClick={onSearchClear}
           >
-            <X aria-hidden="true" />
+            <X aria-hidden="true" size={15} />
           </button>
-        ) : null}
+        ) : (
+          <kbd>⌘K</kbd>
+        )}
         <button
           className="search-submit-button"
           type="submit"
@@ -276,8 +284,8 @@ export function Topbar({
         >
           {searching ? 'Поиск…' : 'Найти'}
         </button>
-        <kbd>⌘K</kbd>
       </form>
+
       <button
         className={filtersOpen || activeFilterCount > 0 ? 'icon-button active' : 'icon-button'}
         type="button"
@@ -285,20 +293,21 @@ export function Topbar({
         aria-expanded={filtersOpen}
         onClick={onToggleFilters}
       >
-        <Filter aria-hidden="true" />
+        <Filter aria-hidden="true" size={16} />
         {activeFilterCount > 0 ? (
           <span className="filter-badge" aria-label={`Активных фильтров: ${activeFilterCount}`}>
             {activeFilterCount}
           </span>
         ) : null}
       </button>
-      <div className="topbar-spacer" />
-      <div className="privacy-state">
-        <ShieldCheck aria-hidden="true" />
+
+      <div className="privacy-state" title="Обработка только на компьютере, где запущена Hetaira">
+        <Lock aria-hidden="true" size={14} />
         <span>LOCAL ONLY</span>
       </div>
+
       <button className="import-button" type="button" onClick={onImport}>
-        <Upload aria-hidden="true" />
+        <Upload aria-hidden="true" size={15} />
         Импорт
       </button>
     </header>

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, GitBranch, Plus, Trash2, X } from 'lucide-react'
+import { Plus, Search, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { createContinuingThread } from '../api/client'
@@ -11,10 +11,17 @@ import type {
   ContinuingThreadTransitionKind,
   DebateCategory,
   EvidenceBasketItem,
+  MessageItem,
 } from '../api/types'
+import { BasketHead, BasketQuote } from './dialogs/BasketQuote'
+import { basketItemKey, basketItemName } from './dialogs/basketItem'
+import { Dialog, DialogTabs, Field } from './dialogs/Dialog'
+import { ArchiveMatchRibbon } from './search/ArchiveMatchRibbon'
+import { archiveTalks } from './search/archiveTalks'
+import { countRu, excerptRu } from './ui/formatRu'
 
 const DEBATE_CATEGORY_OPTIONS: Array<{ value: DebateCategory | ''; label: string }> = [
-  { value: '', label: 'Без категории спора' },
+  { value: '', label: 'Без категории' },
   { value: 'fact', label: 'Факт' },
   { value: 'definition', label: 'Определение' },
   { value: 'evidence_standard', label: 'Стандарт доказательств' },
@@ -70,10 +77,9 @@ type ThreadComposerModalProps = {
   onClearBasket: () => void
   onClose: () => void
   onCreatedThread: (created: ContinuingThreadDetail) => void
-}
-
-function itemKey(item: Pick<EvidenceBasketItem, 'snapshot_id' | 'message_id' | 'revision_id'>): string {
-  return `${item.snapshot_id}:${item.message_id}:${item.revision_id}`
+  /** The whole snapshot, for message numbers and the preview on the archive line. */
+  messages?: MessageItem[]
+  onFindEvidence?: () => void
 }
 
 function slugThreadKey(title: string): string {
@@ -96,6 +102,8 @@ export function ThreadComposerModal({
   onClearBasket,
   onClose,
   onCreatedThread,
+  messages,
+  onFindEvidence,
 }: ThreadComposerModalProps) {
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
@@ -158,7 +166,7 @@ export function ThreadComposerModal({
   )
 
   const getTurnDraft = (item: EvidenceBasketItem, index: number): TurnDraft => {
-    const existing = turnDrafts[itemKey(item)]
+    const existing = turnDrafts[basketItemKey(item)]
     if (existing) return existing
     return {
       episode_index: 1,
@@ -174,7 +182,7 @@ export function ThreadComposerModal({
     index: number,
     patch: Partial<TurnDraft>,
   ) => {
-    const key = itemKey(item)
+    const key = basketItemKey(item)
     setTurnDrafts((prev) => ({
       ...prev,
       [key]: {
@@ -277,24 +285,7 @@ export function ThreadComposerModal({
     },
   })
 
-  // Close modal on Escape only when no publish request is in flight.
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !createMutation.isPending) {
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, createMutation.isPending, onClose])
-
   if (!open) return null
-
-  const safeClose = () => {
-    if (createMutation.isPending) return
-    onClose()
-  }
 
   const submitError =
     submitErrorState?.corpusId === corpusId ? submitErrorState.message : null
@@ -404,115 +395,148 @@ export function ThreadComposerModal({
     })
   }
 
+  const busy = createMutation.isPending
+  const versionOf = effectiveMode === 'version' ? effectiveExistingThread : null
+  const why = busy
+    ? 'Окно можно будет закрыть после сохранения.'
+    : scopedItems.length === 0
+      ? 'Нужна хотя бы одна реплика.'
+      : hasSnapshotConflict
+        ? 'Оставьте реплики только из одного снимка.'
+        : hasDuplicateMessageIds
+          ? 'Уберите повторы.'
+          : linkValidationError
+            ? 'Исправьте связи между репликами.'
+            : !effectiveTitle
+              ? 'Заполните название.'
+              : versionOf
+                ? 'Прежние версии и исходные реплики не изменятся.'
+                : null
+
+  const pickExisting = (thread: ContinuingThreadSummary) => {
+    setSelectedExistingKey(thread.thread_key)
+    setTitle(thread.title)
+    setTopicSummary(thread.topic_summary ?? '')
+    setDebateCategory(thread.debate_category ?? '')
+  }
+
+  const patchLink = (id: string, patch: Partial<LinkDraft>) =>
+    setLinks((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+
+  const turnOptions = scopedItems.map((it) => (
+    <option key={it.message_id} value={it.message_id}>
+      {it.sender_name}: {excerptRu(it.excerpt, 48)}
+    </option>
+  ))
+
+  const episodes = new Set(scopedItems.map((item, idx) => getTurnDraft(item, idx).episode_index))
+  const spread = spreadText(scopedItems, episodes)
+  const onLine = new Map(
+    (hasSnapshotConflict ? [] : (messages ?? []))
+      .filter((message) => validMessageIds.has(message.id))
+      .map((message) => [message.id, 100] as const),
+  )
+
   return (
-    <div
-      className="composer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Собрать сквозную ветку идеи или спора"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          safeClose()
-        }
-      }}
-    >
-      <div className="composer-modal">
-        <div className="composer-modal-head">
-          <div>
-            <span className="panel-kicker">СКВОЗНАЯ ВЕТКА ИДЕИ · P0.4</span>
-            <h2>Собрать историю идеи / спора из реплик</h2>
-          </div>
-          <button
-            type="button"
-            className="secondary-btn"
-            disabled={createMutation.isPending}
-            aria-label="Закрыть конструктор ветки"
-            onClick={safeClose}
-          >
-            <X aria-hidden="true" size={16} /> Закрыть
+    <Dialog
+      title="Собрать ветку спора"
+      subtitle="Одна идея или один спор, прослеженные через реплики разных дней."
+      size="lg"
+      busy={busy}
+      why={why}
+      onClose={onClose}
+      onSubmit={handleSubmit}
+      actions={
+        <>
+          <button type="button" className="vw-btn" disabled={busy} onClick={onClose}>
+            Отмена
           </button>
-        </div>
+          <button type="submit" className="vw-btn primary" disabled={!canSubmit}>
+            {busy ? 'Сохраняем ветку…' : versionOf ? 'Сохранить новую версию' : 'Создать ветку'}
+          </button>
+        </>
+      }
+    >
+      {hasSnapshotConflict ? (
+        <p className="dl-error" role="alert">
+          В корзине смешаны реплики из разных снимков ({distinctSnapshots.length}). Уберите лишние:
+          ветка опирается на один снимок.
+        </p>
+      ) : hasDuplicateMessageIds ? (
+        <p className="dl-error" role="alert">
+          Одно сообщение попало в корзину дважды. В ветку оно входит только один раз.
+        </p>
+      ) : null}
 
-        {hasSnapshotConflict ? (
-          <div className="search-banner error" role="alert">
-            <AlertTriangle aria-hidden="true" size={16} /> В корзине смешаны реплики из разных
-            снимков ({distinctSnapshots.length}). Удалите лишние, чтобы сквозная ветка
-            опиралась строго на один снимок.
-          </div>
-        ) : null}
-
-        {hasDuplicateMessageIds ? (
-          <div className="search-banner error" role="alert">
-            <AlertTriangle aria-hidden="true" size={16} /> В корзине есть повторяющиеся ID
-            сообщений. Каждое сообщение может входить в ветку только один раз.
-          </div>
-        ) : null}
-
-        {scopedItems.length === 0 ? (
-          <div className="search-banner info" role="status">
-            Добавьте реплики из поиска, источника или портрета кнопкой «В доказательства»,
-            чтобы зафиксировать сквозную ветку (P0.4).
-          </div>
-        ) : (
-          <div className="composer-basket-list" aria-label="Реплики будущей ветки">
-            <div className="composer-basket-header">
-              <strong>
-                Реплики ветки ({scopedItems.length})
-                {!hasSnapshotConflict && targetSnapshotId ? (
-                  <>
-                    {' '}
-                    · снимок <code>{targetSnapshotId.slice(0, 8)}</code>
-                  </>
-                ) : null}
-              </strong>
-              <button
-                type="button"
-                className="link-inline"
-                disabled={createMutation.isPending}
-                onClick={() => {
-                  setLinks([])
-                  setTurnDrafts({})
-                  onClearBasket()
-                }}
-              >
-                Очистить корзину
+      {scopedItems.length === 0 ? (
+        <div className="dl-explain">
+          <div className="dl-stack">
+            <h3>Реплик пока нет</h3>
+            <p>
+              Добавьте их из поиска, источника или портрета кнопкой «В доказательства». Для ветки
+              обычно хватает двух.
+            </p>
+            {onFindEvidence ? (
+              <button type="button" className="vw-btn sm" onClick={onFindEvidence}>
+                <Search aria-hidden="true" size={15} /> Найти реплики
               </button>
-            </div>
+            ) : null}
+          </div>
+          <GhostThread />
+        </div>
+      ) : (
+        <section className="dl-stack" aria-label="Реплики будущей ветки">
+          <BasketHead
+            label="Реплики ветки"
+            count={scopedItems.length}
+            snapshotId={hasSnapshotConflict ? '' : targetSnapshotId}
+            disabled={busy}
+            onClear={() => {
+              setLinks([])
+              setTurnDrafts({})
+              onClearBasket()
+            }}
+          />
+          <ul className="dl-basket">
             {scopedItems.map((item, idx) => {
               const draft = getTurnDraft(item, idx)
+              const name = basketItemName(item, messages)
+              const who = hasSnapshotConflict
+                ? `${name}, снимок ${item.snapshot_id.slice(0, 8)}`
+                : name
               return (
-                <div key={itemKey(item)} className="composer-basket-item">
-                  <div className="composer-basket-meta">
-                    <strong>{item.sender_name}</strong>
-                    <span className="atlas-pill">снимок {item.snapshot_id.slice(0, 8)}</span>
-                    <span className="revision-chip">rev {item.revision_id.slice(0, 8)}</span>
-                    <button
-                      type="button"
-                      className="link-inline"
-                      disabled={createMutation.isPending}
-                      aria-label={`Удалить реплику ${item.message_id} из ветки`}
-                      onClick={() => {
-                        setLinks((prev) =>
-                          prev.filter(
-                            (lk) =>
-                              lk.source_message_id !== item.message_id &&
-                              lk.target_message_id !== item.message_id,
-                          ),
-                        )
-                        onRemoveItem(item.snapshot_id, item.message_id, item.revision_id)
-                      }}
-                    >
-                      <Trash2 aria-hidden="true" size={14} />
-                    </button>
-                  </div>
-                  <p className="composer-basket-excerpt">{item.excerpt}</p>
-                  <div className="thread-turn-controls">
-                    <label>
-                      Эпизод
+                <li key={basketItemKey(item)}>
+                  <BasketQuote
+                    item={item}
+                    number={name === item.message_id ? '' : name}
+                    showSnapshot={hasSnapshotConflict}
+                    action={
+                      <button
+                        type="button"
+                        className="dl-icon"
+                        disabled={busy}
+                        aria-label={`Убрать реплику ${who}`}
+                        onClick={() => {
+                          setLinks((prev) =>
+                            prev.filter(
+                              (lk) =>
+                                lk.source_message_id !== item.message_id &&
+                                lk.target_message_id !== item.message_id,
+                            ),
+                          )
+                          onRemoveItem(item.snapshot_id, item.message_id, item.revision_id)
+                        }}
+                      >
+                        <Trash2 aria-hidden="true" size={16} />
+                      </button>
+                    }
+                  />
+                  <div className="dl-fields four" role="group" aria-label={`Реплика ${who} в ветке`}>
+                    <Field label="Эпизод">
                       <input
                         type="number"
                         min={1}
-                        aria-label={`Номер эпизода для ${item.message_id}`}
+                        aria-label={`Эпизод: реплика ${who}`}
                         value={draft.episode_index}
                         onChange={(e) =>
                           updateTurnDraft(item, idx, {
@@ -520,11 +544,10 @@ export function ThreadComposerModal({
                           })
                         }
                       />
-                    </label>
-                    <label>
-                      Переход
+                    </Field>
+                    <Field label="Переход">
                       <select
-                        aria-label={`Тип перехода для ${item.message_id}`}
+                        aria-label={`Переход: реплика ${who}`}
                         value={draft.transition_kind}
                         onChange={(e) =>
                           updateTurnDraft(item, idx, {
@@ -538,302 +561,272 @@ export function ThreadComposerModal({
                           </option>
                         ))}
                       </select>
-                    </label>
-                    <label>
-                      Ветка
+                    </Field>
+                    <Field label="Ветвь">
                       <input
                         type="text"
                         maxLength={120}
-                        aria-label={`Метка ветки для ${item.message_id}`}
+                        aria-label={`Ветвь: реплика ${who}`}
                         value={draft.branch_label}
                         onChange={(e) =>
                           updateTurnDraft(item, idx, { branch_label: e.target.value })
                         }
                       />
-                    </label>
-                    <label>
-                      Статус
+                    </Field>
+                    <Field label="Статус">
                       <select
-                        aria-label={`Статус включения для ${item.message_id}`}
+                        aria-label={`Статус: реплика ${who}`}
                         value={draft.membership_status}
                         onChange={(e) =>
                           updateTurnDraft(item, idx, {
-                            membership_status: e.target.value as
-                              | 'primary'
-                              | 'plausible_alternative',
+                            membership_status: e.target.value as TurnDraft['membership_status'],
                           })
                         }
                       >
                         <option value="primary">Основная</option>
                         <option value="plausible_alternative">Возможная альтернатива</option>
                       </select>
-                    </label>
+                    </Field>
                   </div>
-                </div>
+                </li>
               )
             })}
-          </div>
-        )}
+          </ul>
+        </section>
+      )}
 
-        <form className="composer-form" onSubmit={handleSubmit}>
-          <div className="import-mode-tabs" role="tablist" aria-label="Версия ветки">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === 'new'}
-              disabled={createMutation.isPending}
-              className={effectiveMode === 'new' ? 'lens-pill active' : 'lens-pill'}
-              onClick={() => setMode('new')}
-            >
-              Новая ветка (v1)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === 'version'}
-              disabled={createMutation.isPending || existingThreads.length === 0}
-              className={effectiveMode === 'version' ? 'lens-pill active' : 'lens-pill'}
-              onClick={() => {
-                setMode('version')
-                const target =
-                  existingThreads.find((t) => t.thread_key === selectedExistingKey) ??
-                  existingThreads[0]
-                if (target) {
-                  setSelectedExistingKey(target.thread_key)
-                  setTitle(target.title)
-                  setTopicSummary(target.topic_summary ?? '')
-                  setDebateCategory(target.debate_category ?? '')
-                }
+      {onLine.size > 0 || spread ? (
+        <section className="dl-stack">
+          <h3>Так ляжет на ленту</h3>
+          {onLine.size > 0 && messages ? (
+            <ArchiveMatchRibbon messages={messages} matches={onLine} tall label="Реплики ветки" />
+          ) : null}
+          {spread ? <p className="dl-note">{spread}</p> : null}
+        </section>
+      ) : null}
+
+      <DialogTabs
+        label="Версия ветки"
+        value={effectiveMode}
+        tabs={[
+          { id: 'new', label: 'Новая ветка', disabled: busy },
+          {
+            id: 'version',
+            label: `Новая версия существующей (${existingThreads.length})`,
+            disabled: busy || existingThreads.length === 0,
+          },
+        ]}
+        onChange={(next) => {
+          setMode(next)
+          const target =
+            existingThreads.find((t) => t.thread_key === selectedExistingKey) ?? existingThreads[0]
+          if (next === 'version' && target) pickExisting(target)
+        }}
+      />
+
+      <div className="dl-fields">
+        {versionOf ? (
+          <Field
+            label="Какую ветку продолжаем"
+            hint={`В этом снимке открыта v${versionOf.version}. Она останется доступна, рядом появится новая версия.`}
+            full
+          >
+            <select
+              value={versionOf.thread_key}
+              onChange={(e) => {
+                const match = existingThreads.find((t) => t.thread_key === e.target.value)
+                if (match) pickExisting(match)
               }}
             >
-              Новая версия существующей ({existingThreads.length})
-            </button>
-          </div>
-
-          {effectiveMode === 'version' && effectiveExistingThread ? (
-            <label>
-              Существующая ветка (в снимке v{effectiveExistingThread.version} — будет создана
-              новая версия)
-              <select
-                aria-label="Выбор существующей ветки"
-                value={effectiveExistingThread.thread_key}
-                onChange={(e) => {
-                  const nextKey = e.target.value
-                  setSelectedExistingKey(nextKey)
-                  const match = existingThreads.find((t) => t.thread_key === nextKey)
-                  if (match) {
-                    setTitle(match.title)
-                    setTopicSummary(match.topic_summary ?? '')
-                    setDebateCategory(match.debate_category ?? '')
-                  }
-                }}
-              >
-                {existingThreads.map((th) => (
-                  <option key={th.id} value={th.thread_key}>
-                    {th.title} (в снимке v{th.version} · {th.thread_key})
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-
-          <div className="composer-form-row">
-            <label>
-              Название ветки / идеи
-              <input
-                type="text"
-                required
-                maxLength={240}
-                placeholder="Например: Спор о критериях воспроизводимости в архиве"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <label>
-              Категория спора
-              <select
-                value={debateCategory}
-                onChange={(e) => setDebateCategory(e.target.value as DebateCategory | '')}
-              >
-                {DEBATE_CATEGORY_OPTIONS.map((opt) => (
-                  <option key={opt.value || 'none'} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          {effectiveMode === 'new' ? (
-            <label>
-              Ключ ветки (необязательно, сгенерируется автоматически)
-              <input
-                type="text"
-                maxLength={160}
-                placeholder="например: reproducibility-standard"
-                value={customThreadKey}
-                onChange={(e) => setCustomThreadKey(e.target.value)}
-              />
-            </label>
-          ) : null}
-
-          <label>
-            Краткое описание темы (необязательно)
-            <textarea
-              rows={2}
-              placeholder="Какая идея, терминологический спор или развилка прослеживается через эти реплики?"
-              value={topicSummary}
-              onChange={(e) => setTopicSummary(e.target.value)}
+              {existingThreads.map((th) => (
+                <option key={th.id} value={th.thread_key}>
+                  {th.title}, v{th.version}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        <Field label="Название ветки">
+          <input
+            type="text"
+            maxLength={240}
+            placeholder="Например: спор о воспроизводимости"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field label="Категория спора">
+          <select
+            value={debateCategory}
+            onChange={(e) => setDebateCategory(e.target.value as DebateCategory | '')}
+          >
+            {DEBATE_CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value || 'none'} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {versionOf ? null : (
+          <Field
+            label="Ключ ветки"
+            hint="Латиница и дефисы. По ключу связываются версии. Если оставить пустым, ключ создастся сам."
+            full
+          >
+            <input
+              type="text"
+              maxLength={160}
+              placeholder="reproducibility-standard"
+              value={customThreadKey}
+              onChange={(e) => setCustomThreadKey(e.target.value)}
             />
-          </label>
+          </Field>
+        )}
+        <Field label="Кратко о теме" full>
+          <textarea
+            rows={2}
+            placeholder="Какая идея, терминологический спор или развилка прослеживается через эти реплики?"
+            value={topicSummary}
+            onChange={(e) => setTopicSummary(e.target.value)}
+          />
+        </Field>
+      </div>
 
-          {scopedItems.length >= 2 ? (
-            <div className="thread-links-builder">
-              <div className="composer-basket-header">
-                <strong>Связи между эпизодами и репликами ({activeLinks.length})</strong>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  disabled={createMutation.isPending}
-                  onClick={handleAddLink}
-                >
-                  <Plus aria-hidden="true" size={14} /> Добавить связь
-                </button>
-              </div>
-              {activeLinks.map((lk, idx) => (
-                <div key={lk.id} className="thread-link-row">
-                  <div className="thread-link-selects">
-                    <label>
-                      От реплики
-                      <select
-                        aria-label={`Источник связи ${idx + 1}`}
-                        value={lk.source_message_id}
-                        onChange={(e) =>
-                          setLinks((prev) =>
-                            prev.map((row) =>
-                              row.id === lk.id
-                                ? { ...row, source_message_id: e.target.value }
-                                : row,
-                            ),
-                          )
-                        }
-                      >
-                        {scopedItems.map((it) => (
-                          <option key={it.message_id} value={it.message_id}>
-                            {it.sender_name}: {it.excerpt.slice(0, 36)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      К реплике
-                      <select
-                        aria-label={`Цель связи ${idx + 1}`}
-                        value={lk.target_message_id}
-                        onChange={(e) =>
-                          setLinks((prev) =>
-                            prev.map((row) =>
-                              row.id === lk.id
-                                ? { ...row, target_message_id: e.target.value }
-                                : row,
-                            ),
-                          )
-                        }
-                      >
-                        {scopedItems.map((it) => (
-                          <option key={it.message_id} value={it.message_id}>
-                            {it.sender_name}: {it.excerpt.slice(0, 36)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Тип связи
-                      <select
-                        aria-label={`Тип связи ${idx + 1}`}
-                        value={lk.link_kind}
-                        onChange={(e) =>
-                          setLinks((prev) =>
-                            prev.map((row) =>
-                              row.id === lk.id
-                                ? {
-                                    ...row,
-                                    link_kind: e.target.value as ContinuingThreadLinkKind,
-                                  }
-                                : row,
-                            ),
-                          )
-                        }
-                      >
-                        {LINK_KIND_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      className="link-inline"
-                      aria-label={`Удалить связь ${idx + 1}`}
-                      onClick={() =>
-                        setLinks((prev) => prev.filter((row) => row.id !== lk.id))
+      <section className="dl-links">
+        <div className="dl-row">
+          <div>
+            <h3>Связи между репликами: {activeLinks.length}</h3>
+            <p className="dl-note">
+              {scopedItems.length < 2
+                ? 'Связь появится, когда в ветке будет хотя бы две реплики.'
+                : 'Связь объясняет, почему поздний эпизод продолжает ранний.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="vw-btn sm"
+            disabled={busy || scopedItems.length < 2}
+            onClick={handleAddLink}
+          >
+            <Plus aria-hidden="true" size={15} /> Добавить связь
+          </button>
+        </div>
+        {activeLinks.length > 0 ? (
+          <ul className="dl-basket">
+            {activeLinks.map((lk, idx) => (
+              <li key={lk.id}>
+                <div className="dl-link">
+                  <Field label="От реплики">
+                    <select
+                      aria-label={`От реплики, связь ${idx + 1}`}
+                      value={lk.source_message_id}
+                      onChange={(e) => patchLink(lk.id, { source_message_id: e.target.value })}
+                    >
+                      {turnOptions}
+                    </select>
+                  </Field>
+                  <Field label="К реплике">
+                    <select
+                      aria-label={`К реплике, связь ${idx + 1}`}
+                      value={lk.target_message_id}
+                      onChange={(e) => patchLink(lk.id, { target_message_id: e.target.value })}
+                    >
+                      {turnOptions}
+                    </select>
+                  </Field>
+                  <Field label="Тип связи">
+                    <select
+                      aria-label={`Тип связи ${idx + 1}`}
+                      value={lk.link_kind}
+                      onChange={(e) =>
+                        patchLink(lk.id, {
+                          link_kind: e.target.value as ContinuingThreadLinkKind,
+                        })
                       }
                     >
-                      <Trash2 aria-hidden="true" size={14} />
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    aria-label={`Обоснование связи ${idx + 1}`}
-                    placeholder="Обоснование связи (почему этот эпизод продолжает предыдущий)"
-                    value={lk.evidence_rationale}
-                    onChange={(e) =>
-                      setLinks((prev) =>
-                        prev.map((row) =>
-                          row.id === lk.id
-                            ? { ...row, evidence_rationale: e.target.value }
-                            : row,
-                        ),
-                      )
-                    }
-                  />
+                      {LINK_KIND_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <button
+                    type="button"
+                    className="dl-icon"
+                    aria-label={`Удалить связь ${idx + 1}`}
+                    onClick={() => setLinks((prev) => prev.filter((row) => row.id !== lk.id))}
+                  >
+                    <Trash2 aria-hidden="true" size={16} />
+                  </button>
                 </div>
-              ))}
-              {linkValidationError ? (
-                <div className="search-banner error" role="alert">
-                  {linkValidationError}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+                <input
+                  type="text"
+                  aria-label={`Обоснование связи ${idx + 1}`}
+                  placeholder="Почему этот эпизод продолжает прежний"
+                  value={lk.evidence_rationale}
+                  onChange={(e) => patchLink(lk.id, { evidence_rationale: e.target.value })}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {linkValidationError ? (
+          <p className="dl-error" role="alert">
+            {linkValidationError}
+          </p>
+        ) : null}
+      </section>
 
-          {submitError ? (
-            <div className="search-banner error" role="alert">
-              Не удалось сохранить ветку: {submitError}
-            </div>
-          ) : null}
+      {submitError ? (
+        <p className="dl-error" role="alert">
+          Не удалось сохранить ветку: {submitError}
+        </p>
+      ) : null}
+    </Dialog>
+  )
+}
 
-          <div className="composer-form-actions">
-            <button
-              type="button"
-              className="secondary-btn"
-              disabled={createMutation.isPending}
-              onClick={safeClose}
-            >
-              Отмена
-            </button>
-            <button type="submit" className="primary-btn" disabled={!canSubmit}>
-              <GitBranch aria-hidden="true" size={16} />{' '}
-              {createMutation.isPending
-                ? 'Сохраняем ветку…'
-                : effectiveMode === 'version' && effectiveExistingThread
-                  ? 'Сохранить новую версию'
-                  : 'Создать сквозную ветку'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+/** How far apart the picked messages are, and whether the episodes already say so. */
+function spreadText(items: EvidenceBasketItem[], episodes: Set<number>): string {
+  const dated = items
+    .flatMap(({ sent_at }) => (sent_at ? [{ sent_at }] : []))
+    .sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at))
+  const talks = archiveTalks(dated)
+  if (talks.length < 2) return ''
+  const days = Math.max(
+    1,
+    Math.round((Date.parse(dated[dated.length - 1].sent_at) - Date.parse(dated[0].sent_at)) / 86_400_000),
+  )
+  const apart = countRu(days, 'день', 'дня', 'дней')
+  const where =
+    talks.length === 2 && dated.length === 2
+      ? `Реплики из разных разговоров, между ними ${apart}.`
+      : `Реплики из ${talks.length} разговоров, от первой до последней ${apart}.`
+  return episodes.size === 1
+    ? `${where} Возможно, это разные эпизоды, а сейчас все стоят в эпизоде ${[...episodes][0]}.`
+    : where
+}
+
+function GhostThread() {
+  return (
+    <svg viewBox="0 0 270 90" aria-hidden="true">
+      <path d="M3 10H267M3 45H267M3 80H267" stroke="var(--line)" />
+      <path
+        d="M23 10H75C110 10 110 45 146 45H185C220 45 220 80 250 80"
+        fill="none"
+        stroke="var(--ctl)"
+        strokeDasharray="4 3"
+      />
+      {[
+        [23, 10],
+        [75, 10],
+        [146, 45],
+        [185, 45],
+        [250, 80],
+      ].map(([cx, cy]) => (
+        <circle key={cx} cx={cx} cy={cy} r="6.5" fill="var(--surface)" stroke="var(--ink-3)" />
+      ))}
+    </svg>
   )
 }

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { StatisticalSynthesisWorkbench } from './StatisticalSynthesisWorkbench'
 
 afterEach(() => cleanup())
@@ -28,9 +29,15 @@ it('shows constrained-null diagnostics and the unavailable reason', async () => 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><StatisticalSynthesisWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText(/unavailable · opportunity-receiver-label-permutation-v1/)).toBeVisible()
-  expect(screen.getByText('no_meaningful_counterfactual_variability')).toBeVisible()
-  expect(screen.getByText(/valid 0 · distinct 1 · duplicates 0 · rejected 0/)).toBeVisible()
+  expect(await screen.findByText(/Сравнить пары со случайностью не удалось/)).toBeVisible()
+  expect(
+    screen.getByText('Причина: случайные варианты почти не отличаются друг от друга.'),
+  ).toBeVisible()
+  expect(techValue('Случайная модель')).toBe('opportunity-receiver-label-permutation-v1')
+  expect(techValue('Принято перестановок')).toBe('0')
+  expect(techValue('Разных')).toBe('1')
+  expect(techValue('Повторов')).toBe('0')
+  expect(techValue('Отклонено')).toBe('0')
 })
 
 it('shows the registered family, exposure, raw p, and Holm-adjusted p', async () => {
@@ -72,10 +79,17 @@ it('shows the registered family, exposure, raw p, and Holm-adjusted p', async ()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><StatisticalSynthesisWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText(/family 2 · holm · planned B 200 · p-min 0.00498/)).toBeVisible()
-  expect(screen.getByText(/n 0 \/ exposure 8 .* raw p 0.200 · holm p 0.400/)).toBeVisible()
-  expect(screen.getByText('Regularized group-effects reply MAP')).toBeVisible()
-  expect(screen.getByText(/scientific diagnostic_only · recovery unavailable/)).toBeVisible()
-  expect(screen.getByText('Participant group offsets')).toBeVisible()
-  expect(screen.getByText('Conversation group offsets')).toBeVisible()
+  expect(await screen.findByText(/Чаще случайного отвечают в 0 из 1 пар/)).toBeVisible()
+  expect(techValue('Проверок в семействе')).toBe('2')
+  expect(techValue('Поправка')).toBe('holm')
+  expect(techValue('Запланировано перестановок')).toBe('200')
+  expect(techValue('Наименьшее возможное p')).toBe('0,00498')
+  expect(screen.getByText('0 из 8')).toBeVisible()
+  expect(screen.getByText('0,400').closest('tr')).toHaveTextContent('0,200')
+  expect(screen.getByText('Реплика — вопрос')).toBeVisible()
+  expect(screen.getByText('× 1,22')).toBeVisible()
+  expect(techValue('Научная пригодность')).toBe('diagnostic_only')
+  expect(techValue('Проверка восстановления')).toBe('unavailable')
+  expect(screen.getByText(/Поправка на участника/)).toBeVisible()
+  expect(screen.getByText(/Поправка на беседу одна, −0,100/)).toBeVisible()
 })

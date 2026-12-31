@@ -1,25 +1,38 @@
-import { AlertTriangle, Check, Snowflake, X } from 'lucide-react'
+import { Plus, Snowflake } from 'lucide-react'
+import { useRef, type ReactNode } from 'react'
 
 import type {
   AnnotationSet,
   AnnotationSetStatistics,
   AnnotationUnit,
   AnnotationUnitContext,
+  GoldTaskJudgment,
   JudgmentAnnotationDraft,
 } from '../api/types'
-import { ValidationCockpit } from './ValidationCockpit'
+import { CollectionPagination } from './CollectionPagination'
 import { MethodTip } from './MethodTip'
+import { usePagedItems } from './pagedCollection'
+import { decisionRu, isMarked, kindRu, labelsOf, SET_STATUS, SPLITS, valueRu } from './ui/annotationLabels'
+import { countRu, dateTimeRu, intRu, shareRu } from './ui/formatRu'
+import { MethodFigure } from './ui/MethodFrame'
+import { ReviewButtons } from './ui/ReviewButtons'
+import { revealCard } from './ui/revealCard'
 
-const kinds = [
-  ['dialogue_act', 'Диалоговый акт'],
-  ['proposition', 'Пропозиция'],
-  ['stance', 'Позиция'],
-  ['epistemic_state', 'Эпистемика'],
-  ['grounding', 'Общее знание'],
-  ['argumentation', 'Аргументация'],
-  ['reply_target', 'Цель ответа'],
-  ['discourse_relation', 'Дискурсивная связь'],
-] as const
+const ROLES = {
+  reply_target: 'на неё отвечают',
+  previous: 'раньше',
+  anchor: 'размечается',
+  next: 'позже',
+} as const
+const ANSWERS = {
+  PRESENT: 'Есть',
+  ABSENT: 'Нет',
+  ABSTAIN: 'Не могу решить',
+  NOT_ANNOTATED: 'Ещё не решено',
+} as const
+const SLOTS = { A: 'Аннотатор A', B: 'Аннотатор B', FINAL: 'Итог' } as const
+const isDouble = (unit: AnnotationUnit) =>
+  Boolean(unit.judgment_progress?.B || unit.strata.double_annotation_required)
 
 type AnnotationDeskProps = {
   sets: AnnotationSet[]
@@ -30,7 +43,9 @@ type AnnotationDeskProps = {
   singleFinal: boolean
   unitContext: AnnotationUnitContext | undefined
   units: AnnotationUnit[]
+  unitsLoading: boolean
   selectedUnit: AnnotationUnit | undefined
+  tasks: string[]
   kind: string
   label: string
   start: number
@@ -43,9 +58,12 @@ type AnnotationDeskProps = {
   draftError: string
   freezePending: boolean
   annotatePending: boolean
-  freezeError: unknown
-  annotateError: unknown
-  reviewError: unknown
+  reviewPending: boolean
+  freezeError: Error | null
+  contextError: Error | null
+  annotateError: Error | null
+  reviewError: Error | null
+  targetPicker: ReactNode
   onSetChange: (value: string) => void
   onUnitSelect: (unit: AnnotationUnit) => void
   onKindChange: (value: string) => void
@@ -63,262 +81,474 @@ type AnnotationDeskProps = {
   onFreeze: () => void
 }
 
+function Alert({ what, error }: { what: string; error: Error | null }) {
+  return error ? (
+    <p className="mt-error" role="alert">
+      {what}: {error.message}
+    </p>
+  ) : null
+}
+
 export function AnnotationDesk(props: AnnotationDeskProps) {
+  const cardRef = useRef<HTMLElement>(null)
   return (
-    <main className="annotation-workbench" aria-label="Рабочее место разметки">
+    <>
       <DeskToolbar {...props} />
-      {props.freezeError ? <div className="annotation-banner error">{String(props.freezeError)}</div> : null}
-      <ValidationCockpit setName={props.activeSet?.name} statistics={props.statistics} />
-      <div className="annotation-layout">
-        <UnitQueue {...props} />
-        <AnnotationEditor {...props} />
-        <ReviewPanel {...props} />
-      </div>
-    </main>
+      <Progress {...props} />
+      {props.unitsLoading ? <p role="status">Загружаем реплики…</p> : null}
+      {props.selectedUnit ? (
+        <div className="an-desk">
+          <UnitQueue
+            {...props}
+            onUnitSelect={(unit) => {
+              props.onUnitSelect(unit)
+              revealCard(cardRef.current)
+            }}
+          />
+          <section aria-label="Реплика в контексте" ref={cardRef}>
+            <AnnotationEditor {...props} unit={props.selectedUnit} />
+          </section>
+          {props.usesTaskJudgments ? <JudgmentPanel {...props} /> : <ReviewPanel {...props} />}
+        </div>
+      ) : null}
+    </>
   )
 }
 
 function DeskToolbar(props: AnnotationDeskProps) {
-  const statusCounts = props.statistics?.status_counts ?? {}
+  const frozen = props.activeSet?.status === 'frozen'
+  const early = !frozen && props.statistics?.freeze_ready === false
   return (
-    <header className="annotation-toolbar">
-      <div>
-        <span className="method-heading">Набор разметки <MethodTip tip="annotationProtocol" /></span>
-        <select value={props.activeSetId} onChange={(event) => props.onSetChange(event.target.value)}>
-          {props.sets.map((item) => (
-            <option key={item.id} value={item.id}>{item.name} · {item.status}</option>
-          ))}
-        </select>
-      </div>
-      {props.usesTaskJudgments ? (
-        <label className="judgment-slot">
-          Режим
-          <select
-            value={props.slot}
-            onChange={(event) => props.onSlotChange(event.target.value as 'A' | 'B' | 'FINAL')}
-          >
-            {!props.singleFinal ? <option value="A">Аннотатор A · blind</option> : null}
-            {!props.singleFinal && props.selectedUnit?.judgment_progress?.B ? (
-              <option value="B">Аннотатор B · blind</option>
-            ) : null}
-            <option value="FINAL">FINAL · {props.singleFinal ? 'single reference' : 'adjudication'}</option>
+    <div className="ov-sec">
+      <div className="vw-pickers an-set">
+        <label>
+          Набор
+          <select value={props.activeSetId} onChange={(event) => props.onSetChange(event.target.value)}>
+            {props.sets.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}, {SET_STATUS[item.status] ?? item.status}
+              </option>
+            ))}
           </select>
         </label>
-      ) : null}
-      <div className="annotation-stats" aria-label="Состояние выборки">
-        <span>Всего <strong>{props.statistics?.total_units ?? '—'}</strong></span>
-        <span>Ожидают <strong>{statusCounts.pending ?? 0}</strong></span>
-        <span>Размечены <strong>{statusCounts.annotated ?? 0}</strong></span>
-        <span>Проверены <strong>{statusCounts.reviewed ?? 0}</strong></span>
-        <span>Спорные <strong>{statusCounts.disputed ?? 0}</strong></span>
+        {props.usesTaskJudgments ? (
+          <label>
+            Режим
+            <select
+              value={props.slot}
+              onChange={(event) => props.onSlotChange(event.target.value as 'A' | 'B' | 'FINAL')}
+            >
+              {props.singleFinal ? null : <option value="A">Аннотатор A, вслепую</option>}
+              {!props.singleFinal && props.selectedUnit?.judgment_progress?.B ? (
+                <option value="B">Аннотатор B, вслепую</option>
+              ) : null}
+              <option value="FINAL">{props.singleFinal ? 'Один проверяющий' : 'Согласование'}</option>
+            </select>
+          </label>
+        ) : null}
+        <button
+          className="vw-btn"
+          type="button"
+          disabled={!props.activeSetId || frozen || early || props.freezePending}
+          onClick={props.onFreeze}
+        >
+          <Snowflake size={15} aria-hidden="true" />{' '}
+          {frozen ? 'Набор заморожен' : props.freezePending ? 'Замораживаем…' : 'Заморозить набор'}
+        </button>
       </div>
-      <button
-        className="freeze-button"
-        type="button"
-        disabled={!props.activeSetId || props.activeSet?.status === 'frozen' || props.freezePending}
-        onClick={props.onFreeze}
-      >
-        <Snowflake /> {props.activeSet?.status === 'frozen' ? 'Набор заморожен' : 'Заморозить'}
-      </button>
-    </header>
+      {early ? (
+        <p className="ov-note">Заморозить набор можно, когда у каждой реплики есть итоговое решение.</p>
+      ) : null}
+      <Alert what="Набор не заморожен" error={props.freezeError} />
+    </div>
+  )
+}
+
+function Progress(props: AnnotationDeskProps) {
+  const { statistics, units } = props
+  const splits = (Object.keys(SPLITS) as AnnotationUnit['split'][])
+    .map((split) => ({ split, items: units.filter((unit) => unit.split === split) }))
+    .filter((item) => item.items.length)
+  if (!splits.length) return null
+  // The unit list is one page; the set statistics cover every unit.
+  const counts = statistics?.status_counts
+  const total = statistics?.total_units ?? units.length
+  const done = counts
+    ? (counts.annotated ?? 0) + (counts.reviewed ?? 0)
+    : units.filter(isMarked).length
+  const agreement = statistics?.agreement.raw_rate
+  return (
+    <MethodFigure
+      title={
+        <>
+          Размечено {intRu(done)} из {countRu(total, 'реплики', 'реплик', 'реплик')}{' '}
+          <MethodTip tip="annotationProtocol" />
+        </>
+      }
+      sub={`Квадрат — реплика, заливка — размечена. ${
+        units.some(isDouble) ? 'Жирный контур: её независимо размечают двое.' : ''
+      }`}
+      cap={
+        statistics ? (
+          <>
+            Итоговых решений: {intRu(statistics.confirmed_units)}.
+            {statistics.double_annotation.required
+              ? ` Двойная разметка: ${intRu(statistics.double_annotation.completed)} из ${intRu(statistics.double_annotation.required)}. ${
+                  agreement == null
+                    ? 'Совпадение решений появится после неё.'
+                    : `Двое решили одинаково в ${shareRu(agreement)} случаев, без поправки на случайность.`
+                }`
+              : ''}
+            {statistics.difficult_units ? ` Трудных случаев: ${intRu(statistics.difficult_units)}.` : ''}
+            {counts?.disputed ? ` Спорных: ${intRu(counts.disputed)}.` : ''}
+            {total > units.length
+              ? ` Показаны первые ${intRu(units.length)} из ${intRu(total)}.`
+              : ''}{' '}
+            <MethodTip tip="validationGate" />
+          </>
+        ) : undefined
+      }
+    >
+      <div className="an-splits">
+        {splits.map(({ split, items }) => (
+          <div key={split} style={{ flex: `${items.length} 1 130px` }}>
+            <p>
+              <b>{SPLITS[split]}</b>{' '}
+              <span className="ov-note">
+                {intRu(items.filter(isMarked).length)} из {intRu(items.length)}
+              </span>
+            </p>
+            <div className="lab-units an-units" aria-hidden="true">
+              {items.map((unit) => (
+                <i
+                  key={unit.id}
+                  className={`${isMarked(unit) ? 'accent' : 'empty'}${isDouble(unit) ? ' double' : ''}`}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </MethodFigure>
   )
 }
 
 function UnitQueue(props: AnnotationDeskProps) {
-  const hasHiddenUnits = Boolean(
-    props.statistics && props.statistics.total_units > props.units.length,
-  )
+  const page = usePagedItems(props.units, 8)
   return (
-    <aside className="unit-queue" aria-label="Очередь единиц разметки">
-      <div className="annotation-panel-title">
-        Очередь
-        {hasHiddenUnits ? (
-          <small>первые {props.units.length} из {props.statistics?.total_units}</small>
-        ) : null}
-      </div>
-      <div className="unit-list">
-        {props.units.map((unit) => (
+    <section aria-label="Очередь">
+      <h2>
+        Очередь <small>{intRu(props.statistics?.total_units ?? props.units.length)}</small>
+      </h2>
+      <div className="vw-picks">
+        {page.items.map((unit) => (
           <button
             type="button"
-            className={unit.id === props.selectedUnit?.id ? 'unit-card selected' : 'unit-card'}
             key={unit.id}
+            aria-current={unit.id === props.selectedUnit?.id}
             onClick={() => props.onUnitSelect(unit)}
           >
-            <span>
-              #{unit.ordinal + 1} · {unit.split}
-              {unit.strata.double_annotation_required ? ' · DOUBLE' : ''}
+            <span className="vw-pick-text">
+              <span className="mt-serif an-clip">{unit.text}</span>
+              <small>
+                {SPLITS[unit.split].toLowerCase()}
+                {isDouble(unit) ? ', двое' : ''}
+                {isMarked(unit) ? ', размечена' : unit.status === 'disputed' ? ', спорная' : ''}
+              </small>
             </span>
-            <strong>{unit.text.slice(0, 90)}</strong>
-            <i className={`unit-status ${unit.status}`}>{unit.status}</i>
           </button>
         ))}
       </div>
-    </aside>
-  )
-}
-
-function AnnotationEditor(props: AnnotationDeskProps) {
-  const unit = props.selectedUnit
-  if (!unit) {
-    return <section className="annotation-editor"><p>В наборе нет единиц.</p></section>
-  }
-  const safeEnd = props.end || unit.text.length
-  return (
-    <section className="annotation-editor">
-      <div className="annotation-panel-title">Источник и спан</div>
-      <div className="unit-metadata">
-        <span>revision {unit.revision_id.slice(0, 8)}</span>
-        <span>SHA-256 {unit.text_hash.slice(0, 12)}…</span>
-        <span>{unit.split}</span>
-      </div>
-      {props.unitContext ? (
-        <div className="annotation-context" aria-label="Контекст anchor-сообщения">
-          <header>
-            <strong>Контекст эпизода</strong>
-            <span>
-              {props.unitContext.blind ? `слепой режим ${props.unitContext.slot}` : 'adjudication'}
-              {' · '}{props.unitContext.episode_size} сообщений в эпизоде
-            </span>
-          </header>
-          {props.unitContext.messages.map((message) => (
-            <article className={message.labelable ? 'anchor' : ''} key={message.message_id}>
-              <div>
-                <strong>{message.sender_name}</strong>
-                <i>{message.context_role}</i>
-                <time>{new Date(message.sent_at).toLocaleString('ru-RU')}</time>
-              </div>
-              <p>{message.text || '∅'}</p>
-              <small>{message.labelable ? 'ANCHOR · размечается' : 'CONTEXT · не размечается'}</small>
-            </article>
-          ))}
-        </div>
-      ) : null}
-      <blockquote>{unit.text}</blockquote>
-      <div className="span-controls">
-        <label>Начало<input type="number" min={0} max={unit.text.length} value={props.start} onChange={(event) => props.onStartChange(Number(event.target.value))} /></label>
-        <label>Конец<input type="number" min={1} max={unit.text.length} value={safeEnd} onChange={(event) => props.onEndChange(Number(event.target.value))} /></label>
-        <button type="button" onClick={() => { props.onStartChange(0); props.onEndChange(unit.text.length) }}>Весь текст</button>
-      </div>
-      <div className="span-preview">{unit.text.slice(props.start, safeEnd)}</div>
-      <div className="annotation-form">
-        {props.usesTaskJudgments ? (
-          <label>
-            Результат задачи
-            <select
-              value={props.judgmentStatus}
-              onChange={(event) => props.onJudgmentStatusChange(
-                event.target.value as 'PRESENT' | 'ABSENT' | 'ABSTAIN',
-              )}
-            >
-              <option value="PRESENT">PRESENT</option>
-              <option value="ABSENT">ABSENT</option>
-              <option value="ABSTAIN">ABSTAIN</option>
-            </select>
-          </label>
-        ) : null}
-        <label>Измерение<select value={props.kind} onChange={(event) => props.onKindChange(event.target.value)}>{kinds.map(([value, title]) => <option value={value} key={value}>{title}</option>)}</select></label>
-        <label>Метка / тип<input value={props.label} onChange={(event) => props.onLabelChange(event.target.value)} /></label>
-        {!props.usesTaskJudgments ? (
-          <label>Аннотатор<input value={props.annotator} onChange={(event) => props.onAnnotatorChange(event.target.value)} /></label>
-        ) : null}
-        {props.usesTaskJudgments && props.judgmentStatus === 'PRESENT' ? (
-          <button type="button" className="secondary" onClick={props.onAddDraft}>
-            Добавить экземпляр
-          </button>
-        ) : null}
-        <button type="button" onClick={props.onAnnotate} disabled={props.annotatePending}>
-          {props.usesTaskJudgments ? 'Сохранить суждение' : 'Сохранить наблюдение'}
-        </button>
-      </div>
-      {props.draftAnnotations.length ? (
-        <div className="annotation-drafts" aria-label="Экземпляры текущего суждения">
-          {props.draftAnnotations.map((draft, index) => (
-            <article key={draft.draft_id}>
-              <strong>{draft.kind} #{index + 1}</strong>
-              <span>
-                span {draft.spans[0]?.start_codepoint}–{draft.spans[0]?.end_codepoint}
-              </span>
-              <code>{JSON.stringify(draft.value)}</code>
-              <button type="button" onClick={() => props.onRemoveDraft(draft.draft_id)}>Убрать</button>
-            </article>
-          ))}
-        </div>
-      ) : null}
-      {props.draftError || props.annotateError ? (
-        <strong className="annotation-error">
-          {props.draftError || String(props.annotateError)}
-        </strong>
-      ) : null}
+      <CollectionPagination label="очередь" pagination={page} />
     </section>
   )
 }
 
+function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit }) {
+  const { unit } = props
+  const text = Array.from(unit.text)
+  const safeEnd = props.end || text.length
+  const whole = props.start === 0 && safeEnd === text.length
+  const frozen = props.activeSet?.status === 'frozen'
+  const saved = props.unitContext?.judgments.find(
+    (item) =>
+      item.task === props.kind && item.slot === props.slot && item.status !== 'NOT_ANNOTATED',
+  )
+  const present = !props.usesTaskJudgments || props.judgmentStatus === 'PRESENT'
+  return (
+    <>
+      <h2>Реплика в контексте</h2>
+      <Alert what="Контекст не загрузился" error={props.contextError} />
+      {props.unitContext ? (
+        <ol className="an-context" aria-label="Соседние реплики">
+          {props.unitContext.messages.map((message) => (
+            <li key={message.message_id} className={message.labelable ? 'here' : undefined}>
+              <div className="vw-by">
+                <b>{message.sender_name}</b>
+                <span>{dateTimeRu(message.sent_at)}</span>
+                <span>{ROLES[message.context_role]}</span>
+              </div>
+              <p>{message.text || 'Без текста'}</p>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <ol className="an-context">
+          <li className="here">
+            <p>{unit.text}</p>
+          </li>
+        </ol>
+      )}
+      {present && !saved && !frozen ? props.targetPicker : null}
+      <div className="an-form">
+        {present ? (
+          <>
+            <h3>
+              Граница фрагмента{' '}
+              <small>
+                знаки {props.start}–{safeEnd}
+                {whole ? ', вся реплика' : ''}
+              </small>
+            </h3>
+            <div className="vw-acts an-span">
+              <input
+                className="vw-in"
+                type="number"
+                aria-label="Начало"
+                min={0}
+                max={text.length}
+                value={props.start}
+                onChange={(event) => props.onStartChange(Number(event.target.value))}
+              />
+              <input
+                className="vw-in"
+                type="number"
+                aria-label="Конец"
+                min={1}
+                max={text.length}
+                value={safeEnd}
+                onChange={(event) => props.onEndChange(Number(event.target.value))}
+              />
+              <button
+                type="button"
+                className="vw-btn"
+                onClick={() => {
+                  props.onStartChange(0)
+                  props.onEndChange(text.length)
+                }}
+              >
+                Весь текст
+              </button>
+            </div>
+            {whole ? null : (
+              <blockquote className="mt-serif">
+                «{text.slice(props.start, safeEnd).join('') || 'пустой фрагмент'}»
+              </blockquote>
+            )}
+          </>
+        ) : null}
+        <div className="vw-form an-fields">
+          <label>
+            Что размечаем
+            <select value={props.kind} onChange={(event) => props.onKindChange(event.target.value)}>
+              {props.tasks.map((task) => (
+                <option value={task} key={task}>
+                  {kindRu(task)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {props.usesTaskJudgments ? (
+            <label>
+              Есть ли это в реплике
+              <select
+                value={props.judgmentStatus}
+                onChange={(event) =>
+                  props.onJudgmentStatusChange(event.target.value as 'PRESENT' | 'ABSENT' | 'ABSTAIN')
+                }
+              >
+                {(['PRESENT', 'ABSENT', 'ABSTAIN'] as const).map((status) => (
+                  <option key={status} value={status}>
+                    {ANSWERS[status]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {present ? (
+            <label>
+              Метка
+              <select value={props.label} onChange={(event) => props.onLabelChange(event.target.value)}>
+                {labelsOf(props.kind).map(([code, name]) => (
+                  <option key={code} value={code}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+        {props.draftAnnotations.length ? (
+          <ul className="an-drafts" aria-label="Фрагменты этого решения">
+            {props.draftAnnotations.map((draft) => (
+              <li key={draft.draft_id}>
+                <b>{valueRu(draft.kind, draft.value)}</b>
+                <span className="mt-serif">
+                  «{text.slice(draft.spans[0]?.start_codepoint, draft.spans[0]?.end_codepoint).join('')}»
+                </span>
+                <button type="button" className="ov-link" onClick={() => props.onRemoveDraft(draft.draft_id)}>
+                  Убрать
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="vw-acts">
+          <button
+            type="button"
+            className="vw-btn primary"
+            onClick={props.onAnnotate}
+            disabled={props.annotatePending || Boolean(saved) || frozen}
+          >
+            Сохранить решение
+          </button>
+          {props.usesTaskJudgments && present && !saved && !frozen ? (
+            <button type="button" className="vw-btn" onClick={props.onAddDraft}>
+              <Plus size={15} aria-hidden="true" /> Ещё один фрагмент
+            </button>
+          ) : null}
+        </div>
+        {frozen ? (
+          <p className="ov-note">Набор заморожен, менять его нельзя.</p>
+        ) : saved ? (
+          <p className="ov-note">
+            Это решение уже сохранено, изменить его нельзя. Выберите, что разметить дальше.
+          </p>
+        ) : props.draftAnnotations.length ? (
+          <p className="ov-note">Сохранятся только фрагменты из списка.</p>
+        ) : null}
+        {props.draftError ? (
+          <p className="mt-error" role="alert">
+            {props.draftError}
+          </p>
+        ) : null}
+        <Alert what="Решение не сохранено" error={props.annotateError} />
+      </div>
+    </>
+  )
+}
+
 function ReviewPanel(props: AnnotationDeskProps) {
-  if (props.usesTaskJudgments) {
-    return <JudgmentPanel {...props} />
-  }
   const annotations = props.selectedUnit?.annotations ?? []
   return (
-    <aside className="review-panel" aria-label="Проверка и adjudication">
-      <div className="annotation-panel-title">Проверка</div>
-      <label className="reviewer-field">Проверяющий<input value={props.reviewer} onChange={(event) => props.onReviewerChange(event.target.value)} /></label>
-      {annotations.length ? annotations.map((annotation) => (
-        <article className="review-card" key={annotation.id}>
-          <header><strong>{annotation.kind}</strong><span>{annotation.role}</span></header>
-          <pre>{JSON.stringify(annotation.value, null, 2)}</pre>
-          {annotation.review ? (
-            <div className={`review-decision ${annotation.review.decision}`}>{annotation.review.decision} · {annotation.review.reviewer}</div>
-          ) : (
-            <div className="review-actions">
-              <button aria-label="Подтвердить" type="button" onClick={() => props.onReview(annotation.id, 'confirmed')}><Check /></button>
-              <button aria-label="Оспорить" type="button" onClick={() => props.onReview(annotation.id, 'disputed')}><AlertTriangle /></button>
-              <button aria-label="Отклонить" type="button" onClick={() => props.onReview(annotation.id, 'rejected')}><X /></button>
-            </div>
-          )}
-        </article>
-      )) : <p className="review-empty">Сначала создайте наблюдение с точным спаном.</p>}
-      {props.reviewError ? <strong className="annotation-error">{String(props.reviewError)}</strong> : null}
-      <div className="freeze-note"><Snowflake /> Заморозка требует подтверждения каждой единицы и двух аннотаторов для DOUBLE.</div>
-    </aside>
+    <section aria-label="Проверка">
+      <h2>Проверка</h2>
+      <div className="vw-form">
+        <label>
+          Аннотатор
+          <input
+            className="vw-in"
+            value={props.annotator}
+            onChange={(event) => props.onAnnotatorChange(event.target.value)}
+          />
+        </label>
+        <label>
+          Проверяющий
+          <input
+            className="vw-in"
+            value={props.reviewer}
+            onChange={(event) => props.onReviewerChange(event.target.value)}
+          />
+        </label>
+      </div>
+      {annotations.length ? (
+        <ul className="an-tasks">
+          {annotations.map((annotation) => (
+            <li key={annotation.id}>
+              <b>{kindRu(annotation.kind)}</b>
+              <span>{valueRu(annotation.kind, annotation.value)}</span>
+              {annotation.review ? (
+                <small>{decisionRu(annotation.review)}</small>
+              ) : (
+                <ReviewButtons
+                  disabled={props.reviewPending}
+                  onDecide={(decision) => props.onReview(annotation.id, decision)}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>Решений об этой реплике ещё нет.</p>
+      )}
+      <Alert what="Проверка не сохранена" error={props.reviewError} />
+      <p className="an-blind">
+        Чтобы заморозить набор, нужно подтвердить решение по каждой реплике.
+      </p>
+    </section>
   )
 }
 
 function JudgmentPanel(props: AnnotationDeskProps) {
   const judgments = props.unitContext?.judgments ?? []
+  const final = props.slot === 'FINAL'
   return (
-    <aside className="review-panel judgment-panel" aria-label="Task completeness и adjudication">
-      <div className="annotation-panel-title">
-        {props.slot === 'FINAL' ? 'A/B → FINAL' : `Независимое суждение ${props.slot}`}
+    <section aria-label="Решения">
+      <h2>{final ? 'Решения и итог' : 'Ваши решения'}</h2>
+      <ul className="an-tasks">
+        {props.tasks.map((task) => {
+          const made = judgments.filter((item) => item.task === task && item.status !== 'NOT_ANNOTATED')
+          const progress = props.statistics?.task_completion?.[task]
+          return (
+            <li key={task}>
+              <span className="an-task">
+                <i className={made.some((item) => item.slot === props.slot) ? 'done' : undefined} />
+                {kindRu(task)}
+                {progress ? (
+                  <small>
+                    {intRu(progress.completed)} из {intRu(progress.required)}
+                  </small>
+                ) : null}
+              </span>
+              {made.map((item) => (
+                <small key={item.id}>{judgmentRu(item, final)}</small>
+              ))}
+            </li>
+          )
+        })}
+      </ul>
+      <p className="ov-note">
+        {props.statistics?.task_completion ? 'Числа справа — итоговые решения по всему набору.' : ''}
+      </p>
+      <div className="vw-form">
+        <label>
+          {final ? 'Кто согласует' : SLOTS[props.slot]}
+          <input
+            className="vw-in"
+            value={final ? props.reviewer : props.annotator}
+            onChange={(event) =>
+              final
+                ? props.onReviewerChange(event.target.value)
+                : props.onAnnotatorChange(event.target.value)
+            }
+          />
+        </label>
       </div>
-      <label className="reviewer-field">
-        {props.slot === 'FINAL' ? 'Эксперт-adjudicator' : `Аннотатор ${props.slot}`}
-        <input
-          value={props.slot === 'FINAL' ? props.reviewer : props.annotator}
-          onChange={(event) => (
-            props.slot === 'FINAL'
-              ? props.onReviewerChange(event.target.value)
-              : props.onAnnotatorChange(event.target.value)
-          )}
-        />
-      </label>
-      <div className="judgment-task-list">
-        {judgments.map((judgment) => (
-          <article key={judgment.id}>
-            <header><strong>{judgment.task}</strong><span>{judgment.slot}</span></header>
-            <i className={judgment.status.toLocaleLowerCase()}>{judgment.status}</i>
-            {judgment.annotator ? <small>{judgment.annotator}</small> : null}
-            {judgment.annotations.map((annotation) => (
-              <pre key={annotation.id}>{JSON.stringify(annotation.value, null, 2)}</pre>
-            ))}
-          </article>
-        ))}
-      </div>
-      <div className="freeze-note">
-        <Snowflake />
-        {props.unitContext?.blind
-          ? 'Blind mode: суждения другого аннотатора и FINAL скрыты.'
-          : 'FINAL доступен после завершения всех независимых суждений по задаче.'}
-      </div>
-    </aside>
+      <p className="an-blind">
+        {!final
+          ? 'Слепой режим: решения второго аннотатора и итог скрыты, чтобы вы не подстраивались.'
+          : props.singleFinal
+            ? 'Набор размечает один человек, поэтому проверить совпадение решений нельзя.'
+            : 'Итог можно записать, когда готовы все независимые решения. Согласовать должен третий человек.'}
+      </p>
+    </section>
   )
+}
+
+function judgmentRu(item: GoldTaskJudgment, withAuthor: boolean): string {
+  const labels = item.annotations.map((annotation) => valueRu(annotation.kind, annotation.value))
+  const answer = `${ANSWERS[item.status]}${labels.length ? `: ${labels.join(', ')}` : ''}`
+  return withAuthor
+    ? `${SLOTS[item.slot]}${item.annotator ? ` (${item.annotator})` : ''}. ${answer}`
+    : answer
 }
