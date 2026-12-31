@@ -777,6 +777,14 @@ it('creates a census set from the overview card and reads shares when readings e
         status: 'open',
       })
     }
+    if (url.includes('/tone/census/sets')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        items: [],
+        latest_set_id: null,
+      })
+    }
     if (url.includes('/tone/overview')) {
       return json(
         envelope({
@@ -860,6 +868,14 @@ it('drops a created census set id when snapshotId changes so snapshot B is never
         name: 'Перепись тона',
         target_size: 400,
         status: 'open',
+      })
+    }
+    if (url.includes('/tone/census/sets')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        items: [],
+        latest_set_id: null,
       })
     }
     if (url.includes('/tone/overview')) {
@@ -970,6 +986,14 @@ it('keeps an in-flight census create bound to the snapshot that started it', asy
         status: 'open',
       })
     }
+    if (url.includes('/tone/census/sets')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        items: [],
+        latest_set_id: null,
+      })
+    }
     if (url.includes('/tone/overview')) {
       return json({
         ...envelope({
@@ -1047,6 +1071,106 @@ it('keeps an in-flight census create bound to the snapshot that started it', asy
       return url.includes('snapshot_id=snapshot-2') && url.includes('annotation_set_id=set-created')
     }),
   ).toBe(false)
+})
+
+it('loads latest_set_id on remount without annotationSetId and passes it to overview and shares', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/sets')) {
+      expect(url).toContain('snapshot_id=snapshot-1')
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        items: [
+          {
+            id: 'set-persisted',
+            snapshot_id: SNAPSHOT,
+            status: 'open',
+            reading_count: 420,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+        latest_set_id: 'set-persisted',
+      })
+    }
+    if (url.includes('/tone/overview')) {
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 7, total: 11 },
+          reading_count: 420,
+        }),
+      )
+    }
+    if (url.includes('/tone/census/shares')) {
+      return json(
+        envelope({
+          annotation_set_id: 'set-persisted',
+          cells: {},
+          share: {
+            primary_median: 0.31,
+            primary_p05: 0.2,
+            primary_p95: 0.4,
+            manski_lower: 0.2,
+            manski_upper: 0.45,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Активный набор переписи: set-persisted')
+  })
+  await waitFor(() => {
+    expect(
+      fetchMock.mock.calls.some((call) => {
+        const url = String(call[0])
+        return url.includes('/tone/overview') && url.includes('annotation_set_id=set-persisted')
+      }),
+    ).toBe(true)
+    expect(
+      fetchMock.mock.calls.some((call) => {
+        const url = String(call[0])
+        return url.includes('/tone/census/shares') && url.includes('annotation_set_id=set-persisted')
+      }),
+    ).toBe(true)
+  })
+  expect(
+    fetchMock.mock.calls.some((call) => String(call[0]).includes('/tone/census/sets')),
+  ).toBe(true)
 })
 
 it('maps spaced tone backend errors and raw English or HTTP strings to Russian', () => {

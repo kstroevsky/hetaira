@@ -15,7 +15,10 @@ import {
   fetchMultiplexRoleSignatures,
   fetchNilClusters,
   mapProfileErrorRu,
+  resolveCpieAlias,
+  resolveCpieMerge,
   resolveDisambiguationItem,
+  type CpieAliasMergeAction,
   type CpieResolveKind,
   type MultiplexEdge,
   type MultiplexLayer,
@@ -62,6 +65,25 @@ const LIFECYCLE_LABELS: Record<string, string> = {
 
 function queryErrorText(error: unknown): string {
   return mapProfileErrorRu(error)
+}
+
+const CPIE_STATUS_RU: Record<string, string> = {
+  pending: 'ожидает решения',
+  proposed: 'предложено',
+  confirmed: 'подтверждено',
+  rejected: 'отклонено',
+  open: 'открыто',
+  decided: 'решено',
+  review: 'на проверке',
+  reviewable: 'на проверке',
+}
+
+function cpieStatusLabel(status: string): string {
+  return CPIE_STATUS_RU[status] ?? 'неизвестный статус'
+}
+
+function isCpieReviewable(status: string): boolean {
+  return status === 'pending' || status === 'proposed' || status === 'review' || status === 'reviewable'
 }
 
 function formatMaybe(value: unknown): string {
@@ -148,6 +170,42 @@ export function CommunityFrontierPanels({
       void queryClient.invalidateQueries({ queryKey: ['cpie-aliases', corpusId, snapshotId] })
       void queryClient.invalidateQueries({ queryKey: ['cpie-merges', corpusId, snapshotId] })
       void queryClient.invalidateQueries({ queryKey: ['cpie-nil', corpusId, snapshotId] })
+    },
+  })
+  const invalidateCpieScope = (vars: { corpusId: string; snapshotId: string }) => {
+    void queryClient.invalidateQueries({
+      queryKey: ['cpie-aliases', vars.corpusId, vars.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['cpie-merges', vars.corpusId, vars.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['cpie-queue', vars.corpusId, vars.snapshotId],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['cpie-nil', vars.corpusId, vars.snapshotId],
+    })
+  }
+  const aliasResolveMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      snapshotId: string
+      id: string
+      action: CpieAliasMergeAction
+    }) => resolveCpieAlias(vars.corpusId, vars.id, vars.action),
+    onSuccess: (_data, vars) => {
+      invalidateCpieScope(vars)
+    },
+  })
+  const mergeResolveMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      snapshotId: string
+      id: string
+      action: CpieAliasMergeAction
+    }) => resolveCpieMerge(vars.corpusId, vars.id, vars.action),
+    onSuccess: (_data, vars) => {
+      invalidateCpieScope(vars)
     },
   })
   const cpieRunMutation = useMutation({
@@ -327,11 +385,53 @@ export function CommunityFrontierPanels({
           <p>
             <span className="ov-note">автосвязывание отключено</span>
           </p>
+          {aliasResolveMutation.isError ? (
+            <p className="search-banner error" role="alert">
+              Не удалось обработать найденное имя. {queryErrorText(aliasResolveMutation.error)}
+            </p>
+          ) : null}
           <ul>
             {(aliasQuery.data?.items ?? []).map((item) => (
               <li key={item.id}>
-                {item.surface_nfc} → {item.proposed_participant_id} · {item.status} · дней{' '}
-                {item.day_count}
+                {item.surface_nfc} → {item.proposed_participant_id} · {cpieStatusLabel(item.status)} ·
+                дней {item.day_count}
+                {isCpieReviewable(item.status) ? (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="vw-btn sm"
+                      aria-label={`Подтвердить имя ${item.surface_nfc}`}
+                      disabled={aliasResolveMutation.isPending}
+                      onClick={() =>
+                        aliasResolveMutation.mutate({
+                          corpusId,
+                          snapshotId,
+                          id: item.id,
+                          action: 'confirm',
+                        })
+                      }
+                    >
+                      Подтвердить
+                    </button>
+                    <button
+                      type="button"
+                      className="vw-btn sm"
+                      aria-label={`Отклонить имя ${item.surface_nfc}`}
+                      disabled={aliasResolveMutation.isPending}
+                      onClick={() =>
+                        aliasResolveMutation.mutate({
+                          corpusId,
+                          snapshotId,
+                          id: item.id,
+                          action: 'reject',
+                        })
+                      }
+                    >
+                      Отклонить
+                    </button>
+                  </>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -340,11 +440,54 @@ export function CommunityFrontierPanels({
           <p>
             <span className="ov-note">автосвязывание отключено</span>
           </p>
+          {mergeResolveMutation.isError ? (
+            <p className="search-banner error" role="alert">
+              Не удалось обработать кандидата на объединение.{' '}
+              {queryErrorText(mergeResolveMutation.error)}
+            </p>
+          ) : null}
           <ul>
             {(mergeQuery.data?.items ?? []).map((item) => (
               <li key={item.id}>
-                {item.participant_a_id} ↔ {item.participant_b_id} · {item.status} · оценка{' '}
-                {item.score}
+                {item.participant_a_id} ↔ {item.participant_b_id} · {cpieStatusLabel(item.status)} ·
+                оценка {item.score}
+                {isCpieReviewable(item.status) ? (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="vw-btn sm"
+                      aria-label={`Подтвердить объединение ${item.participant_a_id} и ${item.participant_b_id}`}
+                      disabled={mergeResolveMutation.isPending}
+                      onClick={() =>
+                        mergeResolveMutation.mutate({
+                          corpusId,
+                          snapshotId,
+                          id: item.id,
+                          action: 'confirm',
+                        })
+                      }
+                    >
+                      Подтвердить
+                    </button>
+                    <button
+                      type="button"
+                      className="vw-btn sm"
+                      aria-label={`Отклонить объединение ${item.participant_a_id} и ${item.participant_b_id}`}
+                      disabled={mergeResolveMutation.isPending}
+                      onClick={() =>
+                        mergeResolveMutation.mutate({
+                          corpusId,
+                          snapshotId,
+                          id: item.id,
+                          action: 'reject',
+                        })
+                      }
+                    >
+                      Отклонить
+                    </button>
+                  </>
+                ) : null}
               </li>
             ))}
           </ul>

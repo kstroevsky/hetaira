@@ -116,6 +116,14 @@ it('switches ObservatoryOverview to Как мы говорим and honours the e
           model_lane: { enabled: false },
         })
       }
+      if (url.includes('/tone/census/sets')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          items: [],
+          latest_set_id: null,
+        })
+      }
       return json({ detail: 'not found' }, 404)
     }),
   )
@@ -196,6 +204,14 @@ it('switches ObservatoryOverview to Как мы говорим and honours the e
           model_lane: { enabled: false },
         })
       }
+      if (url.includes('/tone/census/sets')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          items: [],
+          latest_set_id: null,
+        })
+      }
       if (url.includes('/observatory') || url.includes('/recalculation-status')) {
         return json({
           snapshot: { id: 'snap-1' },
@@ -233,6 +249,14 @@ it('lets a controlled overview leave Как мы говорим after an experim
           watermark: null,
           llm_queue: { total: 0, by_status: {} },
           model_lane: { enabled: false },
+        })
+      }
+      if (url.includes('/tone/census/sets')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          items: [],
+          latest_set_id: null,
         })
       }
       if (url.includes('/observatory')) {

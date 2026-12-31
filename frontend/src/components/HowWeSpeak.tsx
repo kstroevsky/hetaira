@@ -24,6 +24,7 @@ import {
   fetchToneStance,
   fetchToneStickers,
   fetchToneVoices,
+  listToneCensusSets,
   mapToneErrorRu,
   writeToneDictionary,
   type ToneCensusShare,
@@ -256,9 +257,20 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
     scope: string
     id: string
   } | null>(null)
-  const createdAnnotationSetId =
-    createdAnnotationSet?.scope === censusScope ? createdAnnotationSet.id : null
-  const activeAnnotationSetId = createdAnnotationSetId ?? annotationSetId
+  const scopedCreatedSetId =
+    createdAnnotationSet?.scope === censusScope ? createdAnnotationSet.id : undefined
+  const censusSetsQuery = useQuery({
+    queryKey: ['tone-census-sets', corpusId, snapshotId],
+    queryFn: ({ signal }) => listToneCensusSets(corpusId, snapshotId, signal),
+    enabled: Boolean(corpusId && snapshotId && !annotationSetId),
+  })
+  const activeAnnotationSetId =
+    annotationSetId ??
+    scopedCreatedSetId ??
+    censusSetsQuery.data?.latest_set_id ??
+    undefined
+  const censusSetsSettled =
+    Boolean(annotationSetId) || censusSetsQuery.isFetched || censusSetsQuery.isError
 
   const statusQuery = useQuery({
     queryKey: ['tone-compute-status', corpusId, snapshotId],
@@ -271,7 +283,7 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   const overviewQuery = useQuery({
     queryKey: ['tone-overview', corpusId, snapshotId, activeAnnotationSetId ?? ''],
     queryFn: ({ signal }) => fetchToneOverview(corpusId, snapshotId, activeAnnotationSetId, signal),
-    enabled: factsReady,
+    enabled: factsReady && censusSetsSettled,
   })
 
   const censusSharesQuery = useQuery({
@@ -443,6 +455,9 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
       })
       void queryClient.invalidateQueries({
         queryKey: ['tone-census-shares', vars.corpusId, vars.snapshotId],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-census-sets', vars.corpusId, vars.snapshotId],
       })
     },
   })

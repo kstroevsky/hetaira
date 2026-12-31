@@ -84,6 +84,21 @@ export type ToneCensusSetCreated = {
   strategy?: string
 }
 
+export type ToneCensusSetItem = {
+  id: string
+  snapshot_id: string
+  status: string
+  reading_count: number
+  created_at: string | null
+}
+
+export type ToneCensusSetsResponse = {
+  corpus_id: string
+  snapshot_id: string | null
+  items: ToneCensusSetItem[]
+  latest_set_id: string | null
+}
+
 export type ToneSignItem = {
   sign_key: string
   sign_kind: string
@@ -591,6 +606,16 @@ export function createToneCensusSet(
   signal?: AbortSignal,
 ): Promise<ToneCensusSetCreated> {
   return postJson(tonePath(corpusId, 'census/sets'), payload, signal)
+}
+
+export function listToneCensusSets(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<ToneCensusSetsResponse> {
+  const path = tonePath(corpusId, 'census/sets')
+  const url = snapshotId ? withSnapshot(path, snapshotId) : path
+  return getJson(url, signal)
 }
 
 export function fetchToneSigns(

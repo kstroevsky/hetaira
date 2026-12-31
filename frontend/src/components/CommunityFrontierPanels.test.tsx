@@ -360,4 +360,205 @@ describe('CommunityFrontierPanels', () => {
       ).toBe(true)
     })
   })
+
+  function stubCpieReviewLists(options?: {
+    aliasStatus?: string
+    mergeStatus?: string
+    aliasResolve?: (action: string) => Response | Promise<Response>
+    mergeResolve?: (action: string) => Response | Promise<Response>
+  }) {
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/cpie/aliases/al-1/resolve') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { action: string }
+        if (options?.aliasResolve) return options.aliasResolve(body.action)
+        return json({
+          corpus_id: 'corp-1',
+          id: 'al-1',
+          status: body.action === 'confirm' ? 'confirmed' : 'rejected',
+          surface_nfc: 'Саня',
+          kind: 'alias',
+        })
+      }
+      if (url.includes('/cpie/merges/mg-1/resolve') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { action: string }
+        if (options?.mergeResolve) return options.mergeResolve(body.action)
+        return json({
+          corpus_id: 'corp-1',
+          id: 'mg-1',
+          status: body.action === 'confirm' ? 'confirmed' : 'rejected',
+          kind: 'merge',
+        })
+      }
+      if (url.includes('/cpie/alias-discoveries')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'al-1',
+              surface_nfc: 'Саня',
+              proposed_participant_id: 'p-9',
+              miner: 'vocative',
+              day_count: 3,
+              status: options?.aliasStatus ?? 'pending',
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/merge-candidates')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'mg-1',
+              participant_a_id: 'p-1',
+              participant_b_id: 'p-3',
+              score: 0.7,
+              status: options?.mergeStatus ?? 'proposed',
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/disambiguation-queue') || url.includes('/cpie/nil-clusters')) {
+        return json({ corpus_id: 'corp-1', snapshot_id: 'snap-1', items: [] })
+      }
+      return json({ items: [] })
+    })
+  }
+
+  it('confirms and rejects pending alias discoveries with Russian status badges', async () => {
+    const fetchMock = stubCpieReviewLists()
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    expect(await screen.findByText(/Саня/)).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('ожидает решения')).toBe(true)
+    expect((document.body.textContent ?? '').includes('pending')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить имя Саня' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) => {
+          const url = String(call[0])
+          const init = call[1] as RequestInit | undefined
+          return (
+            url.includes('/cpie/aliases/al-1/resolve') &&
+            init?.method === 'POST' &&
+            JSON.parse(String(init.body)).action === 'confirm'
+          )
+        }),
+      ).toBe(true)
+    })
+
+    cleanup()
+    const rejectMock = stubCpieReviewLists()
+    vi.stubGlobal('fetch', rejectMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Отклонить имя Саня' }))
+    await waitFor(() => {
+      expect(
+        rejectMock.mock.calls.some((call) => {
+          const url = String(call[0])
+          const init = call[1] as RequestInit | undefined
+          return (
+            url.includes('/cpie/aliases/al-1/resolve') &&
+            init?.method === 'POST' &&
+            JSON.parse(String(init.body)).action === 'reject'
+          )
+        }),
+      ).toBe(true)
+    })
+  })
+
+  it('confirms and rejects merge proposals and disables buttons while pending', async () => {
+    let releaseResolve: (() => void) | undefined
+    const fetchMock = stubCpieReviewLists({
+      mergeResolve: async (action) => {
+        await new Promise<void>((resolve) => {
+          releaseResolve = resolve
+        })
+        return json({
+          corpus_id: 'corp-1',
+          id: 'mg-1',
+          status: action === 'confirm' ? 'confirmed' : 'rejected',
+          kind: 'merge',
+        })
+      },
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    expect(await screen.findByText(/p-1/)).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('предложено')).toBe(true)
+    const confirm = await screen.findByRole('button', {
+      name: 'Подтвердить объединение p-1 и p-3',
+    })
+    const reject = screen.getByRole('button', { name: 'Отклонить объединение p-1 и p-3' })
+    fireEvent.click(confirm)
+    await waitFor(() => {
+      expect(confirm).toHaveProperty('disabled', true)
+      expect(reject).toHaveProperty('disabled', true)
+    })
+    releaseResolve?.()
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) => {
+          const url = String(call[0])
+          const init = call[1] as RequestInit | undefined
+          return (
+            url.includes('/cpie/merges/mg-1/resolve') &&
+            init?.method === 'POST' &&
+            JSON.parse(String(init.body)).action === 'confirm'
+          )
+        }),
+      ).toBe(true)
+    })
+
+    cleanup()
+    const rejectMock = stubCpieReviewLists()
+    vi.stubGlobal('fetch', rejectMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Отклонить объединение p-1 и p-3' }))
+    await waitFor(() => {
+      expect(
+        rejectMock.mock.calls.some((call) => {
+          const url = String(call[0])
+          const init = call[1] as RequestInit | undefined
+          return (
+            url.includes('/cpie/merges/mg-1/resolve') &&
+            init?.method === 'POST' &&
+            JSON.parse(String(init.body)).action === 'reject'
+          )
+        }),
+      ).toBe(true)
+    })
+  })
+
+  it('renders alias and merge mutation errors in Russian', async () => {
+    const fetchMock = stubCpieReviewLists({
+      aliasResolve: () => json({ detail: 'invalid_request' }, 422),
+      mergeResolve: () => json({ detail: 'invalid_request' }, 422),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить имя Саня' }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Не удалось обработать найденное имя')
+    })
+    expect(screen.getByRole('alert').textContent).toContain('Запрос составлен неверно')
+    expect(screen.getByRole('alert').textContent).not.toContain('invalid_request')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить объединение p-1 и p-3' }))
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole('alert')
+          .some((node) => (node.textContent ?? '').includes('Не удалось обработать кандидата на объединение')),
+      ).toBe(true)
+    })
+    expect(
+      screen
+        .getAllByRole('alert')
+        .some((node) => (node.textContent ?? '').includes('Запрос составлен неверно')),
+    ).toBe(true)
+  })
 })

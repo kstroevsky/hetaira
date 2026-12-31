@@ -380,6 +380,23 @@ export type MergeCandidate = {
   status: string
 }
 
+export type CpieAliasMergeAction = 'confirm' | 'reject'
+
+export type CpieAliasResolved = {
+  corpus_id: string
+  id: string
+  status: string
+  surface_nfc?: string
+  kind: 'alias'
+}
+
+export type CpieMergeResolved = {
+  corpus_id: string
+  id: string
+  status: string
+  kind: 'merge'
+}
+
 export type NilCluster = {
   id: string
   nil_kind: string
@@ -1208,6 +1225,28 @@ export function fetchNilClusters(
     `/api/corpora/${encode(corpusId)}/cpie/nil-clusters${query({ snapshot_id: snapshotId })}`,
     signal ? { signal } : undefined,
   )
+}
+
+export function resolveCpieAlias(
+  corpusId: string,
+  discoveryId: string,
+  action: CpieAliasMergeAction,
+): Promise<CpieAliasResolved> {
+  return request(`/api/corpora/${encode(corpusId)}/cpie/aliases/${encode(discoveryId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
+}
+
+export function resolveCpieMerge(
+  corpusId: string,
+  proposalId: string,
+  action: CpieAliasMergeAction,
+): Promise<CpieMergeResolved> {
+  return request(`/api/corpora/${encode(corpusId)}/cpie/merges/${encode(proposalId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
 }
 
 export function createMultiplexRun(
