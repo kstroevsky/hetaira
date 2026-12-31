@@ -4018,6 +4018,13 @@ export type EvidenceBasketItem = {
 
 export type ImportPlatform = 'telegram' | 'telegram_html' | 'whatsapp'
 
+export type ReactionNames = {
+  total: number
+  named: number
+  messages: number
+  messages_all_named: number
+}
+
 export type ImportResult = {
   import_run_id: string
   corpus_id: string
@@ -4027,6 +4034,7 @@ export type ImportResult = {
   imported_messages: number
   imported_participants: number
   warnings: string[]
+  reactions?: ReactionNames | null
 }
 
 export type MergeManifestCounts = {
@@ -4710,6 +4718,7 @@ export type ExcludedPersonPlace = {
   corpus_id: string
   corpus_name: string
   message_count: number
+  reaction_count?: number
   cannot_verify: boolean
   cannot_verify_note: string | null
   checked: boolean

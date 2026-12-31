@@ -46,6 +46,15 @@ The importer defaults to the corpus name **Psychedelic Renaissance 2.0**. Once p
 frontend selects that corpus before synthetic demos; otherwise it prefers another validated
 Telegram HTML corpus, then the Russian demo.
 
+Telegram Desktop also writes who reacted, at most three recent people for each reaction. Export as
+JSON for the whole period, with **Stickers** ticked and all other media off; without stickers a
+custom emoji in a reaction loses its id. An archive imported earlier from such a file may already
+hold the names. This command fills them in, or says that a new export is needed:
+
+```bash
+.venv/bin/python scripts/backfill_reactors.py <corpus-id>
+```
+
 The **Граф диалога** workspace builds message-level `RESPONDS_TO` candidates and
 discourse-relation proposals without changing source-native `REPLIES_TO` edges. Similarity
 scores are rankings, not probabilities. Configure an optional local embedding endpoint in

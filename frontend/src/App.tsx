@@ -41,6 +41,7 @@ import type {
   ImportPlatform,
   InterpretationLens,
   Microscope,
+  ReactionNames,
   SavedInvestigationRead,
   ScopedSourceTurn,
 } from './api/types'
@@ -69,6 +70,7 @@ import { GroupPortraitPanel } from './components/GroupPortraitPanel'
 import { RecalculationBanner } from './components/RecalculationBanner'
 import { WorkspaceRecovery } from './components/WorkspaceRecovery'
 import { ImportDialog } from './components/ImportDialog'
+import { ImportReportDialog } from './components/ImportReport'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
 import {
   GroupLiveFindingsStrip,
@@ -451,6 +453,7 @@ function AppWorkspace() {
   useEffect(() => cancelPrefetchNav, [cancelPrefetchNav])
   useEffect(() => attachPrefetchInvalidationGuard(queryClient), [queryClient])
   const [importOpen, setImportOpen] = useState(false)
+  const [importReport, setImportReport] = useState<ReactionNames | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerMountedForCorpus, setComposerMountedForCorpus] = useState('')
   const [threadComposerOpen, setThreadComposerOpen] = useState(false)
@@ -744,7 +747,8 @@ function AppWorkspace() {
       platform: ImportPlatform
       file: File
     }) => uploadExport(targetCorpusId, platform, file),
-    onSuccess: async (_res, vars) => {
+    onSuccess: async (res, vars) => {
+      if (res.reactions?.total) setImportReport(res.reactions)
       await invalidateAfterImport(vars.targetCorpusId)
     },
   })
@@ -1470,9 +1474,15 @@ function AppWorkspace() {
         onImport={async (platform, file) => {
           await importMutation.mutateAsync({ targetCorpusId: corpusId, platform, file })
         }}
-        onImportMerge={(files, options) =>
-          mergeImportMutation.mutateAsync({ targetCorpusId: corpusId, files, options })
-        }
+        onImportMerge={async (files, options) => {
+          const result = await mergeImportMutation.mutateAsync({
+            targetCorpusId: corpusId,
+            files,
+            options,
+          })
+          if (result.reactions?.total) setImportReport(result.reactions)
+          return result
+        }}
       />
     )
   }
@@ -2894,6 +2904,9 @@ function AppWorkspace() {
           onToggleTheme={toggleTheme}
           onToggleNavMode={handleToggleNavMode}
         />
+      ) : null}
+      {importReport ? (
+        <ImportReportDialog reactions={importReport} onClose={() => setImportReport(null)} />
       ) : null}
       <ImportDialog
         key={`import-${corpus.id}`}
