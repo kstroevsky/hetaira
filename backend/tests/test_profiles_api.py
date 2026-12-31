@@ -1,0 +1,756 @@
+"""HTTP tests for participant-profile, fact, CPIE, multiplex, and culture routes."""
+
+from __future__ import annotations
+
+import io
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.api import router as live_router
+from prometheus_observatory.api_profiles import router as profiles_router
+from prometheus_observatory.database import get_session
+from prometheus_observatory.importers.service import ImportService
+from prometheus_observatory.models import (
+    Corpus,
+    MultiplexPairEdge,
+    MultiplexRoleSignature,
+    Participant,
+    PersonProfileRun,
+    PortraitTrial,
+    new_id,
+)
+from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.person_profiles.fact_extract import DOMAINS
+
+BASE = datetime(2024, 3, 1, 12, 0, tzinfo=UTC)
+
+
+def _client(session: Session, *, mount_live: bool = False) -> TestClient:
+    app = FastAPI()
+    if mount_live:
+        app.include_router(live_router)
+    app.include_router(profiles_router)
+    app.dependency_overrides[get_session] = lambda: session
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _msg(
+    msg_id: int,
+    when: datetime,
+    name: str | None,
+    uid: str | None,
+    text: str,
+    **extra: object,
+) -> dict:
+    row: dict = {
+        "id": msg_id,
+        "type": "message",
+        "date": when.isoformat(),
+        "from": name,
+        "from_id": uid,
+        "text": text,
+    }
+    row.update(extra)
+    return row
+
+
+def _archive() -> list[dict]:
+    rows = []
+    people = (
+        ("Алексей", "u-alex"),
+        ("Анна", "u-anna"),
+        ("Борис", "u-boris"),
+    )
+    texts = (
+        "Я живу в Казани и я работаю программистом",
+        "Я работаю программистом и сегодня проверяю сборку",
+        "Я болею гриппом и останусь дома",
+        "Короткий вопрос про чертежи мастерской?",
+        "Ответ готов, можно продолжать разговор.",
+        "Я вчера ходил в мастерскую и долго смотрел на старые чертежи.",
+    )
+    msg_id = 1
+    for day in range(8):
+        for index, (name, uid) in enumerate(people):
+            when = BASE + timedelta(days=day, minutes=index * 7)
+            extra = {}
+            if msg_id > 1:
+                extra["reply_to_message_id"] = msg_id - 1
+            rows.append(
+                _msg(msg_id, when, name, uid, texts[(msg_id - 1) % len(texts)], **extra)
+            )
+            msg_id += 1
+    return rows
+
+
+def _import_json(
+    session: Session, tmp_path: Path, corpus: Corpus, messages: list[dict]
+) -> str:
+    store = ContentAddressedStore(tmp_path / f"store_{corpus.id}")
+    payload = {"id": "profiles-api-chat", "name": "Клуб профилей", "messages": messages}
+    obj = store.put_stream(io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+    result = ImportService(session).import_object(
+        corpus, obj, "export.json", "application/json", "telegram"
+    )
+    session.commit()
+    return result.snapshot_id
+
+
+def _prepare(
+    session: Session, tmp_path: Path, name: str = "Профили"
+) -> tuple[Corpus, str, dict[str, Participant]]:
+    corpus = Corpus(name=name, language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive())
+    people = {
+        row.display_name: row
+        for row in session.scalars(select(Participant).where(Participant.corpus_id == corpus.id))
+    }
+    return corpus, snapshot_id, people
+
+
+def _start_profile(client: TestClient, corpus_id: str, snapshot_id: str) -> dict:
+    response = client.post(
+        f"/api/corpora/{corpus_id}/profile-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_profile_run_read_settings_and_corrections(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    listed = client.get(
+        f"/api/corpora/{corpus.id}/profile-runs",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert listed.status_code == 200
+    assert listed.json()["latest"]["id"] == run["id"]
+    person = people["Алексей"]
+    profile = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile",
+        params={"snapshot_id": snapshot_id, "compare_with": people["Анна"].id},
+    )
+    assert profile.status_code == 200
+    body = profile.json()
+    assert body["participant_id"] == person.id
+    dumped = json.dumps(body, ensure_ascii=False)
+    for banned in ("person_share", "chat_share", "tone_share", "owner_reads"):
+        assert banned not in dumped
+    live = client.put(
+        f"/api/participants/{person.id}/profile-settings",
+        json={"profile_off": False, "local_portrait_llm": False},
+    )
+    assert live.status_code == 200
+    scoped = client.put(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
+        json={"local_portrait_llm": True},
+    )
+    assert scoped.status_code == 200
+    assert scoped.json()["local_portrait_llm"] is True
+    settings = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings"
+    )
+    assert settings.status_code == 200
+    assert settings.json()["local_portrait_llm"] is True
+    correction = client.post(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-corrections",
+        json={
+            "kind": "habit",
+            "subject_key": "hours",
+            "action": "hide",
+            "made_by": "owner",
+        },
+    )
+    assert correction.status_code == 201
+    assert correction.json()["action"] == "hide"
+
+
+def test_f2_recognition_blinding_and_submit(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    f2 = client.post(f"/api/corpora/{corpus.id}/profile-runs/{run['id']}/f2", json={})
+    assert f2.status_code == 200, f2.text
+    person = people["Алексей"]
+    trial = PortraitTrial(
+        id=new_id(),
+        corpus_id=corpus.id,
+        run_id=run["id"],
+        snapshot_id=snapshot_id,
+        participant_id=person.id,
+        state="reserved",
+        with_topics=False,
+        candidates={
+            "with_topics": False,
+            "options": [{"candidate_id": "cand_1", "lines": ["линия без имени"]}],
+            "token_map": {"cand_1": person.id},
+        },
+    )
+    db_session.add(trial)
+    db_session.commit()
+    listed = client.get(
+        f"/api/corpora/{corpus.id}/recognition-trials",
+        params={"snapshot_id": snapshot_id, "run_id": run["id"]},
+    )
+    assert listed.status_code == 200
+    payload = listed.json()
+    dumped = json.dumps(payload, ensure_ascii=False)
+    assert person.id not in dumped
+    assert "token_map" not in dumped
+    for item in payload["trials"]:
+        assert "participant_id" not in item
+    submitted = client.post(
+        f"/api/corpora/{corpus.id}/recognition-trials/{trial.id}/submit",
+        json={"snapshot_id": snapshot_id, "chosen_id": "cand_1"},
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert "participant_id" not in submitted.json()
+
+
+def test_facts_visibility_queue_and_community(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    started = client.post(
+        f"/api/corpora/{corpus.id}/profile-fact-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert started.status_code == 201, started.text
+    person = people["Анна"]
+    facts = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/facts",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert facts.status_code == 200, facts.text
+    body = facts.json()
+    assert body["track_a"]["heading"] == "Сказано о себе"
+    assert body["track_b"]["heading"] == "Сказано другими"
+    assert body["reconciliation"]["heading"] == "Сверка"
+    default_items = (body["track_a"].get("items") or []) + (body["track_b"].get("items") or [])
+    assert all(item.get("domain") != "health" for item in default_items)
+    assert all(item.get("state") != "queued" for item in default_items)
+    queue = client.get(
+        f"/api/corpora/{corpus.id}/profile-facts/review-queue",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert queue.status_code == 200
+    health = [item for item in queue.json()["items"] if item["domain"] == "health"]
+    if health:
+        review = client.post(
+            f"/api/corpora/{corpus.id}/profile-facts/reviews",
+            json={
+                "snapshot_id": snapshot_id,
+                "claim_table": health[0]["claim_table"],
+                "claim_id": health[0]["claim_id"],
+                "action": "note",
+                "note": "очередь проверена",
+            },
+        )
+        assert review.status_code == 201, review.text
+    policy = client.get(f"/api/corpora/{corpus.id}/visibility-policy")
+    assert policy.status_code == 200
+    domains = {key: True for key in DOMAINS}
+    domains["health"] = False
+    updated = client.put(
+        f"/api/corpora/{corpus.id}/visibility-policy",
+        json={"domains_visible": domains, "public_safe_view": False},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["domains_visible"]["health"] is False
+    attrs = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/community-attributes",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert attrs.status_code == 200
+    bad = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/facts",
+        params={"snapshot_id": snapshot_id, "provenance": "all"},
+    )
+    assert bad.status_code == 422
+
+
+def test_stories_and_narrative_portrait(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    _start_profile(client, corpus.id, snapshot_id)
+    client.post(
+        f"/api/corpora/{corpus.id}/profile-fact-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    person = people["Алексей"]
+    stories = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/stories",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert stories.status_code == 200, stories.text
+    portrait = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/narrative-portrait",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert portrait.status_code == 200, portrait.text
+    body = portrait.json()
+    assert body["mode"] in {"templates", "suppressed", "local_llm"}
+    assert body.get("local_portrait_llm") in {False, True}
+
+
+def test_cpie_culture_and_multiplex_reads(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    cpie = client.post(
+        f"/api/corpora/{corpus.id}/cpie/runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert cpie.status_code == 201, cpie.text
+    for path in (
+        "disambiguation-queue",
+        "alias-discoveries",
+        "merge-candidates",
+        "nil-clusters",
+    ):
+        response = client.get(
+            f"/api/corpora/{corpus.id}/cpie/{path}",
+            params={"snapshot_id": snapshot_id},
+        )
+        assert response.status_code == 200, response.text
+        assert "items" in response.json()
+    queue = client.get(
+        f"/api/corpora/{corpus.id}/cpie/disambiguation-queue",
+        params={"snapshot_id": snapshot_id},
+    ).json()["items"]
+    open_items = [item for item in queue if item["status"] == "open"]
+    if open_items:
+        resolved = client.post(
+            f"/api/corpora/{corpus.id}/cpie/disambiguation-queue/{open_items[0]['id']}/resolve",
+            json={"snapshot_id": snapshot_id, "kind": "ambiguous"},
+        )
+        assert resolved.status_code == 200, resolved.text
+    culture = client.post(
+        f"/api/corpora/{corpus.id}/culture/runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert culture.status_code == 201, culture.text
+    for path in ("lineages", "lore", "norm-its"):
+        response = client.get(
+            f"/api/corpora/{corpus.id}/culture/{path}",
+            params={"snapshot_id": snapshot_id},
+        )
+        assert response.status_code == 200, response.text
+    declared = client.post(
+        f"/api/corpora/{corpus.id}/culture/norm-events",
+        json={
+            "snapshot_id": snapshot_id,
+            "talk_id": "missing-talk",
+            "behaviour_key": "owner_declared",
+        },
+    )
+    assert declared.status_code == 201, declared.text
+    left = people["Алексей"]
+    right = people["Анна"]
+    db_session.add(
+        MultiplexPairEdge(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot_id,
+            run_id=new_id(),
+            src_id=left.id,
+            dst_id=right.id,
+            layer="reply",
+            weight=2.0,
+            n_events=2,
+            n_days=2,
+            unresolved_mass=0.0,
+            sign=None,
+            sign_basis=None,
+            state="shown",
+        )
+    )
+    db_session.add(
+        MultiplexRoleSignature(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot_id,
+            run_id=new_id(),
+            participant_id=left.id,
+            signature_key="reply_out",
+            value=2.0,
+            low=1.0,
+            high=3.0,
+            days=2,
+            state="shown",
+            evidence=None,
+            counter=None,
+        )
+    )
+    db_session.commit()
+    edges = client.get(
+        f"/api/corpora/{corpus.id}/multiplex/edges",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert edges.status_code == 200
+    assert len(edges.json()["items"]) == 1
+    signatures = client.get(
+        f"/api/corpora/{corpus.id}/multiplex/role-signatures",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert signatures.status_code == 200
+    assert len(signatures.json()["items"]) == 1
+    started = client.post(
+        f"/api/corpora/{corpus.id}/multiplex/runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert started.status_code in {201, 409}
+
+
+def test_profile_off_and_reserved_suppression(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    client.post(
+        f"/api/corpora/{corpus.id}/profile-fact-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    person = people["Борис"]
+    off = client.put(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
+        json={"profile_off": True},
+    )
+    assert off.status_code == 200
+    profile = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert profile.status_code == 200
+    assert profile.json()["profile_off"] is True
+    facts = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/facts",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert facts.json()["track_a"]["reason"] == "profile_off"
+    stories = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/stories",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert stories.json()["reason"] == "profile_off"
+    reserved_person = people["Анна"]
+    db_session.add(
+        PortraitTrial(
+            id=new_id(),
+            corpus_id=corpus.id,
+            run_id=run["id"],
+            snapshot_id=snapshot_id,
+            participant_id=reserved_person.id,
+            state="reserved",
+            with_topics=False,
+            candidates={"with_topics": False, "options": []},
+        )
+    )
+    db_session.add(
+        MultiplexRoleSignature(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot_id,
+            run_id=new_id(),
+            participant_id=reserved_person.id,
+            signature_key="reply_out",
+            value=1.0,
+            low=None,
+            high=None,
+            days=1,
+            state="shown",
+        )
+    )
+    db_session.commit()
+    reserved_profile = client.get(
+        f"/api/corpora/{corpus.id}/participants/{reserved_person.id}/profile",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert reserved_profile.json()["reason"] == "reserved"
+    signatures = client.get(
+        f"/api/corpora/{corpus.id}/multiplex/role-signatures",
+        params={"snapshot_id": snapshot_id, "participant_id": reserved_person.id},
+    )
+    assert signatures.json()["items"] == []
+
+
+def test_foreign_ids_are_404(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path, name="Свой")
+    other, other_snapshot, other_people = _prepare(db_session, tmp_path, name="Чужой")
+    client = _client(db_session)
+    _start_profile(client, corpus.id, snapshot_id)
+    missing = "00000000-0000-0000-0000-000000000000"
+    assert client.post(
+        f"/api/corpora/{missing}/profile-runs", json={"snapshot_id": snapshot_id}
+    ).status_code == 404
+    assert client.get(
+        f"/api/corpora/{corpus.id}/participants/{people['Алексей'].id}/profile",
+        params={"snapshot_id": other_snapshot},
+    ).status_code == 404
+    assert client.get(
+        f"/api/corpora/{corpus.id}/participants/{other_people['Алексей'].id}/profile",
+        params={"snapshot_id": snapshot_id},
+    ).status_code == 404
+    assert client.get(
+        f"/api/corpora/{other.id}/visibility-policy"
+    ).status_code == 200
+    assert client.get(
+        f"/api/corpora/{corpus.id}/participants/{people['Алексей'].id}/facts",
+        params={"snapshot_id": missing},
+    ).status_code == 404
+    assert client.put(
+        f"/api/participants/{missing}/profile-settings",
+        json={"profile_off": True},
+    ).status_code == 404
+
+
+def test_sort_and_invalid_inputs_are_422(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    _start_profile(client, corpus.id, snapshot_id)
+    person = people["Алексей"]
+    ranked = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile",
+        params={"snapshot_id": snapshot_id, "sort": "activity"},
+    )
+    assert ranked.status_code == 422
+    ranked_by = client.get(
+        f"/api/corpora/{corpus.id}/profile-runs",
+        params={"snapshot_id": snapshot_id, "rank_by": "messages"},
+    )
+    assert ranked_by.status_code == 422
+    invalid = client.post(
+        f"/api/corpora/{corpus.id}/profile-runs",
+        json={"snapshot_id": ""},
+    )
+    assert invalid.status_code == 422
+    empty_settings = client.put(
+        f"/api/participants/{person.id}/profile-settings",
+        json={},
+    )
+    assert empty_settings.status_code == 422
+    missing_snapshot = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile"
+    )
+    assert missing_snapshot.status_code == 422
+    bad_policy = client.put(
+        f"/api/corpora/{corpus.id}/visibility-policy",
+        json={"domains_visible": {"health": True}},
+    )
+    assert bad_policy.status_code == 422
+
+
+def test_existing_portrait_routes_are_not_shadowed(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session, mount_live=True)
+    person = people["Алексей"]
+    portrait = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/portrait",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert portrait.status_code == 200, portrait.text
+    compare = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/compare",
+        params={"snapshot_id": snapshot_id, "dimension": "month"},
+    )
+    assert compare.status_code in {200, 422}
+    identity = client.get(f"/api/participants/{person.id}/identity")
+    assert identity.status_code == 200, identity.text
+    _start_profile(client, corpus.id, snapshot_id)
+    profile = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert profile.status_code == 200
+    live_paths = {
+        (getattr(route, "path", None), tuple(sorted(getattr(route, "methods", []) or [])))
+        for route in live_router.routes
+    }
+    profile_paths = {
+        (getattr(route, "path", None), tuple(sorted(getattr(route, "methods", []) or [])))
+        for route in profiles_router.routes
+    }
+    assert live_paths.isdisjoint(profile_paths)
+    assert (
+        "/api/corpora/{corpus_id}/participants/{participant_id}/portrait",
+        ("GET",),
+    ) in live_paths
+    assert (
+        "/api/corpora/{corpus_id}/participants/{participant_id}/profile",
+        ("GET",),
+    ) in profile_paths
+
+
+def test_second_profile_run_conflict_or_reuse(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, _people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    first = _start_profile(client, corpus.id, snapshot_id)
+    second = client.post(
+        f"/api/corpora/{corpus.id}/profile-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    assert second.status_code in {200, 201, 409}
+    if second.status_code in {200, 201}:
+        assert second.json()["id"] == first["id"]
+    running = db_session.get(PersonProfileRun, first["id"])
+    assert running is not None
+
+
+def test_profile_read_without_run_is_404(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    response = client.get(
+        f"/api/corpora/{corpus.id}/participants/{people['Алексей'].id}/profile",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert response.status_code == 404
+
+
+def test_f2_foreign_run_is_404(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, _people = _prepare(db_session, tmp_path)
+    other, other_snapshot, _other_people = _prepare(db_session, tmp_path, name="Другой")
+    client = _client(db_session)
+    run = _start_profile(client, other.id, other_snapshot)
+    response = client.post(
+        f"/api/corpora/{corpus.id}/profile-runs/{run['id']}/f2",
+        json={},
+    )
+    assert response.status_code == 404
+    missing = client.post(
+        f"/api/corpora/{corpus.id}/profile-runs/missing-run/f2",
+        json={},
+    )
+    assert missing.status_code == 404
+    _ = snapshot_id
+
+
+def test_recognition_submit_invalid_choice_is_422(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    trial = PortraitTrial(
+        id=new_id(),
+        corpus_id=corpus.id,
+        run_id=run["id"],
+        snapshot_id=snapshot_id,
+        participant_id=people["Алексей"].id,
+        state="reserved",
+        with_topics=False,
+        candidates={
+            "with_topics": False,
+            "options": [{"candidate_id": "cand_1", "lines": ["линия"]}],
+            "token_map": {"cand_1": people["Алексей"].id},
+        },
+    )
+    db_session.add(trial)
+    db_session.commit()
+    response = client.post(
+        f"/api/corpora/{corpus.id}/recognition-trials/{trial.id}/submit",
+        json={"snapshot_id": snapshot_id, "chosen_id": "cand_9"},
+    )
+    assert response.status_code == 422
+
+
+def test_cpie_resolve_missing_item_is_404(db_session: Session, tmp_path: Path) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    client.post(f"/api/corpora/{corpus.id}/cpie/runs", json={"snapshot_id": snapshot_id})
+    response = client.post(
+        f"/api/corpora/{corpus.id}/cpie/disambiguation-queue/missing-item/resolve",
+        json={
+            "snapshot_id": snapshot_id,
+            "kind": "member",
+            "target_id": people["Анна"].id,
+        },
+    )
+    assert response.status_code == 404
+
+
+def test_community_attributes_honor_profile_off(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    client.post(
+        f"/api/corpora/{corpus.id}/profile-fact-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    person = people["Борис"]
+    client.put(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
+        json={"profile_off": True},
+    )
+    response = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/community-attributes",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert response.status_code == 200
+    assert response.json()["reason"] == "profile_off"
+    assert response.json()["items"] == []
+
+
+def test_narrative_portrait_reserved_is_suppressed(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    person = people["Анна"]
+    db_session.add(
+        PortraitTrial(
+            id=new_id(),
+            corpus_id=corpus.id,
+            run_id=run["id"],
+            snapshot_id=snapshot_id,
+            participant_id=person.id,
+            state="reserved",
+            with_topics=False,
+            candidates={"with_topics": False, "options": []},
+        )
+    )
+    db_session.commit()
+    response = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/narrative-portrait",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert response.status_code == 200
+    assert response.json()["reason"] == "reserved"
+    assert response.json()["sentences"] == []
+
+
+def test_visibility_and_multiplex_foreign_scope_are_404(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, _people = _prepare(db_session, tmp_path)
+    _other, other_snapshot, _other_people = _prepare(db_session, tmp_path, name="Чужой2")
+    client = _client(db_session)
+    missing = "00000000-0000-0000-0000-000000000000"
+    assert client.get(f"/api/corpora/{missing}/visibility-policy").status_code == 404
+    assert client.get(
+        f"/api/corpora/{corpus.id}/multiplex/edges",
+        params={"snapshot_id": other_snapshot},
+    ).status_code == 404
+    assert client.get(
+        f"/api/corpora/{corpus.id}/culture/lore",
+        params={"snapshot_id": other_snapshot},
+    ).status_code == 404
+    _ = snapshot_id
