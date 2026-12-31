@@ -1,0 +1,313 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { CommunityFrontierPanels } from './CommunityFrontierPanels'
+
+function renderWithQuery(ui: React.ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('CommunityFrontierPanels', () => {
+  it('posts a CPIE disambiguation confirm action and shows the auto-bind disabled badge', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/cpie/disambiguation-queue/q-1/resolve') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        expect(body).toMatchObject({
+          snapshot_id: 'snap-1',
+          kind: 'member',
+          target_id: 'p-9',
+        })
+        return json({ id: 'q-1', status: 'decided', decided_kind: 'member' })
+      }
+      if (url.includes('/cpie/disambiguation-queue')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'q-1',
+              surface_nfc: 'Саша',
+              speaker_id: 'p-2',
+              mention_count: 4,
+              entropy: 0.61,
+              leverage: 2.4,
+              status: 'open',
+              decided_kind: null,
+              decided_target_id: null,
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/alias-discoveries')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'al-1',
+              surface_nfc: 'Саня',
+              proposed_participant_id: 'p-9',
+              miner: 'vocative',
+              day_count: 3,
+              status: 'pending',
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/merge-candidates')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'mg-1',
+              participant_a_id: 'p-1',
+              participant_b_id: 'p-3',
+              score: 0.7,
+              status: 'pending',
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/nil-clusters')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [{ id: 'nil-1', nil_kind: 'external', label_nfc: 'мама Саша', speaker_id: 'p-2' }],
+        })
+      }
+      return json({ items: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    await waitFor(() => {
+      expect(screen.getByText('Саша')).toBeTruthy()
+    })
+    expect((document.body.textContent ?? '').includes('автосвязывание отключено')).toBe(true)
+    fireEvent.change(screen.getByLabelText('Идентификатор участника для подтверждения'), {
+      target: { value: 'p-9' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/cpie/disambiguation-queue/q-1/resolve') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+  })
+
+  it('shows multiplex L3/L5 unavailable honesty and never prints брокер', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/multiplex/edges')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'e1',
+                src_id: 'p-1',
+                dst_id: 'p-2',
+                layer: 'reply',
+                weight: 4,
+                n_events: 4,
+                n_days: 3,
+                unresolved_mass: 0,
+                sign: null,
+                sign_basis: null,
+                state: 'shown',
+              },
+            ],
+          })
+        }
+        if (url.includes('/multiplex/role-signatures')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 's1',
+                participant_id: 'p-1',
+                signature_key: 'multiplex_degree',
+                value: 3,
+                low: 3,
+                high: 3,
+                days: 12,
+                state: 'shown',
+                evidence: { dated: true },
+                counter: {},
+              },
+            ],
+          })
+        }
+        return json({ items: [] })
+      }),
+    )
+
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Многослойный граф' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Многослойный граф' }))
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /L3 семантика реакций/ })).toBeTruthy()
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('недоступно')
+    expect(text.includes('unavailable')).toBe(false)
+    expect(text).toContain('L5 жёстко калиброванная позиция')
+    expect(text.includes('брокер')).toBe(false)
+    expect(text.includes('лидер')).toBe(false)
+  })
+
+  it('renders culture ITS cards with descriptive wording and no causal claim', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/culture/lineages')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'lin-1',
+                phrase_key: 'ну такое',
+                variant_keys: ['ну такое'],
+                origin_message_id: 'm-9',
+                origin_revision_id: 'r-9',
+                origin_span_start: 0,
+                origin_span_end: 7,
+                origin_participant_id: 'p-4',
+                state_lifecycle: 'peak',
+                peak_day: 12,
+                evidence: {},
+              },
+            ],
+          })
+        }
+        if (url.includes('/culture/lore')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'lore-1',
+                message_id: 'm-8',
+                revision_id: 'r-8',
+                talk_id: 't-1',
+                lore_score: 8,
+                backref_count: 3,
+                state: 'shown',
+                evidence: {},
+              },
+            ],
+          })
+        }
+        if (url.includes('/culture/norm-its')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'ev-1',
+                talk_id: 't-2',
+                t0_day: 20,
+                pattern_hits: 4,
+                speaker_count: 3,
+                behaviour_key: 'norm_talk',
+                state: 'shown',
+                visible_speakers: ['p-1'],
+                causal_claim: false,
+                wording: 'после этого разговора доля таких реплик изменилась рядом по времени',
+                competing_explanations: ['holiday', 'newcomer_wave'],
+                its: {
+                  beta_pre_slope: 0.01,
+                  beta_level: 0.12,
+                  beta_slope: -0.02,
+                  se_pre_slope: 0.01,
+                  se_level: 0.04,
+                  se_slope: 0.02,
+                  low: 0.04,
+                  high: 0.2,
+                  low_slope: -0.06,
+                  high_slope: 0.01,
+                  placebo_p: 0.31,
+                  kitagawa_within: 0.1,
+                  kitagawa_mix: 0.02,
+                  manski_low: -0.1,
+                  manski_high: 0.3,
+                  matched_cohort_delta: 0.05,
+                  missingness: {},
+                  state: 'shown',
+                },
+              },
+            ],
+          })
+        }
+        return json({ items: [] })
+      }),
+    )
+
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Культура и нормы' }))
+    await waitFor(() => {
+      expect(
+        (document.body.textContent ?? '').includes(
+          'после этого разговора доля таких реплик изменилась рядом по времени',
+        ),
+      ).toBe(true)
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('β1')
+    expect(text).toContain('β2')
+    expect(text).toContain('β3')
+    expect(text).toContain('плацебо p=')
+    expect(text).toContain('описательная динамика, без причинных выводов')
+    expect(text).toContain('пропуски {}')
+    expect(text.includes('causal_claim=false')).toBe(false)
+    expect(text).toContain('Kitagawa внутри страт 0.1')
+    expect(text).toContain('смесь 0.02')
+    expect(text).toContain('Manski -0.1–0.3')
+    expect(text.includes('чат принял правило')).toBe(false)
+    expect(text).toContain('ну такое')
+    expect(text).toContain('m-8 / r-8')
+  })
+
+  it('does not fire snapshot queries when snapshotId is empty', async () => {
+    const fetchMock = vi.fn(async () => json({ items: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="" />)
+    await waitFor(() => {
+      expect(
+        (document.body.textContent ?? '').includes(
+          'Снимок не выбран: запросы методов сообщества не отправляются.',
+        ),
+      ).toBe(true)
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})

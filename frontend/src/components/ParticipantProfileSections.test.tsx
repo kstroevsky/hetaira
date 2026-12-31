@@ -1,0 +1,855 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ParticipantProfileSections } from './ParticipantProfileSections'
+
+function renderWithQuery(ui: React.ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+const SETTINGS = {
+  corpus_id: 'corp-1',
+  participant_id: 'p-1',
+  profile_off: false,
+  local_portrait_llm: false,
+}
+
+const POLICY = {
+  corpus_id: 'corp-1',
+  domains_visible: {
+    identity: true,
+    work: true,
+    interest: true,
+    health: true,
+    substance: true,
+    relation: true,
+    faith: true,
+    politics: true,
+    lore: true,
+  },
+  public_safe_view: false,
+  hours_visible: true,
+  local_schema_extract: false,
+}
+
+function profilePayload(overrides: Record<string, unknown> = {}) {
+  return {
+    corpus_id: 'corp-1',
+    snapshot_id: 'snap-1',
+    participant_id: 'p-1',
+    run_id: 'run-1',
+    profile_off: false,
+    measures: [
+      {
+        participant_id: 'p-1',
+        measure: 'activity_days',
+        period: 'all',
+        value: 12,
+        low: 10,
+        high: 14,
+        cases: 12,
+        days: 12,
+        reliability: 0.7,
+        state: 'shown',
+        word: 'бывает в чате',
+        group_median: 8,
+        group_q1: 6,
+        group_q3: 11,
+        group_people: 20,
+        differs: false,
+        evidence: [],
+        counter: [],
+      },
+    ],
+    findings: [
+      {
+        id: 'f-hours',
+        participant_id: 'p-1',
+        kind: 'f3_t2_hours',
+        subject_key: 'hours',
+        payload: {
+          hour_histogram: [{ hour: 21, label: '21:00', count: 4 }],
+          weekday_histogram: [{ weekday: 1, label: 'вторник', count: 3 }],
+          hours_visible: true,
+        },
+        state: 'shown',
+        evidence: [],
+        counter: [],
+      },
+      {
+        id: 'f-if',
+        participant_id: 'p-1',
+        kind: 'if_then',
+        subject_key: 'вопрос',
+        payload: {},
+        state: 'shown',
+        evidence: [{ message_id: 'm-1', revision_id: 'r-1', span_start: 0, span_end: 4 }],
+        counter: [],
+      },
+      {
+        id: 'f-word',
+        participant_id: 'p-1',
+        kind: 'own_word',
+        subject_key: 'ладно',
+        payload: { state: 'shown' },
+        state: 'shown',
+        evidence: [{ message_id: 'm-w', revision_id: 'r-w', span_start: 0, span_end: 5 }],
+        counter: [],
+      },
+      {
+        id: 'f-joke',
+        participant_id: 'p-1',
+        kind: 'p9_jokes',
+        subject_key: 'tone_signs',
+        payload: { items: [] },
+        state: 'little_data',
+        evidence: [],
+        counter: [],
+      },
+      {
+        id: 'f-topic',
+        participant_id: 'p-1',
+        kind: 'topic',
+        subject_key: 'погода',
+        payload: {},
+        state: 'shown',
+        evidence: [],
+        counter: [],
+      },
+    ],
+    facts: 2,
+    ...overrides,
+  }
+}
+
+function factsPayload() {
+  return {
+    corpus_id: 'corp-1',
+    snapshot_id: 'snap-1',
+    participant_id: 'p-1',
+    track_a: {
+      heading: 'Сказано о себе',
+      participant_id: 'p-1',
+      provenance: 'self_disclosed',
+      profile_off: false,
+      reason: null,
+      items: [
+        {
+          id: 'c-self',
+          provenance: 'self_disclosed',
+          speaker_id: 'p-1',
+          target_id: 'p-1',
+          message_id: 'm-self',
+          revision_id: 'r-self',
+          span_start: 0,
+          span_end: 8,
+          domain: 'work',
+          slot: 'job',
+          thing_norm: 'работаю учителем',
+          modality: 'literal_assertion',
+          polarity: 'pos',
+          speech_act: null,
+          state: 'shown',
+          rule: 'self',
+        },
+      ],
+    },
+    track_b: {
+      heading: 'Сказано другими',
+      participant_id: 'p-1',
+      provenance: 'peer_attributed',
+      profile_off: false,
+      reason: null,
+      items: [
+        {
+          id: 'c-peer',
+          provenance: 'peer_attributed',
+          speaker_id: 'p-2',
+          target_id: 'p-1',
+          message_id: 'm-peer',
+          revision_id: 'r-peer',
+          span_start: 0,
+          span_end: 10,
+          domain: 'lore',
+          slot: 'epithet',
+          thing_norm: 'мастер шуток',
+          modality: 'literal_assertion',
+          polarity: 'pos',
+          speech_act: null,
+          state: 'shown',
+          rule: 'peer',
+          resolution_method: 'alias_exact',
+        },
+      ],
+    },
+    reconciliation: {
+      heading: 'Сверка',
+      participant_id: 'p-1',
+      reason: null,
+      items: [
+        {
+          id: 'rec-1',
+          domain: 'work',
+          slot: 'job',
+          thing_norm: 'работа',
+          state: 'tension',
+          self_claim_ids: ['c-self'],
+          peer_claim_ids: ['c-peer'],
+          independent_peer_sources: 1,
+        },
+      ],
+    },
+  }
+}
+
+function mockFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => handler(String(input), init))
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('ParticipantProfileSections', () => {
+  it('renders frozen P-17A/B/C headings and dual provenance without a fused truth sentence', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/community-attributes')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            participant_id: 'p-1',
+            items: [
+              {
+                id: 'a1',
+                measure: 'burt_constraint',
+                period: 'all',
+                value: 0.4,
+                low: 0.3,
+                high: 0.5,
+                cases: 8,
+                days: 20,
+                state: 'shown',
+                payload: {},
+                evidence: [],
+                counter: [],
+              },
+            ],
+          })
+        }
+        if (url.includes('/facts')) return json(factsPayload())
+        if (url.includes('/review-queue')) {
+          return json({ corpus_id: 'corp-1', snapshot_id: 'snap-1', items: [] })
+        }
+        if (url.includes('/stories')) {
+          return json({ participant_id: 'p-1', reason: null, stories: [] })
+        }
+        if (url.includes('/narrative-portrait')) {
+          return json({
+            participant_id: 'p-1',
+            mode: 'templates',
+            sentences: [
+              {
+                text: 'Сказано о себе: работаю учителем.',
+                evidence: [{ message_id: 'm-self', revision_id: 'r-self' }],
+              },
+            ],
+          })
+        }
+        if (url.includes('/recognition-trials')) {
+          return json({ corpus_id: 'corp-1', snapshot_id: 'snap-1', trials: [] })
+        }
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/psych/johari')) {
+          return json({
+            participant_id: 'p-1',
+            caveat:
+              'Вычислительное окно Джохари — геометрия показа, не валидированный психометрический инструмент. Четыре квадранта следуют [LUFT55] только со вторичной сверкой; расхождение самомодели опирается на [HIGG87].',
+            instrument: false,
+            items: [],
+          })
+        }
+        if (url.includes('/psych/')) {
+          return json({ participant_id: 'p-1', items: [], loops: [], competing: [], density: [], caps: [], discourse: [], discourse_hits: [], ipc: null })
+        }
+        if (url.includes('/questionnaires')) {
+          return json({ corpus_id: 'corp-1', participant_id: 'p-1', items: [] })
+        }
+        if (url.includes('/profile')) return json(profilePayload())
+        return json({})
+      }),
+    )
+
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Факты о человеке' })).toBeTruthy()
+    })
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('ладно')).toBe(true)
+    })
+    const habitsText = document.body.textContent ?? ''
+    expect(habitsText).toContain('ладно')
+    expect(habitsText).toContain('мало данных')
+    expect(habitsText).toContain('погода')
+    fireEvent.click(screen.getByRole('tab', { name: 'Факты о человеке' }))
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Сказано о себе' })).toBeTruthy()
+    })
+    expect(screen.getByRole('heading', { name: 'Сказано другими' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Сверка' })).toBeTruthy()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('работаю учителем')
+    expect(text).toContain('сказал p-2')
+    expect(text).toContain('alias_exact')
+    expect(text).toContain('Третья сводная фраза не строится')
+    expect(text.includes('брокер')).toBe(false)
+  })
+
+  it('shows honest profile_off and reserved suppression banners', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) {
+          return json({ ...SETTINGS, profile_off: true })
+        }
+        if (url.includes('/profile')) {
+          return json(profilePayload({ profile_off: true, reason: 'profile_off', measures: [], findings: [] }))
+        }
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        return json({ items: [], trials: [], sentences: [], stories: [] })
+      }),
+    )
+    const first = renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('profile_off')).toBe(true)
+    })
+    first.unmount()
+
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/profile')) {
+          return json(
+            profilePayload({
+              profile_off: false,
+              reason: 'reserved',
+              state: 'reserved',
+              measures: [],
+              findings: [],
+            }),
+          )
+        }
+        if (url.includes('/recognition-trials') && !url.includes('/submit')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            trials: [
+              {
+                id: 'trial-1',
+                corpus_id: 'corp-1',
+                snapshot_id: 'snap-1',
+                run_id: 'run-1',
+                state: 'reserved',
+                with_topics: false,
+                candidates: {
+                  with_topics: false,
+                  options: [
+                    { candidate_id: 'cand-a', lines: ['короткий вопрос'] },
+                    { candidate_id: 'cand-b', lines: ['длинный ответ'] },
+                  ],
+                },
+              },
+            ],
+          })
+        }
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        return json({ items: [], sentences: [], stories: [] })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('W-7')).toBe(true)
+    })
+    expect((document.body.textContent ?? '').includes('p-1')).toBe(false)
+    expect(screen.getByText('Кандидат cand-a')).toBeTruthy()
+  })
+
+  it('submits a blinded W-7 candidate without leaking the true participant id', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/recognition-trials/trial-1/submit') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        expect(body).toEqual({ snapshot_id: 'snap-1', chosen_id: 'cand-b' })
+        return json({
+          id: 'trial-1',
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          run_id: 'run-1',
+          state: 'completed',
+          with_topics: false,
+          candidates: { with_topics: false, options: [] },
+        })
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/profile')) {
+        return json(profilePayload({ reason: 'reserved', state: 'reserved', measures: [], findings: [] }))
+      }
+      if (url.includes('/recognition-trials')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          trials: [
+            {
+              id: 'trial-1',
+              corpus_id: 'corp-1',
+              snapshot_id: 'snap-1',
+              run_id: 'run-1',
+              state: 'reserved',
+              with_topics: false,
+              candidates: {
+                with_topics: false,
+                options: [
+                  { candidate_id: 'cand-a', lines: ['линия а'] },
+                  { candidate_id: 'cand-b', lines: ['линия б'] },
+                ],
+              },
+            },
+          ],
+        })
+      }
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      return json({ items: [], sentences: [], stories: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByText('Кандидат cand-b')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByDisplayValue('cand-b'))
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить выбор' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/recognition-trials/trial-1/submit') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+    expect((document.body.textContent ?? '').includes('participant_id')).toBe(false)
+  })
+
+  it('keeps Tier 2 opt-in free of 4-letter MBTI codes and shows the Johari HIGG87 caveat', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url, init) => {
+        if (url.includes('/psych/settings') && init?.method === 'PUT') {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: true,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/profile')) return json(profilePayload())
+        if (url.includes('/facts')) return json(factsPayload())
+        if (url.includes('/psych/tier2')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            participant_id: 'p-1',
+            tier2_on: true,
+            state: 'on',
+            caveat: 'Экспериментальная проекция. Это не тип личности.',
+            lenses: [
+              {
+                lens: 'discourse_axis',
+                payload: { axis: 'information_style' },
+                entropy: 0.42,
+                badge: 'конструктивная валидность слабая',
+              },
+            ],
+          })
+        }
+        if (url.includes('/psych/johari')) {
+          return json({
+            participant_id: 'p-1',
+            caveat:
+              'Вычислительное окно Джохари — геометрия показа. [LUFT55] только со вторичной сверкой; [HIGG87].',
+            instrument: false,
+            items: [
+              {
+                construct_key: 'warmth',
+                quadrant: 'open',
+                competing: ['тема разговора'],
+                stream_a: 'known',
+                stream_b: 'known',
+                stream_c: 'known',
+                evidence: {
+                  stream_a: [
+                    {
+                      message_id: 'm-ja',
+                      revision_id: 'r-ja',
+                      span_start: 0,
+                      span_end: 4,
+                    },
+                  ],
+                  stream_b: [
+                    {
+                      message_id: 'm-jb',
+                      revision_id: 'r-jb',
+                      span_start: 1,
+                      span_end: 5,
+                    },
+                  ],
+                  stream_c: [
+                    {
+                      message_id: 'm-jc',
+                      revision_id: 'r-jc',
+                      span_start: 2,
+                      span_end: 6,
+                    },
+                  ],
+                },
+                state: 'shown',
+              },
+            ],
+          })
+        }
+        if (url.includes('/participants/p-1/psych') && !url.includes('/psych/')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            participant_id: 'p-1',
+            density: [
+              {
+                family_id: 'soc_starts',
+                mu_mean: 0.2,
+                sigma: 0.05,
+                low: 0.1,
+                high: 0.3,
+                state: 'shown',
+              },
+            ],
+            caps: [],
+            ipc: { agency: 0.1, communion: 0.2, wedge_octants: ['тёплый'] },
+            discourse: [],
+            discourse_hits: [],
+            ipc_pairs: [
+              {
+                partner_id: 'p-2',
+                agency: 0.2,
+                communion: 0.3,
+                complementarity: 0.7,
+                days: 12,
+                state: 'shown',
+              },
+            ],
+            pairs: [
+              {
+                partner_id: 'p-2',
+                measure: 'lsm',
+                value: 0.4,
+                low: 0.3,
+                high: 0.5,
+                days: 12,
+                state: 'shown',
+                caveat: 'слова пары',
+              },
+            ],
+            lexicon_manifests: [],
+          })
+        }
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/psych/narrative')) {
+          return json({
+            participant_id: 'p-1',
+            items: [
+              {
+                message_id: 'm-n',
+                revision_id: 'r-n',
+                span_start: 0,
+                span_end: 3,
+                redemption: true,
+                contamination: false,
+                agency: true,
+                communion: false,
+                state: 'shown',
+              },
+            ],
+          })
+        }
+        if (url.includes('/psych/ipc-turns')) {
+          return json({
+            participant_id: 'p-1',
+            partner_id: 'p-2',
+            items: [
+              {
+                message_id: 'm-t',
+                next_message_id: 'm-t2',
+                comp: 0.8,
+                state: 'shown',
+              },
+            ],
+          })
+        }
+        return json({
+          items: [],
+          trials: [],
+          sentences: [],
+          stories: [],
+          loops: [],
+          competing: [],
+        })
+      }),
+    )
+
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Наблюдаемая психология' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Наблюдаемая психология' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Включить вероятностные оси' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Включить вероятностные оси' }))
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('энтропия 0.42')).toBe(true)
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('[HIGG87]')
+    expect(text).toContain('Вычислительное окно Джохари')
+    expect(/\b(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)\b/.test(text)).toBe(
+      false,
+    )
+    expect(text.includes('экстраверт')).toBe(false)
+    expect(text.includes('начинает разговоры')).toBe(true)
+    expect(text).toContain('m-ja / r-ja')
+    expect(text).toContain('m-jb / r-jb')
+    expect(text).toContain('m-jc / r-jc')
+    expect(text).toContain('p-2')
+    expect(text).toContain('искупление')
+    fireEvent.change(screen.getByLabelText('Собеседник для ходов IPC'), {
+      target: { value: 'p-2' },
+    })
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('ход m-t → m-t2')).toBe(true)
+    })
+  })
+
+  it('hides the 24h/7d activity distribution when hours_visible is false', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json({ ...POLICY, hours_visible: false })
+        if (url.includes('/profile')) return json(profilePayload())
+        if (url.includes('/facts')) return json(factsPayload())
+        return json({
+          items: [],
+          trials: [],
+          sentences: [],
+          stories: [],
+          loops: [],
+          competing: [],
+          density: [],
+          caps: [],
+          discourse: [],
+          discourse_hits: [],
+        })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('Часы сообщений скрыты политикой видимости.')).toBe(
+        true,
+      )
+    })
+    expect((document.body.textContent ?? '').includes('21:00')).toBe(false)
+  })
+
+  it('does not fire snapshot queries when snapshotId is empty and parses FastAPI JSON detail', async () => {
+    const fetchMock = mockFetch((url) => {
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({ detail: 'snapshot_id_required' }, 422)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const empty = renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="" />,
+    )
+    await waitFor(() => {
+      expect(
+        (document.body.textContent ?? '').includes('Снимок не выбран: запросы профиля не отправляются.'),
+      ).toBe(true)
+    })
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('snapshot_id='))).toBe(false)
+    empty.unmount()
+
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/profile')) {
+          return json({ detail: [{ loc: ['query', 'snapshot_id'], msg: 'Field required' }] }, 422)
+        }
+        return json({ items: [], trials: [], sentences: [], stories: [] })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    await waitFor(() => {
+      expect((document.body.textContent ?? '').includes('query.snapshot_id: Field required')).toBe(
+        true,
+      )
+    })
+    expect((document.body.textContent ?? '').includes('{"detail"')).toBe(false)
+  })
+
+  it('posts complete BFI-2 Likert answers and keeps submit disabled until every item is filled', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/consents') && init?.method === 'POST') {
+        return json({
+          id: 'cns-1',
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          purpose: 'questionnaire',
+          text_version: 'v1',
+          given_via: 'local_html',
+          withdrawn_at: null,
+        })
+      }
+      if (url.includes('/questionnaires') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          consent_id: string
+          instrument: string
+          answers: number[]
+        }
+        expect(body.consent_id).toBe('cns-1')
+        expect(body.instrument).toBe('bfi2_ru')
+        expect(body.answers).toHaveLength(60)
+        expect(body.answers.every((value) => value >= 1 && value <= 5)).toBe(true)
+        return json({
+          id: 'q-1',
+          instrument: 'bfi2_ru',
+          scores: { sociability: 12 },
+          bands: {},
+        })
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload())
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Дать согласие' }))
+    const submit = await screen.findByRole('button', { name: 'Сохранить опросник' })
+    expect(submit).toHaveProperty('disabled', true)
+    for (let item = 1; item <= 60; item += 1) {
+      fireEvent.change(screen.getByLabelText(`Пункт ${item}`), { target: { value: '3' } })
+    }
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Сохранить опросник' })).toHaveProperty(
+        'disabled',
+        false,
+      )
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить опросник' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/questionnaires') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
+    })
+  })
+})
