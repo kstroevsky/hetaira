@@ -84,6 +84,7 @@ hetaira/
 ### 3.1 Immutability, Event-Sourcing & Snapshot Isolation
 
 - **Append-only lineage:** Every raw export is stored content-addressed (`SHA-256`). Every import produces an immutable `CorpusSnapshot` binding exact `(message_id, revision_id)` pairs via `SnapshotMessageRevision` and per-snapshot presence/edit/reaction observations via `SnapshotMessageObservation`.
+- **People who reacted:** `SnapshotMessageObservation.reactions` holds kinds and counts and names nobody. The people named by an export are kept apart in `snapshot_message_reactors`, so that excluding a person can delete them without touching a snapshot. Telegram names at most three recent people for each reaction, so a missing name never means that somebody did not react.
 - **Composite ownership enforcement (Defense in Depth):** SQLite/PostgreSQL foreign keys alone do not prevent schema-permitted cross-corpus mismatches if a snapshot or annotation references a foreign row. Every query must explicitly enforce:
   1. `SnapshotMessageRevision.snapshot_id == snapshot.id`
   2. `Conversation.corpus_id == corpus_id`
