@@ -402,6 +402,58 @@ it('renders enabled E1 caveats, E4 CI overlap, CSD Helmich, signed-balance censu
   expect(await screen.findByText('Включить лабораторию')).toBeTruthy()
 })
 
+it('issues zero analytical lab GETs after disabling the laboratory', async () => {
+  const calls: Array<{ url: string; method: string }> = []
+  let settings: LabSettingsMock = { ...ON_SETTINGS }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url.includes('/experimental-lab/settings') && method === 'GET') return json(settings)
+      if (url.includes('/experimental-lab/settings') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        if (body.lab_enabled === false) settings = { ...OFF_SETTINGS }
+        else settings = { ...settings, ...body, lab_enabled: settings.lab_enabled }
+        return json(settings)
+      }
+      if (url.includes('/snapshots')) return json(SNAPSHOTS)
+      if (url.includes('/participants') && !url.includes('/experimental-lab/')) return json(ROSTER)
+      if (!settings.lab_enabled && analyticalLabPath(url)) {
+        return json({ detail: { message: 'laboratory_disabled' } }, 404)
+      }
+      if (url.includes('/e1-clinical')) return json({ run_id: 'run-1', items: [] })
+      if (labPath(url)) {
+        return json({ run_id: 'run-1', items: [], corners: [], people: [], state: 'unavailable' })
+      }
+      return json({ detail: 'unexpected' }, 500)
+    }),
+  )
+  renderLab()
+  expect(await screen.findByText('Выключить лабораторию')).toBeTruthy()
+  await waitFor(() => expect(calls.some((item) => item.url.includes('/e1-clinical'))).toBe(true))
+
+  fireEvent.click(screen.getByText('Выключить лабораторию'))
+  await waitFor(() =>
+    expect(
+      calls.some((item) => item.method === 'PUT' && item.url.includes('/experimental-lab/settings')),
+    ).toBe(true),
+  )
+  expect(await screen.findByText('Включить лабораторию')).toBeTruthy()
+  await new Promise((resolve) => {
+    setTimeout(resolve, 50)
+  })
+  const disablePutIndex = calls.findIndex(
+    (item) => item.method === 'PUT' && item.url.includes('/experimental-lab/settings'),
+  )
+  expect(disablePutIndex).toBeGreaterThanOrEqual(0)
+  const strayAnalyticalGets = calls
+    .slice(disablePutIndex + 1)
+    .filter((item) => item.method === 'GET' && analyticalLabPath(item.url))
+  expect(strayAnalyticalGets).toEqual([])
+})
+
 it('shows an unavailable badge when E3 tone facts are missing', async () => {
   vi.stubGlobal(
     'fetch',

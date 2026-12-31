@@ -370,7 +370,12 @@ function LabEnabledWorkbench({
   })
   const disable = useMutation({
     mutationFn: () => updateLabSettings(corpusId, { lab_enabled: false }),
-    onSuccess: invalidateLab,
+    onSuccess: async (nextSettings) => {
+      if (!mountedRef.current || activeCorpusRef.current !== corpusId) return
+      client.setQueryData(['experimental-lab-settings', corpusId], nextSettings)
+      await client.cancelQueries({ queryKey: ['experimental-lab', corpusId] })
+      client.removeQueries({ queryKey: ['experimental-lab', corpusId], type: 'inactive' })
+    },
   })
   const wave4 = useMutation({
     mutationFn: () => runLabWave4(corpusId, { snapshot_id: resolvedSnapshotId }),
@@ -390,6 +395,7 @@ function LabEnabledWorkbench({
     queryFn: ({ signal }) =>
       getLabE1Clinical(corpusId, resolvedSnapshotId, selectedParticipantId, signal),
     enabled:
+      Boolean(settings?.lab_enabled) &&
       settings.clinical_signals &&
       activeTab === 'clinical_signals' &&
       Boolean(resolvedSnapshotId && selectedParticipantId),
@@ -400,6 +406,7 @@ function LabEnabledWorkbench({
     queryFn: ({ signal }) =>
       getLabE2Cognitive(corpusId, resolvedSnapshotId, selectedParticipantId, signal),
     enabled:
+      Boolean(settings?.lab_enabled) &&
       settings.cognitive_complexity &&
       activeTab === 'cognitive_complexity' &&
       Boolean(resolvedSnapshotId && selectedParticipantId),
@@ -410,6 +417,7 @@ function LabEnabledWorkbench({
     queryFn: ({ signal }) =>
       getLabE3Sensitivity(corpusId, resolvedSnapshotId, selectedParticipantId, signal),
     enabled:
+      Boolean(settings?.lab_enabled) &&
       settings.sensitivity_triggers &&
       activeTab === 'sensitivity_triggers' &&
       Boolean(resolvedSnapshotId && selectedParticipantId),
@@ -419,6 +427,7 @@ function LabEnabledWorkbench({
     queryKey: ['experimental-lab', corpusId, 'e4', resolvedSnapshotId, archetypeKey],
     queryFn: ({ signal }) => getLabE4Rankings(corpusId, resolvedSnapshotId, archetypeKey, signal),
     enabled:
+      Boolean(settings?.lab_enabled) &&
       settings.comparative_rankings &&
       activeTab === 'comparative_rankings' &&
       Boolean(resolvedSnapshotId),
@@ -429,6 +438,7 @@ function LabEnabledWorkbench({
     queryFn: ({ signal }) =>
       getLabFrontierCsd(corpusId, resolvedSnapshotId, selectedParticipantId, signal),
     enabled:
+      Boolean(settings?.lab_enabled) &&
       settings.csd_patterns &&
       activeTab === 'csd_patterns' &&
       Boolean(resolvedSnapshotId && selectedParticipantId),
@@ -437,21 +447,31 @@ function LabEnabledWorkbench({
   const bt = useQuery({
     queryKey: ['experimental-lab', corpusId, 'bt', resolvedSnapshotId],
     queryFn: ({ signal }) => getLabFrontierBt(corpusId, resolvedSnapshotId, signal),
-    enabled: settings.bradley_terry && activeTab === 'bradley_terry' && Boolean(resolvedSnapshotId),
+    enabled:
+      Boolean(settings?.lab_enabled) &&
+      settings.bradley_terry &&
+      activeTab === 'bradley_terry' &&
+      Boolean(resolvedSnapshotId),
     retry: false,
   })
   const archetypes = useQuery({
     queryKey: ['experimental-lab', corpusId, 'aa', resolvedSnapshotId],
     queryFn: ({ signal }) => getLabFrontierArchetypes(corpusId, resolvedSnapshotId, signal),
     enabled:
-      settings.cutler_breiman && activeTab === 'cutler_breiman' && Boolean(resolvedSnapshotId),
+      Boolean(settings?.lab_enabled) &&
+      settings.cutler_breiman &&
+      activeTab === 'cutler_breiman' &&
+      Boolean(resolvedSnapshotId),
     retry: false,
   })
   const balance = useQuery({
     queryKey: ['experimental-lab', corpusId, 'balance', resolvedSnapshotId],
     queryFn: ({ signal }) => getLabFrontierSignedBalance(corpusId, resolvedSnapshotId, signal),
     enabled:
-      settings.signed_balance && activeTab === 'signed_balance' && Boolean(resolvedSnapshotId),
+      Boolean(settings?.lab_enabled) &&
+      settings.signed_balance &&
+      activeTab === 'signed_balance' &&
+      Boolean(resolvedSnapshotId),
     retry: false,
   })
 
