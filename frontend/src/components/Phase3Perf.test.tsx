@@ -503,7 +503,6 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
           interaction_communities: [],
           top_nodes: [],
         },
-        roles: { participants: [], participant_profiles: [], communities: [], taxonomy: [] },
         lexical_evolution: { periods: [], themes: [], drifting_terms: [], emerging_terms: [] },
         semantic_themes: { themes: [], status: 'unavailable' },
         reply_structure: {

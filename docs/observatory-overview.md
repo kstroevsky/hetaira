@@ -30,10 +30,6 @@ Only `explicit=true`, `relation_type=REPLIES_TO` relations with both endpoints i
 
 The directed participant graph is weighted by explicit reply counts. The Overview reports PageRank, directed betweenness, degree, and weighted undirected multilevel communities. These are interaction-centrality and interaction-community measurements—not intellectual influence, persuasion, power, or position coalitions.
 
-### Functional profiles
-
-Provisional profiles combine message volume, question rate, reply rate, attention received, and interaction betweenness. Labels such as `broker-like`, `response-oriented`, and `attention hub` describe behavior in this snapshot. They are not permanent roles or personality labels.
-
 ### Lexical evolution
 
 Russian tokens are counted by message-level document frequency. Frequent terms are connected by within-message co-occurrence and grouped into navigation clusters. These are lexical navigation aids, not validated semantic topics, beliefs, or topic prevalence estimates. Arbitrary first/second-half comparisons are deliberately excluded.

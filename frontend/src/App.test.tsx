@@ -56,7 +56,6 @@ const observatory = {
     participation: { normalized_entropy: 1, gini: 0, top_1_share: 1, top_10_share: 1, top_participants: [{ participant_id: 'p1', participant: 'Иван', messages: 1, share: 1 }], interpretation_guardrail: 'Не влияние.' },
     reply_structure: { resolved_reply_relations: 0, target_resolution_rate: 0, median_response_minutes: 0, p90_response_minutes: 0 },
     network: { participants: 1, directed_dyads: 0, interaction_communities: [], top_nodes: [], interpretation_guardrail: 'Не власть.' },
-    roles: { participant_profiles: [] },
     lexical_evolution: { method: 'test', themes: [], guardrail: 'Навигация.' },
     semantic_themes: {
       method: 'test', status: 'provisional_semantic_navigation', unit: 'episode_window',

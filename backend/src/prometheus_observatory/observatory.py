@@ -54,7 +54,7 @@ from .ontology import CausalStatus, EpistemicLevel, RunStatus
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "observatory-overview@1.8.0"
+ANALYSIS_VERSION = "observatory-overview@1.9.0"
 MAX_LEXICAL_VOCAB_TRACKED = 50_000
 MAX_LATENCY_RESERVOIR = 20_000
 MAX_SEMANTIC_WINDOWS = 1_500
@@ -366,7 +366,7 @@ class ObservatoryBuilder:
                 computed_at=computed_at,
                 fit_applicable=False,
             )
-            fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+            fitted_dimensions = {"network", "lexical_evolution", "semantic_themes"}
             for dimension, payload in payloads.items():
                 if isinstance(payload, dict):
                     payload["temporal_scope"] = (
@@ -510,7 +510,7 @@ class ObservatoryBuilder:
         aggregate_scope = retrospective_fit_scope(
             source_availability, computed_at=computed_at, fit_applicable=False
         )
-        fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+        fitted_dimensions = {"network", "lexical_evolution", "semantic_themes"}
         for dimension, payload in payloads.items():
             if isinstance(payload, dict):
                 payload["temporal_scope"] = (
@@ -565,8 +565,6 @@ class ObservatoryBuilder:
         ).one()
         monthly: Counter[str] = Counter()
         participant_messages: Counter[str] = Counter()
-        participant_characters: Counter[str] = Counter()
-        participant_questions: Counter[str] = Counter()
         participant_sample: dict[str, str] = {}
         token_documents: Counter[str] = Counter()
         message_count = 0
@@ -608,8 +606,6 @@ class ObservatoryBuilder:
             total_characters += len(row.text)
             if row.sender_id and row.message_type != "service":
                 participant_messages[row.sender_id] += 1
-                participant_characters[row.sender_id] += len(row.text)
-                participant_questions[row.sender_id] += int("?" in row.text)
                 participant_sample.setdefault(row.sender_id, row.id)
             unique_tokens = sorted(set(tokens(row.text)))
             token_documents.update(unique_tokens)
@@ -693,11 +689,9 @@ class ObservatoryBuilder:
             participant_names,
             message_count,
         )
-        network, roles = self._network(
+        network = self._network(
             directed,
             participant_messages,
-            participant_characters,
-            participant_questions,
             reply_sent,
             reply_received,
             participant_names,
@@ -821,7 +815,6 @@ class ObservatoryBuilder:
                 "participation": participation,
                 "reply_structure": reply_structure,
                 "network": network,
-                "roles": roles,
                 "lexical_evolution": lexical,
                 "semantic_themes": semantic_themes,
                 "health_primitives": health_primitives,
@@ -920,12 +913,10 @@ class ObservatoryBuilder:
     def _network(
         directed: Counter[tuple[str, str]],
         messages: Counter[str],
-        characters: Counter[str],
-        questions: Counter[str],
         reply_sent: Counter[str],
         reply_received: Counter[str],
         names: dict[str, str],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> dict[str, Any]:
         participant_ids = sorted(
             {participant for edge in directed for participant in edge} | set(messages)
         )
@@ -1001,52 +992,7 @@ class ObservatoryBuilder:
                 "убеждением или властью."
             ),
         }
-        between_threshold = percentile(list(between_by_id.values()), 0.75) or 0
-        message_threshold = percentile([float(value) for value in messages.values()], 0.75) or 0
-        response_rates = [
-            reply_sent[participant_id] / messages[participant_id]
-            for participant_id in participant_ids
-            if messages[participant_id]
-        ]
-        response_threshold = percentile(response_rates, 0.75) or 0
-        roles = []
-        for participant_id in participant_ids:
-            message_total = messages[participant_id]
-            if message_total < 5:
-                continue
-            profiles: list[str] = []
-            if between_by_id[participant_id] >= between_threshold and between_threshold > 0:
-                profiles.append("broker-like")
-            if message_total >= message_threshold:
-                profiles.append("high-volume contributor")
-            response_rate = reply_sent[participant_id] / message_total
-            if response_rate >= response_threshold and response_threshold > 0:
-                profiles.append("response-oriented")
-            if reply_received[participant_id] > reply_sent[participant_id] * 1.5:
-                profiles.append("attention hub")
-            if not profiles:
-                profiles.append("occasional contributor")
-            roles.append(
-                {
-                    "participant_id": participant_id,
-                    "participant": names.get(participant_id, "Неизвестный участник"),
-                    "profiles": profiles,
-                    "messages": message_total,
-                    "mean_message_characters": characters[participant_id] / message_total,
-                    "question_rate": questions[participant_id] / message_total,
-                    "reply_rate": response_rate,
-                    "betweenness": between_by_id[participant_id],
-                    "status": "provisional_behavioral_profile",
-                }
-            )
-        roles.sort(
-            key=lambda item: (
-                "broker-like" not in item["profiles"],
-                -item["messages"],
-                item["participant_id"],
-            )
-        )
-        return network, {"participant_profiles": roles[:30]}
+        return network
 
     def _lexical(
         self,
@@ -1599,7 +1545,7 @@ class ObservatoryBuilder:
                             "analysis_version": ANALYSIS_VERSION,
                             "causal": False,
                             "provisional": dimension
-                            in {"roles", "lexical_evolution", "semantic_themes"},
+                            in {"lexical_evolution", "semantic_themes"},
                         },
                     )
                 )

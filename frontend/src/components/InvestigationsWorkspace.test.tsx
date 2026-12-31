@@ -135,7 +135,6 @@ const observatory = {
       top_nodes: [],
       interpretation_guardrail: 'Не власть.',
     },
-    roles: { participant_profiles: [] },
     lexical_evolution: { method: 'test', themes: [], guardrail: 'Навигация.' },
     semantic_themes: {
       method: 'test',

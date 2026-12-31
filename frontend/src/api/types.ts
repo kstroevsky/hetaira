@@ -2842,19 +2842,6 @@ export type ObservatoryOverview = {
       }>
       interpretation_guardrail: string
     }
-    roles: {
-      participant_profiles: Array<{
-        participant_id: string
-        participant: string
-        profiles: string[]
-        messages: number
-        mean_message_characters: number
-        question_rate: number
-        reply_rate: number
-        betweenness: number
-        status: string
-      }>
-    }
     lexical_evolution: {
       method: string
       themes: Array<{
