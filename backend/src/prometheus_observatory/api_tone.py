@@ -22,6 +22,7 @@ from .models import (
     Conversation,
     Corpus,
     CorpusSnapshot,
+    GoldTaskJudgment,
     Message,
     MessageRevision,
     Participant,
@@ -49,6 +50,7 @@ from .schemas_tone import (
     TonePlayCuesRequest,
     ToneReactionGlossWrite,
 )
+from .snapshot_facts import _as_utc
 from .snapshot_reactors import reaction_names
 from .tone.arcs import day_cue_counts, talk_arcs
 from .tone.cascades import snapshot_reaction_cascades
@@ -73,7 +75,7 @@ from .tone.model_lane import (
     refuse_weight_download,
     run_model_lane,
 )
-from .tone.phrases import catchphrases, lexical_lifecycle, rituals, stories
+from .tone.phrases import _rows, catchphrases, lexical_lifecycle, rituals, stories
 from .tone.quantify import census_share, single_message_badge
 from .tone.reactions import (
     community_reaction_cards,
@@ -482,6 +484,76 @@ def create_census_set(
     }
 
 
+def _census_reading_counts(session: Session, annotation_set_ids: list[str]) -> dict[str, int]:
+    counts = {set_id: 0 for set_id in annotation_set_ids}
+    if not annotation_set_ids:
+        return counts
+    rows = session.execute(
+        select(GoldTaskJudgment.annotation_set_id, func.count())
+        .where(
+            GoldTaskJudgment.annotation_set_id.in_(annotation_set_ids),
+            GoldTaskJudgment.task == "tone_key",
+            GoldTaskJudgment.slot == "FINAL",
+            GoldTaskJudgment.status != "NOT_ANNOTATED",
+        )
+        .group_by(GoldTaskJudgment.annotation_set_id)
+    )
+    for set_id, count in rows:
+        counts[str(set_id)] = int(count)
+    return counts
+
+
+def _iso_created(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return _as_utc(value).isoformat()
+
+
+@router.get("/corpora/{corpus_id}/tone/census/sets")
+def list_census_sets(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str | None = Query(default=None, max_length=36),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _refuse_person_ranking(request)
+    if snapshot_id:
+        _require_snapshot(session, corpus_id, snapshot_id)
+    else:
+        _require_corpus(session, corpus_id)
+    statement = select(AnnotationSet).where(AnnotationSet.corpus_id == corpus_id)
+    if snapshot_id:
+        statement = statement.where(AnnotationSet.snapshot_id == snapshot_id)
+    rows = list(
+        session.scalars(
+            statement.order_by(AnnotationSet.created_at.desc(), AnnotationSet.id.desc())
+        )
+    )
+    census_rows = []
+    for row in rows:
+        spec = row.sampling_spec if isinstance(row.sampling_spec, dict) else {}
+        if spec.get("judgment_protocol") != CENSUS_PROTOCOL:
+            continue
+        census_rows.append(row)
+    reading_counts = _census_reading_counts(session, [row.id for row in census_rows])
+    items = [
+        {
+            "id": row.id,
+            "snapshot_id": row.snapshot_id,
+            "status": row.status,
+            "reading_count": reading_counts.get(row.id, 0),
+            "created_at": _iso_created(row.created_at),
+        }
+        for row in census_rows
+    ]
+    return {
+        "corpus_id": corpus_id,
+        "snapshot_id": snapshot_id,
+        "items": items,
+        "latest_set_id": items[0]["id"] if items else None,
+    }
+
+
 @router.post("/corpora/{corpus_id}/tone/census")
 def census_alias(
     corpus_id: str,
@@ -700,14 +772,19 @@ def tone_phrases(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
+    shared_rows = _rows(session, corpus_id, snapshot_id)
     return _envelope(
         corpus_id,
         snapshot_id,
         {
-            "catchphrases": catchphrases(session, corpus_id, snapshot_id),
-            "rituals": rituals(session, corpus_id, snapshot_id),
-            "stories": stories(session, corpus_id, snapshot_id),
-            "lexical_lifecycle": lexical_lifecycle(session, corpus_id, snapshot_id),
+            "catchphrases": catchphrases(
+                session, corpus_id, snapshot_id, rows=shared_rows
+            ),
+            "rituals": rituals(session, corpus_id, snapshot_id, rows=shared_rows),
+            "stories": stories(session, corpus_id, snapshot_id, rows=shared_rows),
+            "lexical_lifecycle": lexical_lifecycle(
+                session, corpus_id, snapshot_id, rows=shared_rows
+            ),
         },
     )
 

@@ -37,6 +37,7 @@ from prometheus_observatory.models import (
     Corpus,
     Message,
     Participant,
+    ParticipantIdentity,
     PersonFinding,
     PortraitTrial,
     SnapshotMessageRevision,
@@ -768,6 +769,105 @@ def test_v_del_w6_purge_person_and_delete_corpus(
     assert remaining_corpus_tables == [], remaining_corpus_tables
     for name in WAVE46_TABLES:
         assert _count_corpus(db_session, name, corpus_id) == 0, name
+
+
+def test_purge_person_scrubs_display_names_from_derived_json(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(
+        db_session,
+        tmp_path,
+        name="Имена Wave 12",
+        messages=_rich_archive(days=8, chat_id="wave12-names"),
+        chat_id="wave12-names",
+    )
+    target = people["Анна"]
+    survivor = people["Борис"]
+    finding = PersonFinding(
+        id=new_id(),
+        corpus_id=corpus.id,
+        run_id=new_id(),
+        snapshot_id=snapshot_id,
+        participant_id=survivor.id,
+        about_participant_id=None,
+        kind="voice",
+        subject_key="about-name",
+        payload={"about": target.display_name, "other": "safe"},
+        state="shown",
+        evidence=None,
+        counter=None,
+    )
+    db_session.add(finding)
+    db_session.commit()
+    identity = db_session.execute(
+        text(
+            "SELECT external_id FROM participant_identities "
+            "WHERE corpus_id = :cid AND participant_id = :pid"
+        ),
+        {"cid": corpus.id, "pid": target.id},
+    ).first()
+    assert identity is not None
+    purge_person(db_session, [identity[0]])
+    db_session.commit()
+    db_session.expire_all()
+    leftover = db_session.get(PersonFinding, finding.id)
+    assert leftover is not None
+    assert leftover.payload == {"about": None, "other": "safe"}
+
+
+def test_purge_person_keeps_structural_json_enums_named_like_people(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(
+        db_session,
+        tmp_path,
+        name="Короткие имена Wave 12",
+        messages=_rich_archive(days=8, chat_id="wave12-short-names"),
+        chat_id="wave12-short-names",
+    )
+    target = people["Анна"]
+    survivor = people["Борис"]
+    target.display_name = "ok"
+    identity = db_session.execute(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus.id,
+            ParticipantIdentity.participant_id == target.id,
+        )
+    ).scalar_one()
+    identity.display_name = "ok"
+    finding = PersonFinding(
+        id=new_id(),
+        corpus_id=corpus.id,
+        run_id=new_id(),
+        snapshot_id=snapshot_id,
+        participant_id=survivor.id,
+        about_participant_id=None,
+        kind="voice",
+        subject_key="structural-ok",
+        payload={"state": "ok", "act": "asks", "about": "ok"},
+        state="shown",
+        evidence=None,
+        counter=None,
+    )
+    db_session.add(finding)
+    db_session.commit()
+    purge_person(db_session, [identity.external_id])
+    db_session.commit()
+    db_session.expire_all()
+    leftover = db_session.get(PersonFinding, finding.id)
+    assert leftover is not None
+    assert leftover.payload == {"state": "ok", "act": "asks", "about": None}
+
+    target.display_name = "asks"
+    identity.display_name = "asks"
+    finding.payload = {"state": "ok", "act": "asks", "about": "asks"}
+    db_session.commit()
+    purge_person(db_session, [identity.external_id])
+    db_session.commit()
+    db_session.expire_all()
+    leftover = db_session.get(PersonFinding, finding.id)
+    assert leftover is not None
+    assert leftover.payload == {"state": "ok", "act": "asks", "about": None}
 
 
 def test_privacy_suppression_and_seam_matrix(db_session: Session, tmp_path: Path) -> None:

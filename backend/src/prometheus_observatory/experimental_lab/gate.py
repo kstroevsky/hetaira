@@ -85,6 +85,7 @@ _CYRILLIC_TO_LATIN = str.maketrans(
         "н": "h",
         "в": "b",
         "и": "i",
+        "і": "i",
         "А": "A",
         "С": "C",
         "Е": "E",
@@ -98,6 +99,7 @@ _CYRILLIC_TO_LATIN = str.maketrans(
         "Н": "H",
         "В": "B",
         "И": "I",
+        "І": "I",
     }
 )
 
@@ -508,14 +510,18 @@ def _walk_banned(value: Any, path: str) -> None:
         base_text = _base_scan_text(value)
         for variant in _scan_variants(value):
             for pattern in BANNED_LABEL_PATTERNS:
-                match = pattern.search(variant)
-                if match is None:
-                    continue
-                if pattern.pattern == r"\biq\b":
-                    span = match.start() if len(variant) == len(base_text) else None
-                    if _iq_disclaimer(base_text, span):
-                        continue
-                raise LabBannedOutputError(f"banned_label:{path}")
+                prev_iq_end = 0
+                for match in pattern.finditer(variant):
+                    if pattern.pattern == r"\biq\b":
+                        if len(variant) == len(base_text):
+                            folded = base_text.casefold()
+                            window = folded[max(prev_iq_end, match.start() - 32) : match.start()]
+                            prev_iq_end = match.end()
+                            if any(marker in window for marker in _IQ_DISCLAIMER_MARKERS):
+                                continue
+                        elif _iq_disclaimer(base_text, None):
+                            continue
+                    raise LabBannedOutputError(f"banned_label:{path}")
         return
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         leaf = path.rsplit(".", 1)[-1].casefold()

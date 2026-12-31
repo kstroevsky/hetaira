@@ -146,6 +146,15 @@ class PersonFinding(Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     evidence: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     counter: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    __table_args__ = (
+        Index(
+            "ix_person_findings_corpus_snap_run_person",
+            "corpus_id",
+            "snapshot_id",
+            "run_id",
+            "participant_id",
+        ),
+    )
 
 
 class PersonProfileSettings(Base):

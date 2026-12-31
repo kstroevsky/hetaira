@@ -16,6 +16,7 @@ from prometheus_observatory.database import get_session
 from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
 from prometheus_observatory.models_profiles import PersonProfileSettings, PortraitTrial
 from prometheus_observatory.models_tone import SnapshotVoiceFact
+from prometheus_observatory.tone import phrases as tone_phrases
 from prometheus_observatory.tone.signs import put_gloss
 
 
@@ -140,6 +141,30 @@ def test_census_set_shares_and_carry(db_session: Session) -> None:
     )
     assert carried.status_code == 200, carried.text
     assert "carried_count" in carried.json()
+    listed = client.get(f"/api/corpora/{archive.corpus.id}/tone/census/sets")
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["corpus_id"] == archive.corpus.id
+    assert body["snapshot_id"] is None
+    assert body["latest_set_id"] == set_id
+    assert body["items"][0]["id"] == set_id
+    assert body["items"][0]["snapshot_id"] == archive.snapshot.id
+    assert isinstance(body["items"][0]["reading_count"], int)
+    assert body["items"][0]["created_at"]
+    scoped = client.get(
+        f"/api/corpora/{archive.corpus.id}/tone/census/sets",
+        params={"snapshot_id": archive.snapshot.id},
+    )
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json()["snapshot_id"] == archive.snapshot.id
+    assert scoped.json()["latest_set_id"] == set_id
+    missing = client.get("/api/corpora/missing-corpus/tone/census/sets")
+    assert missing.status_code == 404
+    foreign = client.get(
+        f"/api/corpora/{other.corpus.id}/tone/census/sets",
+        params={"snapshot_id": archive.snapshot.id},
+    )
+    assert foreign.status_code == 404
 
 
 def test_dictionary_and_reaction_gloss_append_only(db_session: Session) -> None:
@@ -857,3 +882,29 @@ def test_hidden_stance_and_warm_derived_gets_are_read_only(db_session: Session) 
     )
     assert excluded.status_code == 200, excluded.text
     assert excluded.json()["state"] == "suppressed"
+
+
+def test_tone_phrases_scans_snapshot_rows_once(
+    db_session: Session, monkeypatch
+) -> None:
+    archive, client = _ready(db_session)
+    calls = {"n": 0}
+    real_rows = tone_phrases._rows
+
+    def _counted(session, corpus_id, snapshot_id):
+        calls["n"] += 1
+        return real_rows(session, corpus_id, snapshot_id)
+
+    monkeypatch.setattr(tone_phrases, "_rows", _counted)
+    monkeypatch.setattr("prometheus_observatory.api_tone._rows", _counted)
+    response = client.get(
+        f"/api/corpora/{archive.corpus.id}/tone/phrases",
+        params={"snapshot_id": archive.snapshot.id},
+    )
+    assert response.status_code == 200, response.text
+    assert calls["n"] == 1
+    payload = response.json()
+    assert "catchphrases" in payload
+    assert "rituals" in payload
+    assert "stories" in payload
+    assert "lexical_lifecycle" in payload

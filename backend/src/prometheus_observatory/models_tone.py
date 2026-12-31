@@ -132,7 +132,10 @@ class SnapshotSignUse(Base):
     start_codepoint: Mapped[int] = mapped_column(Integer, nullable=False)
     end_codepoint: Mapped[int] = mapped_column(Integer, nullable=False)
     sign_version: Mapped[str] = mapped_column(String(40), nullable=False)
-    __table_args__ = (Index("ix_sign_uses_corpus_snap", "corpus_id", "snapshot_id"),)
+    __table_args__ = (
+        Index("ix_sign_uses_corpus_snap", "corpus_id", "snapshot_id"),
+        Index("ix_sign_uses_corpus_snap_key", "corpus_id", "snapshot_id", "sign_key"),
+    )
 
 
 class ChatDictionaryEntry(Base):

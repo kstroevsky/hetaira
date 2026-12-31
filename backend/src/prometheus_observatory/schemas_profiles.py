@@ -107,6 +107,11 @@ class CpieRunCreate(StrictRequest):
     snapshot_id: str = Field(min_length=1, max_length=36)
 
 
+class CpieDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["confirm", "reject"]
+
+
 class CpieResolveCreate(StrictRequest):
     snapshot_id: str = Field(min_length=1, max_length=36)
     kind: Literal["member", "nil", "ambiguous", "reject"]

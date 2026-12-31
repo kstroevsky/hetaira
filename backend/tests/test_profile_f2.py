@@ -34,6 +34,7 @@ from prometheus_observatory.person_profiles.gate import benjamini_hochberg
 from prometheus_observatory.person_profiles.if_then import (
     KIND_IF_THEN,
     KIND_PAIR,
+    build_if_then_tables,
     compute_dyad_findings,
     compute_if_then_findings,
     day_permutation_p,
@@ -1380,3 +1381,23 @@ def test_p11_member_name_vera_is_not_a_topic(tmp_path: Path) -> None:
         row["subject_key"] for row in recomputed
     ]
     del corpus
+
+
+def test_f2_shared_tables_match_standalone_dyads_on_45_day_archive(tmp_path: Path) -> None:
+    session = _session()
+    _corpus, _snapshot_id, run, scan = _prepare(
+        session, tmp_path, _if_then_archive(days=45, extra_people=4)
+    )
+    tables = build_if_then_tables(session, scan)
+    if_then = compute_if_then_findings(session, scan, run_id=run["id"], tables=tables)
+    shared = compute_dyad_findings(session, scan, run_id=run["id"], tables=tables)
+    standalone = compute_dyad_findings(session, scan, run_id=run["id"])
+    drifted = compute_dyad_findings(
+        session, scan, run_id=run["id"], source_findings=if_then
+    )
+    assert shared == standalone
+    assert shared
+    assert any(row["state"] != "little_data" for row in shared)
+    assert drifted
+    assert all(row["state"] == "little_data" for row in drifted)
+    session.close()

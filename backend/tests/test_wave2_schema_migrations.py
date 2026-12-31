@@ -39,7 +39,7 @@ from prometheus_observatory.slicing import CorpusSliceService
 ROOT = Path(__file__).parents[2]
 ALEMBIC_CONFIG = ROOT / "backend" / "alembic.ini"
 WAVE1_HEAD = "a4b5c6d7e8f9"
-WAVE2_HEAD = "e5f6a7b8c9d2"
+WAVE2_HEAD = "f6a7b8c9d0e3"
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
 WAVE2_TABLES = (

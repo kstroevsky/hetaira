@@ -155,9 +155,29 @@ def _has_other_laughter(rows: list[dict[str, Any]], index: int) -> bool:
     return any(has_cue(item["cues"], "laugh") for item in _other_follow_turns(rows, index, 3))
 
 
-def catchphrases(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
+def _scan_rows(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    rows: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    if rows is None:
+        return _rows(session, corpus_id, snapshot_id)
+    return rows
+
+
+def catchphrases(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """FORM-08 phrase biography."""
-    rows = [row for row in _rows(session, corpus_id, snapshot_id) if not row["forwarded"]]
+    rows = [
+        row
+        for row in _scan_rows(session, corpus_id, snapshot_id, rows)
+        if not row["forwarded"]
+    ]
     uses: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     laugh_follow = 0
     follow_total = 0
@@ -218,9 +238,18 @@ def catchphrases(session: Session, corpus_id: str, snapshot_id: str) -> list[dic
     return cards
 
 
-def rituals(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
+def rituals(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """FORM-15 basics: phrase on ≥8 days by ≥2 people."""
-    rows = [row for row in _rows(session, corpus_id, snapshot_id) if not row["forwarded"]]
+    rows = [
+        row
+        for row in _scan_rows(session, corpus_id, snapshot_id, rows)
+        if not row["forwarded"]
+    ]
     uses: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         for gram in set(_ngrams(row["lemmas"], 3)):
@@ -247,9 +276,14 @@ def rituals(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str
     return cards
 
 
-def stories(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
+def stories(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """FORM-16 remember-cues and older talks."""
-    rows = _rows(session, corpus_id, snapshot_id)
+    rows = _scan_rows(session, corpus_id, snapshot_id, rows)
     lemma_df: dict[str, int] = defaultdict(int)
     for row in rows:
         for lemma in set(row["lemmas"]):
@@ -313,9 +347,18 @@ def echo_pairs(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[
     return pairs
 
 
-def lexical_lifecycle(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
+def lexical_lifecycle(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """FORM-21: newcomer vs old-member share. Descriptive, never a tone change."""
-    rows = [row for row in _rows(session, corpus_id, snapshot_id) if row["sender_id"] is not None]
+    rows = [
+        row
+        for row in _scan_rows(session, corpus_id, snapshot_id, rows)
+        if row["sender_id"] is not None
+    ]
     first_seen: dict[str, Any] = {}
     for row in rows:
         sender = row["sender_id"]

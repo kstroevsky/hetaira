@@ -130,22 +130,67 @@ def _decode_json(value: Any) -> Any:
     return value
 
 
-def _scrub_person_ids(value: Any, banned: set[str]) -> Any:
+_STRUCTURAL_JSON_KEYS = frozenset(
+    {
+        "state",
+        "status",
+        "kind",
+        "act",
+        "flag",
+        "reason",
+        "level",
+        "type",
+        "domain",
+        "direction",
+        "unit",
+        "code",
+        "mode",
+        "scope",
+        "label_key",
+        "sign_key",
+        "cue",
+        "instrument",
+        "role",
+        "relation_kind",
+        "metric",
+        "measure",
+        "verdict",
+        "protocol",
+        "version",
+    }
+)
+
+
+def _scrub_person_ids(
+    value: Any,
+    banned: set[str],
+    names_cf: set[str] | None = None,
+    parent_key: str | None = None,
+) -> Any:
+    names = names_cf or set()
     if isinstance(value, dict):
         cleaned: dict[Any, Any] = {}
         for key, item in value.items():
             if isinstance(key, str) and key in banned:
                 continue
-            cleaned[key] = _scrub_person_ids(item, banned)
+            child_key = key if isinstance(key, str) else None
+            cleaned[key] = _scrub_person_ids(item, banned, names, child_key)
         return cleaned
     if isinstance(value, list):
         cleaned_list: list[Any] = []
         for item in value:
             if isinstance(item, str) and item in banned:
                 continue
-            cleaned_list.append(_scrub_person_ids(item, banned))
+            cleaned_list.append(_scrub_person_ids(item, banned, names, parent_key))
         return cleaned_list
     if isinstance(value, str) and value in banned:
+        return None
+    if (
+        isinstance(value, str)
+        and names
+        and parent_key not in _STRUCTURAL_JSON_KEYS
+        and _nfc_fold(value) in names
+    ):
         return None
     return value
 
@@ -223,6 +268,10 @@ def _strip_purged_json_refs(session: Session, participant_ids: list[str]) -> Non
     if not corpus_ids:
         return
     session.flush()
+    names_by_corpus = {
+        corpus_id: {label for label in labels if len(label) >= 2}
+        for corpus_id, labels in _purged_labels_by_corpus(session, participant_ids).items()
+    }
     for table in Base.metadata.sorted_tables:
         if table.name in _JSON_SCRUB_SKIP_TABLES or "corpus_id" not in table.c:
             continue
@@ -234,12 +283,13 @@ def _strip_purged_json_refs(session: Session, participant_ids: list[str]) -> Non
         for row in rows:
             updates: dict[str, Any] = {}
             drop_row = False
+            names_cf = names_by_corpus.get(str(row["corpus_id"]), set())
             for column in json_columns:
                 original = row[column.name]
                 if original is None:
                     continue
                 decoded = _decode_json(original)
-                scrubbed = _scrub_person_ids(decoded, banned)
+                scrubbed = _scrub_person_ids(decoded, banned, names_cf)
                 if (
                     table.name == "culture_phrase_lineages"
                     and column.name == "evidence"

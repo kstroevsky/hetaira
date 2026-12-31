@@ -232,6 +232,10 @@ def test_hard_ban_on_diagnosis_iq_and_suicide_risk() -> None:
     assert "IQ" in disclaimer["caveat"]
     allowed_iq = sanitize_lab_payload({"note": "не клинический IQ"})
     assert allowed_iq["note"] == "не клинический IQ"
+    with pytest.raises(LabBannedOutputError):
+        sanitize_lab_payload({"note": "не клинический IQ, а настоящий IQ высокий"})
+    with pytest.raises(LabBannedOutputError):
+        sanitize_lab_payload({"note": "не клинический IQ, а настоящий ІQ высокий"})
     for payload in (
         {"note": "депресс ия"},
         {"note": "dепрессия"},

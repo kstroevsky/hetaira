@@ -6,6 +6,7 @@ import hashlib
 import math
 import random
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -262,15 +263,14 @@ def _newcomer_ids(
     return newcomers
 
 
-def compute_if_then_findings(
-    session: Session,
-    scan: ArchiveScan,
-    *,
-    run_id: str,
-    min_days_in: int = P12_DAYS_IN,
-    min_days_out: int = P12_DAYS_OUT,
-    n_perm: int = PERM_FIRST,
-) -> list[dict[str, Any]]:
+@dataclass
+class IfThenTables:
+    person_day_act: dict[str, dict[int, dict[str, list[int]]]]
+    person_day_sit: dict[str, dict[int, dict[str, list[int]]]]
+    evidence: dict[tuple[str, str, str], list[dict[str, str]]]
+
+
+def build_if_then_tables(session: Session, scan: ArchiveScan) -> IfThenTables:
     canonical = _canonical_map(session, scan.corpus_id)
     off_ids = _profile_off_ids(session, scan.corpus_id)
     excluded = excluded_participants(session, scan.corpus_id)
@@ -374,7 +374,28 @@ def compute_if_then_findings(
                         evidence[(person, act, sit)].append(
                             {"message_id": row.message_id, "revision_id": row.revision_id}
                         )
+    return IfThenTables(
+        person_day_act=person_day_act,
+        person_day_sit=person_day_sit,
+        evidence=evidence,
+    )
 
+
+def compute_if_then_findings(
+    session: Session,
+    scan: ArchiveScan,
+    *,
+    run_id: str,
+    min_days_in: int = P12_DAYS_IN,
+    min_days_out: int = P12_DAYS_OUT,
+    n_perm: int = PERM_FIRST,
+    tables: IfThenTables | None = None,
+    pair_only: bool = False,
+) -> list[dict[str, Any]]:
+    built = tables if tables is not None else build_if_then_tables(session, scan)
+    person_day_act = built.person_day_act
+    person_day_sit = built.person_day_sit
+    evidence = built.evidence
     people = sorted(person_day_act)
     tests: list[dict[str, Any]] = []
     for person in people:
@@ -383,6 +404,8 @@ def compute_if_then_findings(
         sit_names = sorted(
             {key.split("|", 1)[1] for day in days for key in person_day_sit[person][day]}
         )
+        if pair_only:
+            sit_names = [sit for sit in sit_names if sit.startswith("pair:")]
         for act in act_names:
             for sit in sit_names:
                 in_rates: dict[int, float] = {}
@@ -540,6 +563,7 @@ def compute_dyad_findings(
     day_floor: int = P14_DAY_FLOOR,
     n_perm: int = PERM_FIRST,
     source_findings: list[dict[str, Any]] | None = None,
+    tables: IfThenTables | None = None,
 ) -> list[dict[str, Any]]:
     """P-14 pair rows using the P-12 writes-to-j test and a separate BH 10% FDR."""
     off_ids = _profile_off_ids(session, scan.corpus_id)
@@ -554,6 +578,8 @@ def compute_dyad_findings(
             min_days_in=day_floor,
             min_days_out=day_floor,
             n_perm=n_perm,
+            tables=tables,
+            pair_only=tables is not None,
         )
     )
     pair_rows = [

@@ -64,3 +64,22 @@ def test_form08_laughter_looks_three_other_turns_and_skips_quotes(
     assert "стенд" not in quoted["lemmas"]
     assert "example" not in quoted["lemmas"]
     assert "аня" not in quoted["lemmas"]
+
+
+def test_phrase_helpers_accept_precomputed_rows(db_session: Session) -> None:
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    scanned = _rows(db_session, archive.corpus.id, archive.snapshot.id)
+    assert catchphrases(
+        db_session, archive.corpus.id, archive.snapshot.id, rows=scanned
+    ) == catchphrases(db_session, archive.corpus.id, archive.snapshot.id)
+    assert rituals(
+        db_session, archive.corpus.id, archive.snapshot.id, rows=scanned
+    ) == rituals(db_session, archive.corpus.id, archive.snapshot.id)
+    assert stories(
+        db_session, archive.corpus.id, archive.snapshot.id, rows=scanned
+    ) == stories(db_session, archive.corpus.id, archive.snapshot.id)
+    assert lexical_lifecycle(
+        db_session, archive.corpus.id, archive.snapshot.id, rows=scanned
+    ) == lexical_lifecycle(db_session, archive.corpus.id, archive.snapshot.id)

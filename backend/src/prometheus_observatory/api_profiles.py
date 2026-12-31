@@ -50,6 +50,7 @@ from .person_profiles.fact_reconcile import FactReviewError, reconcile_run, reco
 from .person_profiles.if_then import (
     KIND_IF_THEN,
     KIND_PAIR,
+    build_if_then_tables,
     compute_dyad_findings,
     compute_if_then_findings,
     persist_if_then_findings,
@@ -58,6 +59,7 @@ from .person_profiles.person_resolver import (
     CpieConflictError,
     CpieScopeError,
     resolve_disambiguation_item,
+    review_merge_candidate,
     run_person_resolve,
 )
 from .person_profiles.portrait_templates_ru import synthesize_narrative_portrait
@@ -91,6 +93,7 @@ from .person_profiles.voice import KIND_OWN_WORD, KIND_P9, compute_voice_finding
 from .schemas_profiles import (
     ALLOWED_PROVENANCE,
     FORBIDDEN_RANKING_QUERY,
+    CpieDecisionRequest,
     CpieResolveCreate,
     CpieRunCreate,
     CultureNormEventCreate,
@@ -664,8 +667,9 @@ def run_profile_f2(
         scan = scan_snapshot(session, corpus_id, snapshot_id)
         voice = compute_voice_findings(session, scan, run_id=run.id)
         topics = compute_topic_findings(session, scan, run_id=run.id)
-        if_then = compute_if_then_findings(session, scan, run_id=run.id)
-        dyads = compute_dyad_findings(session, scan, run_id=run.id)
+        tables = build_if_then_tables(session, scan)
+        if_then = compute_if_then_findings(session, scan, run_id=run.id, tables=tables)
+        dyads = compute_dyad_findings(session, scan, run_id=run.id, tables=tables)
         persist_findings(session, voice)
         persist_topic_findings(session, topics)
         persist_if_then_findings(session, if_then)
@@ -1267,6 +1271,102 @@ def list_merge_candidates(
         ]
         return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
     except Exception as error:
+        _map_error(error)
+        raise
+
+
+def _speaker_ids(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _decision_status(action: str) -> str:
+    return "confirmed" if action == "confirm" else "rejected"
+
+
+@router.post("/corpora/{corpus_id}/cpie/aliases/{discovery_id}/resolve")
+def resolve_alias_discovery(
+    corpus_id: str,
+    discovery_id: str,
+    payload: CpieDecisionRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _reject_ranking(request)
+    try:
+        _require_corpus(session, corpus_id)
+        row = session.scalar(
+            select(ProfileAliasDiscovery).where(
+                ProfileAliasDiscovery.id == discovery_id,
+                ProfileAliasDiscovery.corpus_id == corpus_id,
+            )
+        )
+        if row is None:
+            raise HTTPException(404, "alias_discovery_not_found")
+        hidden = _hidden_person_ids(session, corpus_id, row.snapshot_id)
+        speakers = _speaker_ids(row.speaker_ids)
+        proposed_hidden = (
+            row.proposed_participant_id is not None
+            and row.proposed_participant_id in hidden
+        )
+        if proposed_hidden or any(item in hidden for item in speakers):
+            raise HTTPException(409, "hidden_person")
+        if row.status != "pending":
+            raise HTTPException(409, "alias_discovery_decided")
+        row.status = _decision_status(payload.action)
+        _commit(session)
+        return {
+            "corpus_id": corpus_id,
+            "id": row.id,
+            "status": row.status,
+            "surface_nfc": row.surface_nfc,
+            "kind": "alias",
+        }
+    except Exception as error:
+        session.rollback()
+        _map_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/cpie/merges/{proposal_id}/resolve")
+def resolve_merge_proposal(
+    corpus_id: str,
+    proposal_id: str,
+    payload: CpieDecisionRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _reject_ranking(request)
+    try:
+        _require_corpus(session, corpus_id)
+        row = session.scalar(
+            select(IdentityMergeCandidate).where(
+                IdentityMergeCandidate.id == proposal_id,
+                IdentityMergeCandidate.corpus_id == corpus_id,
+            )
+        )
+        if row is None:
+            raise HTTPException(404, "merge_proposal_not_found")
+        hidden = _hidden_person_ids(session, corpus_id, row.snapshot_id)
+        if row.participant_a_id in hidden or row.participant_b_id in hidden:
+            raise HTTPException(409, "hidden_person")
+        reviewed = review_merge_candidate(
+            session,
+            corpus_id,
+            row.snapshot_id,
+            proposal_id,
+            confirm=payload.action == "confirm",
+        )
+        _commit(session)
+        return {
+            "corpus_id": corpus_id,
+            "id": reviewed["id"],
+            "status": reviewed["status"],
+            "kind": "merge",
+        }
+    except Exception as error:
+        session.rollback()
         _map_error(error)
         raise
 

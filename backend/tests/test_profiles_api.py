@@ -19,6 +19,7 @@ from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.models import (
     Corpus,
     ExcludedPerson,
+    IdentityMergeCandidate,
     MultiplexPairEdge,
     MultiplexRoleSignature,
     Participant,
@@ -27,6 +28,7 @@ from prometheus_observatory.models import (
     PersonProfileRun,
     PersonProfileSettings,
     PortraitTrial,
+    ProfileAliasDiscovery,
     ProfileNilCluster,
     new_id,
 )
@@ -650,6 +652,30 @@ def test_f2_foreign_run_is_404(db_session: Session, tmp_path: Path) -> None:
     _ = snapshot_id
 
 
+def test_f2_computes_if_then_findings_once(
+    db_session: Session, tmp_path: Path, monkeypatch
+) -> None:
+    corpus, snapshot_id, _people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    run = _start_profile(client, corpus.id, snapshot_id)
+    calls = {"n": 0}
+    from prometheus_observatory.person_profiles import if_then as if_then_mod
+
+    real = if_then_mod.build_if_then_tables
+
+    def _counted(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "prometheus_observatory.api_profiles.build_if_then_tables", _counted
+    )
+    monkeypatch.setattr(if_then_mod, "build_if_then_tables", _counted)
+    response = client.post(f"/api/corpora/{corpus.id}/profile-runs/{run['id']}/f2", json={})
+    assert response.status_code == 200, response.text
+    assert calls["n"] == 1
+
+
 def test_recognition_submit_invalid_choice_is_422(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -904,3 +930,160 @@ def test_hidden_story_partners_expand_through_canonical_links(
     assert left.id in expanded
     assert right.id in expanded
     assert mapping[right.id] in expanded
+
+
+def test_cpie_alias_and_merge_resolve_scope_and_hidden(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    other, other_snapshot, other_people = _prepare(db_session, tmp_path, name="Чужой")
+    client = _client(db_session)
+    alias = ProfileAliasDiscovery(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot_id,
+        surface_nfc="рыжий",
+        proposed_participant_id=people["Алексей"].id,
+        miner="invented",
+        evidence_message_ids=[],
+        speaker_ids=[people["Анна"].id],
+        day_count=2,
+        status="pending",
+        created_at=datetime.now(UTC),
+    )
+    merge = IdentityMergeCandidate(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot_id,
+        participant_a_id=people["Алексей"].id,
+        participant_b_id=people["Борис"].id,
+        score=0.8,
+        channels_json={},
+        status="pending",
+        created_at=datetime.now(UTC),
+    )
+    foreign_alias = ProfileAliasDiscovery(
+        id=new_id(),
+        corpus_id=other.id,
+        snapshot_id=other_snapshot,
+        surface_nfc="чужой",
+        proposed_participant_id=other_people["Алексей"].id,
+        miner="invented",
+        evidence_message_ids=[],
+        speaker_ids=[other_people["Анна"].id],
+        day_count=1,
+        status="pending",
+        created_at=datetime.now(UTC),
+    )
+    db_session.add_all([alias, merge, foreign_alias])
+    db_session.commit()
+
+    confirmed = client.post(
+        f"/api/corpora/{corpus.id}/cpie/aliases/{alias.id}/resolve",
+        json={"action": "confirm"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == {
+        "corpus_id": corpus.id,
+        "id": alias.id,
+        "status": "confirmed",
+        "surface_nfc": "рыжий",
+        "kind": "alias",
+    }
+    confirmed_merge = client.post(
+        f"/api/corpora/{corpus.id}/cpie/merges/{merge.id}/resolve",
+        json={"action": "confirm"},
+    )
+    assert confirmed_merge.status_code == 200, confirmed_merge.text
+    assert confirmed_merge.json() == {
+        "corpus_id": corpus.id,
+        "id": merge.id,
+        "status": "confirmed",
+        "kind": "merge",
+    }
+    db_session.expire_all()
+    decided = db_session.get(IdentityMergeCandidate, merge.id)
+    assert decided is not None
+    assert decided.actor == "owner"
+    assert decided.decided_at is not None
+    links = list(
+        db_session.scalars(
+            select(ParticipantAccountLink).where(
+                ParticipantAccountLink.corpus_id == corpus.id,
+                ParticipantAccountLink.relation_kind == "same_person_confirmed",
+            )
+        )
+    )
+    assert len(links) == 1
+    pair = {links[0].participant_a_id, links[0].participant_b_id}
+    assert pair == {people["Алексей"].id, people["Борис"].id}
+    redecide_alias = client.post(
+        f"/api/corpora/{corpus.id}/cpie/aliases/{alias.id}/resolve",
+        json={"action": "reject"},
+    )
+    assert redecide_alias.status_code == 409
+    redecide_merge = client.post(
+        f"/api/corpora/{corpus.id}/cpie/merges/{merge.id}/resolve",
+        json={"action": "reject"},
+    )
+    assert redecide_merge.status_code == 409
+    cross_alias = client.post(
+        f"/api/corpora/{corpus.id}/cpie/aliases/{foreign_alias.id}/resolve",
+        json={"action": "confirm"},
+    )
+    assert cross_alias.status_code == 404
+    cross_merge = client.post(
+        f"/api/corpora/{other.id}/cpie/merges/{merge.id}/resolve",
+        json={"action": "confirm"},
+    )
+    assert cross_merge.status_code == 404
+
+    hidden_alias = ProfileAliasDiscovery(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot_id,
+        surface_nfc="скрытый",
+        proposed_participant_id=people["Анна"].id,
+        miner="invented",
+        evidence_message_ids=[],
+        speaker_ids=[people["Борис"].id],
+        day_count=1,
+        status="pending",
+        created_at=datetime.now(UTC),
+    )
+    hidden_merge = IdentityMergeCandidate(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot_id,
+        participant_a_id=people["Анна"].id,
+        participant_b_id=people["Алексей"].id,
+        score=0.4,
+        channels_json={},
+        status="pending",
+        created_at=datetime.now(UTC),
+    )
+    db_session.add_all(
+        [
+            hidden_alias,
+            hidden_merge,
+            PersonProfileSettings(
+                id=new_id(),
+                corpus_id=corpus.id,
+                participant_id=people["Анна"].id,
+                profile_off=True,
+                local_portrait_llm=False,
+                updated_at=datetime.now(UTC),
+            ),
+        ]
+    )
+    db_session.commit()
+    hidden_alias_resp = client.post(
+        f"/api/corpora/{corpus.id}/cpie/aliases/{hidden_alias.id}/resolve",
+        json={"action": "confirm"},
+    )
+    assert hidden_alias_resp.status_code == 409
+    hidden_merge_resp = client.post(
+        f"/api/corpora/{corpus.id}/cpie/merges/{hidden_merge.id}/resolve",
+        json={"action": "reject"},
+    )
+    assert hidden_merge_resp.status_code == 409
