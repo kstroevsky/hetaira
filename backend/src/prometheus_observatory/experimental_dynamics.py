@@ -5,7 +5,6 @@ import itertools
 import json
 import math
 import random
-import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -30,7 +29,6 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
-    Annotation,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -44,23 +42,13 @@ from .populations import PopulationManifestService, PopulationMember
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "experimental-information-affect@0.4.0"
+ANALYSIS_VERSION = "experimental-information-affect@0.5.0"
 EXPERIMENTAL_POPULATION_SELECTOR_VERSION = "experimental-information-affect-population@1"
 TE_NULL_VERSION = "circular-source-shift-v1"
 TE_MIN_COMPLETE_TRANSITIONS = 20
-TOKEN = re.compile(r"(?iu)\b[а-яёa-z][а-яёa-z-]*\b")
-LEXICONS = {
-    "anger": {"злой", "злость", "бесит", "ярость", "возмущён", "ненавижу"},
-    "fear": {"страшно", "страх", "боюсь", "опасно", "тревожно", "риск"},
-    "sadness": {"грустно", "печально", "жаль", "потеря", "разочарован"},
-    "joy": {"рад", "рада", "радость", "отлично", "счастлив", "ура"},
-    "frustration": {"устал", "надоело", "опять", "не получается", "тупик", "раздражает"},
-    "positive": {"хорошо", "отлично", "рад", "успех", "получилось", "спасибо"},
-    "negative": {"плохо", "ошибка", "провал", "проблема", "страх", "злость"},
-    "dominant": {"точно", "обязательно", "решено", "делаем", "требую", "нужно"},
-    "hedge": {"возможно", "кажется", "наверное", "может", "не уверен"},
-    "arousal": {"срочно", "немедленно", "ужас", "ура", "бесит", "критично"},
-}
+LEXICON_AFFECT_RETIRED_STATUS = "retired"
+LEXICON_AFFECT_LEGACY_LABEL = "старый словарный способ"
+TONE_SURFACE_REDIRECT = "Обзор → Как мы говорим"
 
 
 class ExperimentalDynamicsService:
@@ -145,8 +133,6 @@ class ExperimentalDynamicsService:
             "allowed_difference_fields": [],
             "numerical_tolerances": {
                 "message_count": {"absolute": 0.0},
-                "messages_with_affect_signal": {"absolute": 0.0},
-                "mean_affect_valence": {"absolute": 1e-6, "relative": 1e-6},
             },
         }
         run = AnalysisRun(
@@ -178,7 +164,8 @@ class ExperimentalDynamicsService:
                 ),
                 "deterministic_expected": True,
                 "determinism_notes": (
-                    "fixed-seed KMeans discretization, circular-shift TE null, and lexicon affect"
+                    "fixed-seed KMeans discretization and circular-shift TE null; "
+                    "lexicon affect scoring is retired"
                 ),
                 "environment_compatibility_policy": compatibility_policy,
                 "resource_preflight": resource_preflight,
@@ -206,7 +193,7 @@ class ExperimentalDynamicsService:
         )
         affect = self._affect(run, rows)
         task.progress = 0.45
-        task.checkpoint = {"stage": "affect", "messages": len(rows)}
+        task.checkpoint = {"stage": "affect_retired", "messages": len(rows)}
         information = self._information(information_preparation, member_seed_schedule)
         computed_at = datetime.now(UTC)
         aggregate_scope = retrospective_fit_scope(
@@ -238,7 +225,8 @@ class ExperimentalDynamicsService:
             "epistemic_status": "experimental_provisional",
             "guardrail": (
                 "Transfer entropy is predictive information flow over discretized text states, "
-                "not causal influence. Affect outputs describe linguistic signals, not feelings."
+                "not causal influence. Lexicon affect scoring is retired; tone readings live on "
+                "the How we speak surface."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
         }
@@ -338,7 +326,8 @@ class ExperimentalDynamicsService:
             "epistemic_status": "experimental_provisional",
             "guardrail": (
                 "Transfer entropy is predictive information flow over discretized text states, "
-                "not causal influence. Affect outputs describe linguistic signals, not feelings."
+                "not causal influence. Lexicon affect scoring is retired; tone readings live on "
+                "the How we speak surface."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
         }
@@ -367,108 +356,22 @@ class ExperimentalDynamicsService:
         *,
         persist_annotations: bool = True,
     ) -> dict[str, Any]:
-        monthly: dict[str, list[dict[str, float]]] = defaultdict(list)
-        messages_with_signal = 0
-        for message, revision in rows:
-            tokens = TOKEN.findall(revision.text.casefold())
-            denominator = max(len(tokens), 1)
-            joined = " ".join(tokens)
-            counts = {
-                name: sum(token in terms for token in tokens)
-                + sum(phrase in joined for phrase in terms if " " in phrase)
-                for name, terms in LEXICONS.items()
-            }
-            signal = {
-                "valence": (counts["positive"] - counts["negative"]) / denominator,
-                "arousal": counts["arousal"] / denominator,
-                "dominance": (counts["dominant"] - counts["hedge"]) / denominator,
-                **{
-                    name: counts[name] / denominator
-                    for name in ("anger", "fear", "sadness", "joy", "frustration")
-                },
-            }
-            messages_with_signal += int(any(value != 0 for value in signal.values()))
-            monthly[message.resolved_timestamp.strftime("%Y-%m")].append(signal)
-            if persist_annotations:
-                annotation = Annotation(
-                    id=new_id(),
-                    snapshot_id=run.snapshot_id,
-                    run_id=run.id,
-                    object_type="message",
-                    object_id=message.id,
-                    kind="affect_signal",
-                    value={
-                        **signal,
-                        "observation_type": "linguistic_affect_signal",
-                        "denominator_tokens": len(tokens),
-                        "lexicon_version": "transparent-russian-affect-v0.1.0",
-                    },
-                    evidence=[
-                        {
-                            "object_type": "message",
-                            "object_id": message.id,
-                            "revision_id": revision.id,
-                            "start_codepoint": 0,
-                            "end_codepoint": len(revision.text),
-                            "exact_text_hash": revision.text_hash,
-                        }
-                    ],
-                    status="provisional",
-                    raw_confidence=None,
-                    calibrated_confidence=None,
-                    alternatives=[],
-                    provenance={
-                        "corpus_snapshot_id": run.snapshot_id,
-                        "pipeline_version": ANALYSIS_VERSION,
-                        "model_provider": "deterministic",
-                        "model": "transparent-russian-affect-lexicon",
-                        "analysis_run_id": run.id,
-                        "created_at": datetime.now(UTC).isoformat(),
-                    },
-                )
-                self.session.add(annotation)
-                self.session.flush()
-                self.session.add(
-                    DerivationEdge(
-                        id=new_id(),
-                        source_type="message_revision",
-                        source_id=revision.id,
-                        target_type="annotation",
-                        target_id=annotation.id,
-                        relation="DERIVES_LINGUISTIC_AFFECT_SIGNAL",
-                        run_id=run.id,
-                    )
-                )
-        dimensions = [
-            "valence",
-            "arousal",
-            "dominance",
-            "anger",
-            "fear",
-            "sadness",
-            "joy",
-            "frustration",
-        ]
-        trajectory = [
-            {
-                "month": month,
-                "messages": len(signals),
-                **{
-                    dimension: sum(item[dimension] for item in signals) / len(signals)
-                    for dimension in dimensions
-                },
-            }
-            for month, signals in sorted(monthly.items())
-        ]
+        del persist_annotations
+        del run
         return {
-            "status": "available",
-            "method": "transparent_lexicon_rates",
+            "status": LEXICON_AFFECT_RETIRED_STATUS,
+            "method": "lexicon_affect_retired",
             "unit": "message",
             "messages": len(rows),
-            "messages_with_nonzero_signal": messages_with_signal,
-            "dimensions": dimensions,
-            "monthly_trajectory": trajectory,
-            "interpretation": "linguistic_affect_signal_not_internal_emotion",
+            "messages_with_nonzero_signal": None,
+            "dimensions": [],
+            "monthly_trajectory": [],
+            "valence": None,
+            "arousal": None,
+            "interpretation": "lexicon_affect_retired_see_tone_surface",
+            "legacy_label": LEXICON_AFFECT_LEGACY_LABEL,
+            "redirect": TONE_SURFACE_REDIRECT,
+            "reason": "lexicon_affect_scoring_retired",
         }
 
     @staticmethod

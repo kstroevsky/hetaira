@@ -24,6 +24,23 @@ REPLAYABLE_RUN_TYPES = frozenset(
         "experimental-information-affect",
         "observatory-overview",
         "interaction-dynamics",
+        "tone-foundation",
+        "tone-census",
+        "tone-signs",
+        "tone-phrases",
+        "tone-arcs",
+        "tone-follow-ups",
+        "tone-change",
+        "tone-reactions",
+        "tone-lsm",
+        "tone-lifecycle",
+        "tone-voices",
+        "tone-frames",
+        "tone-chills",
+        "tone-shapes",
+        "tone-shifts",
+        "tone-stickers",
+        "tone-cascades",
     }
 )
 
@@ -181,6 +198,10 @@ class ExecutionReplayService:
             return ObservatoryBuilder(self.session).replay_compute(run)
         if run.run_type == "interaction-dynamics":
             return InteractionDynamicsService(self.session).replay_compute(run)
+        if run.run_type in REPLAYABLE_RUN_TYPES and str(run.run_type).startswith("tone-"):
+            from .tone.compute import replay_tone_run
+
+            return replay_tone_run(self.session, run)
         raise ValueError(f"unsupported replay run type: {run.run_type}")
 
 
@@ -230,24 +251,28 @@ def _extract_numerical_metrics(run_type: str, output: dict[str, Any]) -> dict[st
         affect = output.get("linguistic_affect_dynamics") or {}
         if (messages := _finite_number(affect.get("messages"))) is not None:
             metrics["message_count"] = messages
-        if (
-            nonzero := _finite_number(affect.get("messages_with_nonzero_signal"))
-        ) is not None:
-            metrics["messages_with_affect_signal"] = nonzero
-        trajectory = affect.get("monthly_trajectory") or []
-        if isinstance(trajectory, list):
-            weighted_sum = 0.0
-            total_weight = 0.0
-            for item in trajectory:
-                if not isinstance(item, dict):
-                    continue
-                val = _finite_number(item.get("valence"))
-                weight = _finite_number(item.get("messages"))
-                if val is not None and weight is not None and weight > 0:
-                    weighted_sum += val * weight
-                    total_weight += weight
-            if total_weight > 0:
-                metrics["mean_affect_valence"] = weighted_sum / total_weight
+        if affect.get("status") != "retired":
+            if (
+                nonzero := _finite_number(affect.get("messages_with_nonzero_signal"))
+            ) is not None:
+                metrics["messages_with_affect_signal"] = nonzero
+            trajectory = affect.get("monthly_trajectory") or []
+            if isinstance(trajectory, list):
+                weighted_sum = 0.0
+                total_weight = 0.0
+                for item in trajectory:
+                    if not isinstance(item, dict):
+                        continue
+                    val = _finite_number(item.get("valence"))
+                    weight = _finite_number(item.get("messages"))
+                    if val is not None and weight is not None and weight > 0:
+                        weighted_sum += val * weight
+                        total_weight += weight
+                if total_weight > 0:
+                    metrics["mean_affect_valence"] = weighted_sum / total_weight
+    elif str(run_type).startswith("tone-"):
+        if (fact_count := _finite_number(output.get("fact_count"))) is not None:
+            metrics["tone_fact_count"] = fact_count
     elif run_type == "observatory-overview":
         snapshot = output.get("snapshot") or {}
         dimensions = output.get("dimensions") or {}

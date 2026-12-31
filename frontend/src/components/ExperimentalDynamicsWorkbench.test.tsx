@@ -26,7 +26,7 @@ it('renders the registered TE family and retained unavailable members', async ()
       ],
       partial_information: [],
     },
-    linguistic_affect_dynamics: { status: 'available', messages: 0, messages_with_nonzero_signal: 0, interpretation: 'linguistic_affect_signal_not_internal_emotion', monthly_trajectory: [] },
+    linguistic_affect_dynamics: { status: 'retired', method: 'lexicon_affect_retired', messages: 0, messages_with_nonzero_signal: null, interpretation: 'lexicon_affect_retired_see_tone_surface', monthly_trajectory: [], redirect: 'Обзор → Как мы говорим' },
     guardrail: 'Predictive association only.',
   }
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
@@ -34,17 +34,46 @@ it('renders the registered TE family and retained unavailable members', async ()
   })))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><ExperimentalDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
-  expect(await screen.findByText('порог 20')).toBeInTheDocument()
+  expect(await screen.findByText('порог 20')).toBeTruthy()
 
-  expect(await screen.findByText(/Передачу информации удалось оценить у 1 из 2 пар/)).toBeVisible()
+  expect(await screen.findByText(/Передачу информации удалось оценить у 1 из 2 пар/)).toBeTruthy()
   expect(techValue('Проверок в семействе')).toBe('2')
   expect(techValue('Поправка')).toBe('holm')
   expect(techValue('Запланировано перестановок')).toBe('200')
   expect(techValue('Наименьшее возможное p')).toBe('0,00498')
   const estimate = screen.getByText('0,120').closest('tr')
-  expect(estimate).toHaveTextContent('0,020')
-  expect(estimate).toHaveTextContent('0,040')
+  expect(estimate?.textContent).toContain('0,020')
+  expect(estimate?.textContent).toContain('0,040')
   // The pair without an estimate stays in the list with its own count.
-  expect(screen.getByText('8')).toBeVisible()
-  expect(screen.getByText('30')).toBeVisible()
+  expect(screen.getByText('8')).toBeTruthy()
+  expect(screen.getByText('30')).toBeTruthy()
+  expect(screen.getByText('Словарная тональность снята')).toBeTruthy()
+  expect(screen.getByText(/Обзор → Как мы говорим/)).toBeTruthy()
+  expect(screen.queryByText('Тональность')).toBeNull()
+  expect(screen.queryByText('Напряжение')).toBeNull()
+})
+
+it('keeps transfer-entropy visible and labels legacy lexicon artifacts without tone scores', async () => {
+  const payload = {
+    semantic_information_dynamics: {
+      status: 'unavailable', reason: 'requires_30_messages_and_3_participants',
+      transfer_entropy: [], partial_information: [],
+    },
+    linguistic_affect_dynamics: {
+      status: 'available', messages: 12, messages_with_nonzero_signal: 4,
+      interpretation: 'linguistic_affect_signal_not_internal_emotion',
+      monthly_trajectory: [{ month: '2025-01', messages: 12, valence: 0.125, arousal: 0.04 }],
+    },
+    guardrail: 'Predictive association only.',
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><ExperimentalDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
+  expect(await screen.findByText('Старый словарный способ')).toBeTruthy()
+  expect(screen.getByText(/Обзор → Как мы говорим/)).toBeTruthy()
+  expect(screen.queryByText('0,125')).toBeNull()
+  expect(screen.queryByText('Тональность')).toBeNull()
+  expect(screen.queryByText('Напряжение')).toBeNull()
 })

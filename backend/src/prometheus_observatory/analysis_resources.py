@@ -151,6 +151,41 @@ PROFILES: dict[str, ResourceProfile] = {
     ),
 }
 
+_TONE_STREAMING_PROFILE = ResourceProfile(
+    execution_class=ExecutionClass.STREAMING,
+    peak_memory_strategy=(
+        "On-demand tone facts and derived tone artifacts scan frozen-snapshot scalar tuples "
+        "with composite corpus/snapshot ownership; 1M–2M archives degrade to partial/bounded "
+        "and keep the previous done watermark."
+    ),
+    output_rows_per_input_estimate=2,
+    bounded_state={
+        "tone_batch_messages": 2_000,
+        "degrade_at_messages": 1_000_000,
+        "hard_cap_messages": 2_000_000,
+    },
+)
+for _tone_run_type in (
+    "tone-foundation",
+    "tone-census",
+    "tone-signs",
+    "tone-phrases",
+    "tone-arcs",
+    "tone-follow-ups",
+    "tone-change",
+    "tone-reactions",
+    "tone-lsm",
+    "tone-lifecycle",
+    "tone-voices",
+    "tone-frames",
+    "tone-chills",
+    "tone-shapes",
+    "tone-shifts",
+    "tone-stickers",
+    "tone-cascades",
+):
+    PROFILES[_tone_run_type] = _TONE_STREAMING_PROFILE
+
 
 class AnalysisResourceService:
     def __init__(self, session: Session, settings: Settings | None = None) -> None:

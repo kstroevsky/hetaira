@@ -972,6 +972,7 @@ def capability_inventory() -> CapabilityInventory:
             implementation_evidence=[
                 "execution_provenance.py",
                 "replay.py",
+                "tone/compute.py",
                 "models.py",
                 "alembic/versions/d5e6f7a8b9c0_add_execution_environment_provenance.py",
                 "alembic/versions/a1b2c3d4e5f7_add_execution_attempt_replay_outputs.py",
@@ -1261,7 +1262,7 @@ def capability_inventory() -> CapabilityInventory:
                 "hypothesis_families.py",
                 "statistical_synthesis.py@0.7.0",
                 "network_sequence.py@0.10.0",
-                "experimental_dynamics.py@0.3.0",
+                "experimental_dynamics.py@0.5.0",
                 "semantic_state.py@0.11.0",
                 "observatory.py@1.6.0",
                 "StatisticalSynthesisWorkbench.tsx",
@@ -1373,6 +1374,7 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "analysis_resources.py",
+                "tone/compute.py",
                 "snapshot_scan.py",
                 "linguistic_analysis.py",
                 "conversation_graph.py",
@@ -1386,6 +1388,7 @@ def capability_inventory() -> CapabilityInventory:
             implementation_commit="58283f1",
             tests=[
                 "test_analysis_resources.py",
+                "test_tone_compute.py",
                 "test_snapshot_scan.py",
                 "test_linguistic_analysis.py",
                 "test_conversation_graph.py",
@@ -1398,7 +1401,9 @@ def capability_inventory() -> CapabilityInventory:
             producer="hetaira.analysis-resource-preflight.v1",
             configuration=(
                 "all production AnalysisRun constructors are registry-covered and preflighted; "
-                "STREAMING uses a 2,000-message maximum batch plus bounded history state and "
+                "tone-foundation and tone artifact run types are STREAMING, on-demand, and "
+                "PROVISIONAL; STREAMING uses a 2,000-message maximum batch plus bounded "
+                "history state and "
                 "manifest-bound (conversation_id,resolved_timestamp,message_id) keyset cursors; "
                 "SMALL-N RESEARCH refuses over-cap effective inputs without truncation; no active "
                 "analysis advertises MATRIX; historical clean-commit 1M scale evidence passed for "

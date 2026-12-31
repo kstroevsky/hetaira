@@ -18,6 +18,7 @@ from prometheus_observatory.models import (
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.populations import PopulationManifestService, PopulationMember
+from prometheus_observatory.replay import _extract_numerical_metrics
 
 
 def test_experimental_information_and_affect_keep_epistemic_boundaries(
@@ -137,8 +138,21 @@ def test_experimental_information_and_affect_keep_epistemic_boundaries(
     assert information["partial_information"]
     affect = result["linguistic_affect_dynamics"]
     assert affect["temporal_scope"] == result["temporal_scope"]
-    assert affect["interpretation"] == "linguistic_affect_signal_not_internal_emotion"
-    assert affect["messages_with_nonzero_signal"] == len(messages)
+    assert affect["status"] == "retired"
+    assert affect["method"] == "lexicon_affect_retired"
+    assert affect["interpretation"] == "lexicon_affect_retired_see_tone_surface"
+    assert affect["messages"] == len(messages)
+    assert affect["messages_with_nonzero_signal"] is None
+    assert affect["monthly_trajectory"] == []
+    assert affect["valence"] is None
+    assert affect["arousal"] is None
+    assert affect["redirect"] == "Обзор → Как мы говорим"
+    assert affect["legacy_label"] == "старый словарный способ"
+    assert "transparent_lexicon_rates" not in json.dumps(affect)
+    metrics = _extract_numerical_metrics("experimental-information-affect", result)
+    assert metrics["message_count"] == float(len(messages))
+    assert "mean_affect_valence" not in metrics
+    assert "messages_with_affect_signal" not in metrics
     assert db_session.scalar(
         select(func.count())
         .select_from(Annotation)
@@ -146,7 +160,7 @@ def test_experimental_information_and_affect_keep_epistemic_boundaries(
             Annotation.run_id == artifact.run_id,
             Annotation.kind == "affect_signal",
         )
-    ) == len(messages)
+    ) == 0
 
 
 def test_transfer_entropy_family_retains_pairs_that_fail_transition_guard(

@@ -59,7 +59,67 @@ RECALCULABLE_RUN_ORDER: tuple[str, ...] = (
     "network-sequence-dynamics",
     "statistical-synthesis",
     "experimental-information-affect",
+    "tone-foundation",
+    "tone-census",
+    "tone-signs",
+    "tone-phrases",
+    "tone-arcs",
+    "tone-follow-ups",
+    "tone-change",
+    "tone-reactions",
+    "tone-lsm",
+    "tone-lifecycle",
+    "tone-voices",
+    "tone-frames",
+    "tone-chills",
+    "tone-shapes",
+    "tone-shifts",
+    "tone-stickers",
+    "tone-cascades",
 )
+
+# Literal AnalysisRun constructors keep resource-profile coverage in sync with tone run types.
+# Tone facts stay on-demand; these constructors are never invoked from main.py lifespan.
+_TONE_RUN_TYPE_FOUNDATION = "tone-foundation"
+_TONE_RUN_TYPE_CENSUS = "tone-census"
+_TONE_RUN_TYPE_SIGNS = "tone-signs"
+_TONE_RUN_TYPE_PHRASES = "tone-phrases"
+_TONE_RUN_TYPE_ARCS = "tone-arcs"
+_TONE_RUN_TYPE_FOLLOW_UPS = "tone-follow-ups"
+_TONE_RUN_TYPE_CHANGE = "tone-change"
+_TONE_RUN_TYPE_REACTIONS = "tone-reactions"
+_TONE_RUN_TYPE_LSM = "tone-lsm"
+_TONE_RUN_TYPE_LIFECYCLE = "tone-lifecycle"
+_TONE_RUN_TYPE_VOICES = "tone-voices"
+_TONE_RUN_TYPE_FRAMES = "tone-frames"
+_TONE_RUN_TYPE_CHILLS = "tone-chills"
+_TONE_RUN_TYPE_SHAPES = "tone-shapes"
+_TONE_RUN_TYPE_SHIFTS = "tone-shifts"
+_TONE_RUN_TYPE_STICKERS = "tone-stickers"
+_TONE_RUN_TYPE_CASCADES = "tone-cascades"
+
+
+def _tone_run_type_coverage_anchors() -> tuple[AnalysisRun, ...]:
+    """AST anchors so every registered tone run type has a resource profile."""
+    return (
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_FOUNDATION, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_CENSUS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_SIGNS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_PHRASES, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_ARCS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_FOLLOW_UPS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_CHANGE, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_REACTIONS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_LSM, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_LIFECYCLE, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_VOICES, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_FRAMES, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_CHILLS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_SHAPES, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_SHIFTS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_STICKERS, configuration={}),
+        AnalysisRun(snapshot_id="", run_type=_TONE_RUN_TYPE_CASCADES, configuration={}),
+    )
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -440,6 +500,28 @@ class RecalculationService:
             ExperimentalDynamicsService(self.session).build(
                 corpus_id, snapshot_id=snap_id
             )
+        elif run_type in {
+            "tone-foundation",
+            "tone-census",
+            "tone-signs",
+            "tone-phrases",
+            "tone-arcs",
+            "tone-follow-ups",
+            "tone-change",
+            "tone-reactions",
+            "tone-lsm",
+            "tone-lifecycle",
+            "tone-voices",
+            "tone-frames",
+            "tone-chills",
+            "tone-shapes",
+            "tone-shifts",
+            "tone-stickers",
+            "tone-cascades",
+        }:
+            from .tone.compute import recalculate_tone_run
+
+            recalculate_tone_run(self.session, corpus_id, snap_id, run_type)
         else:
             raise ValueError(f"Unsupported recalculation run_type '{run_type}'")
 
