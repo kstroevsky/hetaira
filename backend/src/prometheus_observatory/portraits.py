@@ -1212,7 +1212,11 @@ class PortraitService:
         links = [link for link in links if included.issuperset(link)]
         shown = sorted(included, key=position.__getitem__)
 
-        texts = self._load_revision_texts({msg_map[mid][1].id for mid in shown})
+        # An excluded person's turn keeps its place on the chart, without their words.
+        hidden = ctx["hidden_message_ids"]
+        texts = self._load_revision_texts(
+            {msg_map[mid][1].id for mid in shown if mid not in hidden}
+        )
         messages = []
         for mid in shown:
             msg, rev, part = msg_map[mid]
