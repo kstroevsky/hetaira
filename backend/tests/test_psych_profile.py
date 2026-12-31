@@ -1,0 +1,1029 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from prometheus_observatory.importers.service import ImportService
+from prometheus_observatory.models import (
+    Base,
+    Corpus,
+    Participant,
+    PersonConsent,
+    PortraitTrial,
+    PsychCapsSignature,
+    PsychDayObservable,
+    PsychDensityParam,
+    PsychDiscourseHit,
+    PsychIpcPair,
+    PsychIpcPerson,
+    PsychLexiconManifest,
+    PsychLlmActCode,
+    PsychLoreTag,
+    PsychPairMeasure,
+    PsychQuestionnaire,
+    PsychRun,
+    PsychTier2Lens,
+    TraitResult,
+)
+from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.person_profiles.psych.caps import (
+    DAYS_IN_FLOOR,
+    DAYS_OUT_FLOOR,
+    PERM_FAST,
+    PERM_SLOW,
+)
+from prometheus_observatory.person_profiles.psych.density import compute_density_rows
+from prometheus_observatory.person_profiles.psych.discourse import SCHEMES
+from prometheus_observatory.person_profiles.psych.ipc import (
+    _person_raw,
+    ipc_population,
+    octant_of,
+    wedge_octants,
+)
+from prometheus_observatory.person_profiles.psych.observables import (
+    code_snapshot,
+    extract_day_observables,
+    live_lexicons,
+    nfc,
+    yo_distinct,
+)
+from prometheus_observatory.person_profiles.psych.questionnaires import (
+    BFI2_FACETS,
+    PVQ_SCALES,
+    PVQRR_SCALES,
+    grant_consent,
+    score_instrument,
+    score_questionnaire,
+    withdraw_consent,
+)
+from prometheus_observatory.person_profiles.psych.relational import FORBIDDEN_ATTACHMENT
+from prometheus_observatory.person_profiles.psych.service import (
+    PsychConflictError,
+    PsychNotFoundError,
+    get_psych_profile,
+    get_psych_settings,
+    llm_endpoint_allowed,
+    run_psych_profile,
+    update_psych_settings,
+)
+from prometheus_observatory.person_profiles.psych.tier2 import TYPE_TOKEN
+from prometheus_observatory.person_profiles.service import (
+    run_profile_f1,
+    update_profile_settings,
+)
+
+
+def _session() -> Session:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    return Session(engine, expire_on_commit=False)
+
+
+def _import_json(
+    session: Session,
+    tmp_path: Path,
+    corpus: Corpus,
+    messages: list[dict],
+    *,
+    chat_id: str = "psych-chat",
+) -> str:
+    store = ContentAddressedStore(tmp_path / f"store_{corpus.id}")
+    payload = {"id": chat_id, "name": "Клуб профилей", "messages": messages}
+    obj = store.put_stream(io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+    result = ImportService(session).import_object(
+        corpus, obj, "export.json", "application/json", "telegram"
+    )
+    session.commit()
+    return result.snapshot_id
+
+
+def _msg(
+    msg_id: int,
+    when: datetime,
+    name: str | None,
+    uid: str | None,
+    text: str,
+    **extra: object,
+) -> dict:
+    row: dict = {
+        "id": msg_id,
+        "type": "message",
+        "date": when.isoformat(),
+        "from": name,
+        "from_id": uid,
+        "text": text,
+    }
+    row.update(extra)
+    return row
+
+
+def _archive(days: int = 12) -> list[dict]:
+    base = datetime(2025, 1, 6, 10, 0, tzinfo=UTC)
+    messages: list[dict] = []
+    msg_id = 1
+    names = [("Анна", "u1"), ("Борис", "u2"), ("Вера", "u3"), ("Глеб", "u4")]
+    for day in range(days):
+        when = base + timedelta(days=day)
+        question_id = msg_id
+        messages.append(
+            _msg(msg_id, when, "Анна", "u1", f"Как проверить шаг {day}? Нужна свобода выбора.")
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(minutes=1),
+                "Борис",
+                "u2",
+                "Спасибо. Сначала смотрим исходный фрагмент и только потом делаем вывод.",
+                reply_to_message_id=question_id,
+            )
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(minutes=2),
+                "Вера",
+                "u3",
+                "Кажется, равенство и забота здесь важны. Я INTJ, если это кому-то интересно.",
+            )
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(minutes=3),
+                "Глеб",
+                "u4",
+                "Борис говорит про справедливость и власть. Пожалуйста, продолжим.",
+            )
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(hours=2),
+                None,
+                None,
+                "Реплика без установленного автора про свободу.",
+            )
+        )
+        msg_id += 1
+        _ = names
+    return messages
+
+
+def _complete_reserved(session: Session, snapshot_id: str) -> None:
+    rows = session.execute(
+        select(PortraitTrial).where(
+            PortraitTrial.snapshot_id == snapshot_id,
+            PortraitTrial.state == "reserved",
+        )
+    ).scalars()
+    for row in rows:
+        row.state = "done"
+    session.flush()
+
+
+def _readable(session: Session, corpus_id: str, snapshot_id: str) -> Participant:
+    reserved = {
+        row[0]
+        for row in session.execute(
+            select(PortraitTrial.participant_id).where(
+                PortraitTrial.snapshot_id == snapshot_id,
+                PortraitTrial.state == "reserved",
+            )
+        ).all()
+    }
+    people = list(
+        session.execute(
+            select(Participant)
+            .where(Participant.corpus_id == corpus_id)
+            .order_by(Participant.id.asc())
+        ).scalars()
+    )
+    for person in people:
+        if person.id not in reserved:
+            return person
+    raise AssertionError("expected a non-reserved participant")
+
+
+def _ready(session: Session, tmp_path: Path, *, days: int = 12) -> tuple[Corpus, str]:
+    corpus = Corpus(name="Псих", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive(days=days))
+    run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    _complete_reserved(session, snapshot_id)
+    session.commit()
+    return corpus, snapshot_id
+
+
+def test_psych_requires_finished_profile_run(tmp_path: Path) -> None:
+    session = _session()
+    corpus = Corpus(name="Рано", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive(days=3))
+    try:
+        run_psych_profile(session, corpus.id, snapshot_id)
+        raise AssertionError("psych run must wait for a finished profile run")
+    except PsychConflictError as exc:
+        assert exc.code == "profile_run_required"
+
+
+def test_yo_and_nfc_are_distinct() -> None:
+    assert nfc("е") != nfc("ё")
+    assert yo_distinct("елка", "ёлка")
+    assert nfc("е\u0308") == "ё" or nfc("ё") == "ё"
+
+
+def test_settings_default_off_and_update(tmp_path: Path) -> None:
+    session = _session()
+    corpus, _snapshot = _ready(session, tmp_path, days=3)
+    settings = get_psych_settings(session, corpus.id)
+    assert settings["tier2_on"] is False
+    assert settings["llm_act_coding_on"] is False
+    assert settings["moral_discourse_others_on"] is False
+    updated = update_psych_settings(session, corpus.id, tier2_on=True)
+    assert updated["tier2_on"] is True
+    assert llm_endpoint_allowed("http://127.0.0.1:11434") is True
+    assert llm_endpoint_allowed("http://example.com:11434") is False
+
+
+def test_run_writes_psi_tables_and_excludes_unresolved(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    payload = run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    assert payload["status"] == "done"
+    run = session.get(PsychRun, payload["id"])
+    assert run is not None
+    assert run.profile_run_id
+    people = {
+        row[0]
+        for row in session.execute(
+            select(Participant.id).where(Participant.corpus_id == corpus.id)
+        ).all()
+    }
+    days = list(
+        session.execute(
+            select(PsychDayObservable).where(PsychDayObservable.run_id == run.id)
+        ).scalars()
+    )
+    assert days
+    assert all(row.participant_id in people for row in days)
+    families = {row.family_id for row in days}
+    for family in (
+        "soc_starts",
+        "cur_questions",
+        "hh_fair",
+        "anx_hedge",
+        "energy_rate",
+    ):
+        assert family in families
+    manifests = list(
+        session.execute(
+            select(PsychLexiconManifest).where(PsychLexiconManifest.corpus_id == corpus.id)
+        ).scalars()
+    )
+    assert manifests
+    live = live_lexicons()
+    for row in manifests:
+        assert len(row.sha256) == 64
+        assert row.item_count > 0
+        blob = json.dumps({"scheme": row.scheme, "sha256": row.sha256})
+        assert "свобода" not in blob
+        assert "Как проверить" not in blob
+        assert row.scheme in live
+        assert row.item_count == len(live[row.scheme])
+    schwartz19 = next(row for row in manifests if row.scheme == "schwartz19")
+    live_stems = sum(len(stems) for stems in SCHEMES["schwartz19"].values())
+    assert schwartz19.item_count == live_stems
+    assert schwartz19.item_count > 12
+
+
+def test_density_has_no_trait_names_or_clock_hours(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    person = _readable(session, corpus.id, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    assert profile["density"]
+    blob = json.dumps(profile["density"], ensure_ascii=False).lower()
+    for token in (
+        "экстраверт",
+        "добросовестн",
+        "hour_histogram",
+        "clock_hour",
+        "peak_hour",
+        "честный",
+        "honest",
+    ):
+        assert token not in blob
+    row = profile["density"][0]
+    for key in (
+        "mu_raw",
+        "mu_eb",
+        "mu_mean",
+        "sigma",
+        "iqr",
+        "skew",
+        "peak_hi",
+        "peak_lo",
+        "low",
+        "high",
+        "days",
+        "cases",
+        "reliability",
+        "shrink_weight",
+        "state",
+        "evidence",
+        "counter",
+    ):
+        assert key in row
+    stored = list(
+        session.execute(
+            select(PsychDensityParam).where(
+                PsychDensityParam.participant_id == person.id
+            )
+        ).scalars()
+    )
+    assert stored
+    assert all(item.tier == 1 for item in stored)
+
+
+def test_caps_bh_and_ipc_wedge(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    caps = list(session.execute(select(PsychCapsSignature)).scalars())
+    assert caps
+    sample = caps[0]
+    assert sample.p_value is not None
+    assert sample.days_in is not None
+    assert sample.half_agree is not None
+    person = _readable(session, corpus.id, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    assert profile["caps"]
+    assert {"p1", "p0", "e", "T", "p_value", "days_in", "days_out", "half_agree"} <= set(
+        profile["caps"][0]
+    )
+    ipc = session.execute(
+        select(PsychIpcPerson).where(PsychIpcPerson.participant_id == person.id)
+    ).scalar_one()
+    assert ipc.wedge_octants is not None
+    if ipc.octant is not None:
+        assert ipc.octant in ipc.wedge_octants or len(ipc.wedge_octants) <= 2
+    pairs = list(
+        session.execute(
+            select(PsychIpcPair).where(PsychIpcPair.participant_id == person.id)
+        ).scalars()
+    )
+    assert pairs
+    assert all(row.participant_id != row.partner_id for row in pairs)
+    wedge = wedge_octants(0.0, 0.1)
+    assert octant_of(0.0) in wedge
+
+
+def test_discourse_hides_moral_about_others_by_default(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    hits = list(session.execute(select(PsychDiscourseHit)).scalars())
+    assert hits
+    for hit in hits:
+        assert hit.span_end > hit.span_start
+        assert hit.scheme in {"schwartz10", "schwartz19", "mfq2", "liberty_talk"}
+    gleb = session.execute(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Глеб"
+        )
+    ).scalar_one()
+    _complete_reserved(session, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, gleb.id)
+    if profile.get("reason") == "reserved":
+        _complete_reserved(session, snapshot_id)
+        profile = get_psych_profile(session, corpus.id, snapshot_id, gleb.id)
+    assert all(hit["source"] != "other" for hit in profile["discourse_hits"])
+    other_hits = [hit for hit in hits if hit.participant_id == gleb.id and hit.source == "other"]
+    if other_hits:
+        hidden_labels = {(hit.scheme, hit.label) for hit in other_hits}
+        self_labels = {
+            (hit.scheme, hit.label)
+            for hit in hits
+            if hit.participant_id == gleb.id and hit.source != "other"
+        }
+        leaked = hidden_labels - self_labels
+        shown = {(row["scheme"], row["label"]) for row in profile["discourse"]}
+        assert leaked.isdisjoint(shown)
+    update_psych_settings(session, corpus.id, moral_discourse_others_on=True)
+    session.commit()
+    # Settings change does not rewrite stored hits; reader uses current flag.
+    opened = get_psych_profile(session, corpus.id, snapshot_id, gleb.id)
+    assert opened["settings"]["moral_discourse_others_on"] is True
+
+
+def test_humour_off_without_tone_and_relational_has_no_attachment(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    payload = run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    assert payload["summary"]["humour_gate"] == "off"
+    person = _readable(session, corpus.id, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    humour = [row for row in profile["density"] if row["family_id"].startswith("hum_")]
+    assert humour
+    assert all(row["state"] in {"off", "little_data"} for row in humour)
+    measures = list(session.execute(select(PsychPairMeasure)).scalars())
+    assert measures
+    names = {row.measure for row in measures}
+    assert names == {
+        "lsm",
+        "latency_asym",
+        "volume_asym",
+        "reassurance",
+        "withdraw",
+        "disclose_recip",
+    }
+    blob = json.dumps(profile["pairs"], ensure_ascii=False).lower()
+    for banned in FORBIDDEN_ATTACHMENT:
+        assert banned not in blob
+    assert "типом привязанности" in profile["pairs"][0]["caveat"]
+
+
+def test_tier2_default_off_then_on_without_type_codes(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path)
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    assert list(session.execute(select(PsychTier2Lens)).scalars()) == []
+    person = _readable(session, corpus.id, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, person.id)
+    assert profile["tier2"] == []
+    lore = list(session.execute(select(PsychLoreTag)).scalars())
+    assert lore
+    assert all(row.attribution in {"self_disclosed", "peer_attributed"} for row in lore)
+    update_psych_settings(session, corpus.id, tier2_on=True)
+    session.commit()
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    lenses = list(session.execute(select(PsychTier2Lens)).scalars())
+    assert lenses
+    for row in lenses:
+        blob = json.dumps(row.payload, ensure_ascii=False)
+        assert TYPE_TOKEN.search(blob) is None
+        assert "quadra" not in blob.lower()
+        assert row.entropy is not None
+        assert row.entropy_norm is not None
+        assert row.badge in {"experimental", "low_contrast"}
+        if row.lens == "socionics_dich":
+            assert "dichotomies" in (row.payload or {})
+            assert "quadra" not in (row.payload or {})
+
+
+def test_consent_withdraw_and_questionnaire_scoring(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=3)
+    person = session.execute(
+        select(Participant).where(Participant.corpus_id == corpus.id)
+    ).scalars().first()
+    assert person is not None
+    consent = grant_consent(session, corpus.id, person.id)
+    session.commit()
+    bfi = score_questionnaire(
+        session, corpus.id, person.id, consent["id"], "bfi2_ru", [3] * 60
+    )
+    ipip = score_questionnaire(
+        session, corpus.id, person.id, consent["id"], "ipip50_ru", [4] * 50
+    )
+    session.commit()
+    assert bfi["alpha_used"] > 0
+    assert bfi["bands"]
+    assert set(BFI2_FACETS) <= set(bfi["scores"])
+    assert ipip["scores"]["extraversion"] > 0
+    stored = list(session.execute(select(PsychQuestionnaire)).scalars())
+    traits = list(session.execute(select(TraitResult)).scalars())
+    assert stored and traits
+    withdraw_consent(session, corpus.id, person.id, consent["id"])
+    session.commit()
+    assert list(session.execute(select(PsychQuestionnaire)).scalars()) == []
+    assert list(session.execute(select(TraitResult)).scalars()) == []
+    leftover = session.get(PersonConsent, consent["id"])
+    assert leftover is not None and leftover.withdrawn_at is not None
+    _ = snapshot_id
+
+
+def test_profile_off_and_cross_corpus_isolation(tmp_path: Path) -> None:
+    session = _session()
+    first, snap_a = _ready(session, tmp_path, days=4)
+    second = Corpus(name="Другой", language="ru")
+    session.add(second)
+    session.commit()
+    snap_b = _import_json(session, tmp_path, second, _archive(days=4), chat_id="other")
+    run_profile_f1(session, second.id, snap_b)
+    session.commit()
+    _complete_reserved(session, snap_b)
+    run_psych_profile(session, first.id, snap_a)
+    run_psych_profile(session, second.id, snap_b)
+    session.commit()
+    person = _readable(session, first.id, snap_a)
+    update_profile_settings(session, first.id, person.id, profile_off=True)
+    session.commit()
+    hidden = get_psych_profile(session, first.id, snap_a, person.id)
+    assert hidden["reason"] == "profile_off"
+    assert hidden["density"] == []
+    foreign = session.execute(
+        select(Participant).where(Participant.corpus_id == second.id)
+    ).scalars().first()
+    assert foreign is not None
+    try:
+        get_psych_profile(session, first.id, snap_a, foreign.id)
+        raise AssertionError("foreign participant must 404")
+    except PsychNotFoundError:
+        pass
+    runs_a = list(
+        session.execute(select(PsychRun).where(PsychRun.corpus_id == first.id)).scalars()
+    )
+    runs_b = list(
+        session.execute(select(PsychRun).where(PsychRun.corpus_id == second.id)).scalars()
+    )
+    assert runs_a and runs_b
+    assert {row.snapshot_id for row in runs_a} == {snap_a}
+
+
+def _hashseed_digest(tmp_path: Path, seed: str) -> str:
+    env = os.environ.copy()
+    env["PYTHONHASHSEED"] = seed
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    work = tmp_path / f"seed_{seed}"
+    work.mkdir()
+    script_path = work / "run_seed.py"
+    script_path.write_text(
+        "\n".join(
+            [
+                "import io, json, sys",
+                "from datetime import UTC, datetime, timedelta",
+                "from pathlib import Path",
+                "from sqlalchemy import create_engine, select",
+                "from sqlalchemy.orm import Session",
+                "from prometheus_observatory.importers.service import ImportService",
+                "from prometheus_observatory.models import (",
+                "    Base, Corpus, Participant, PortraitTrial,",
+                ")",
+                "from prometheus_observatory.object_store import ContentAddressedStore",
+                "from prometheus_observatory.person_profiles.psych.service import (",
+                "    get_psych_profile, run_psych_profile,",
+                ")",
+                "from prometheus_observatory.person_profiles.service import run_profile_f1",
+                "root = Path(sys.argv[1])",
+                "engine = create_engine(f'sqlite:///{root / \"db.sqlite\"}')",
+                "Base.metadata.create_all(engine)",
+                "session = Session(engine, expire_on_commit=False)",
+                "corpus = Corpus(name='Псих', language='ru')",
+                "session.add(corpus)",
+                "session.commit()",
+                "base = datetime(2025, 1, 6, 10, 0, tzinfo=UTC)",
+                "messages = []",
+                "msg_id = 1",
+                "for day in range(6):",
+                "    when = base + timedelta(days=day)",
+                "    qid = msg_id",
+                "    messages.append({",
+                "        'id': msg_id, 'type': 'message', 'date': when.isoformat(),",
+                "        'from': 'Анна', 'from_id': 'u1',",
+                "        'text': f'Как проверить шаг {day}? Нужна свобода выбора.',",
+                "    })",
+                "    msg_id += 1",
+                "    messages.append({",
+                "        'id': msg_id, 'type': 'message',",
+                "        'date': (when + timedelta(minutes=1)).isoformat(),",
+                "        'from': 'Борис', 'from_id': 'u2',",
+                "        'text': 'Спасибо. Сначала смотрим исходный фрагмент.',",
+                "        'reply_to_message_id': qid,",
+                "    })",
+                "    msg_id += 1",
+                "store = ContentAddressedStore(root / 'store')",
+                "payload = {'id': 'psych-chat', 'name': 'Клуб', 'messages': messages}",
+                "raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')",
+                "obj = store.put_stream(io.BytesIO(raw))",
+                "imported = ImportService(session).import_object(",
+                "    corpus, obj, 'export.json', 'application/json', 'telegram'",
+                ")",
+                "snapshot_id = imported.snapshot_id",
+                "session.commit()",
+                "run_profile_f1(session, corpus.id, snapshot_id)",
+                "session.commit()",
+                "rows = session.execute(",
+                "    select(PortraitTrial).where(",
+                "        PortraitTrial.snapshot_id == snapshot_id,",
+                "        PortraitTrial.state == 'reserved',",
+                "    )",
+                ").scalars()",
+                "for row in rows:",
+                "    row.state = 'done'",
+                "session.commit()",
+                "run_psych_profile(session, corpus.id, snapshot_id)",
+                "session.commit()",
+                "person = session.execute(",
+                "    select(Participant).where(",
+                "        Participant.corpus_id == corpus.id,",
+                "        Participant.display_name == 'Анна',",
+                "    )",
+                ").scalar_one()",
+                "profile = get_psych_profile(session, corpus.id, snapshot_id, person.id)",
+                "density = []",
+                "for row in profile['density']:",
+                "    item = dict(row)",
+                "    item.pop('evidence', None)",
+                "    item.pop('counter', None)",
+                "    density.append(item)",
+                "caps = []",
+                "for row in profile['caps']:",
+                "    item = dict(row)",
+                "    item.pop('situation_key', None)",
+                "    caps.append(item)",
+                "caps.sort(key=lambda row: (",
+                "    row['act_id'], row['situation_kind'], row['days_in'],",
+                "    row['days_out'], str(row['p0']), str(row['p1']), str(row['p_value']),",
+                "))",
+                "print(json.dumps({",
+                "    'density': density,",
+                "    'ipc': profile['ipc'],",
+                "    'caps': caps,",
+                "}, sort_keys=True, default=str))",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [sys.executable, str(script_path), str(work)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return completed.stdout.strip()
+
+
+def test_pythonhashseed_determinism(tmp_path: Path) -> None:
+    first = _hashseed_digest(tmp_path, "1")
+    second = _hashseed_digest(tmp_path, "2")
+    assert first
+    assert first == second
+
+
+def test_density_eb_shrinks_toward_group() -> None:
+    class Turn:
+        def __init__(self) -> None:
+            self.participant_id = "p"
+            self.message_id = "m"
+            self.revision_id = "r"
+            self.day = 1
+            self.sent_at = datetime(2025, 1, 1, tzinfo=UTC)
+            self.word_count = 4
+            self.is_question = False
+            self.acts = frozenset()
+
+    class Coding:
+        by_person = {"a": [Turn()], "b": [Turn()]}
+        turns = []
+
+    rows = []
+    for person, even_k, odd_k in (("a", 1, 3), ("b", 7, 9)):
+        for day in range(20):
+            k = even_k if day % 2 == 0 else odd_k
+            rows.append(
+                {
+                    "participant_id": person,
+                    "family_id": "cur_questions",
+                    "day": day,
+                    "k": k,
+                    "n": 10,
+                    "n_unresolved": 0,
+                    "value": k / 10,
+                }
+            )
+    out = compute_density_rows(Coding(), rows, run_id="run")  # type: ignore[arg-type]
+    by_person = {
+        row["participant_id"]: row for row in out if row["family_id"] == "cur_questions"
+    }
+    assert by_person["a"]["mu_raw"] is not None
+    assert by_person["a"]["mu_eb"] is not None
+    group = (by_person["a"]["mu_raw"] + by_person["b"]["mu_raw"]) / 2.0
+    assert abs(by_person["a"]["mu_eb"] - group) < abs(by_person["a"]["mu_raw"] - group)
+
+
+def test_caps_floors_and_perm_budget() -> None:
+    assert DAYS_IN_FLOOR == 30
+    assert DAYS_OUT_FLOOR == 60
+    assert PERM_FAST == 600
+    assert PERM_SLOW == 20_000
+
+
+def test_circular_wedge_wraps_across_pi() -> None:
+    wrap = wedge_octants(3.0, -3.0)
+    linear = wedge_octants(-3.0, 3.0)
+    assert wrap
+    assert octant_of(3.0) in wrap or octant_of(-3.0) in wrap
+    assert len(wrap) <= 3
+    assert len(linear) >= len(wrap)
+
+
+def test_questionnaire_published_keys() -> None:
+    odd_high = [5 if i % 2 else 1 for i in range(1, 61)]
+    bfi = score_instrument("bfi2_ru", odd_high)
+    assert set(BFI2_FACETS) <= set(bfi["scores"])
+    domain_scores = [
+        bfi["scores"][name]
+        for name in (
+            "extraversion",
+            "agreeableness",
+            "conscientiousness",
+            "negative_emotionality",
+            "open_mindedness",
+        )
+    ]
+    assert len(set(domain_scores)) > 1
+    hex60 = score_instrument("hexaco_ru", [3] * 60)
+    hex100 = score_instrument("hexaco_ru", [4] * 100)
+    assert "honesty_humility" in hex60["scores"]
+    assert "sincerity" in hex60["scores"]
+    assert "altruism" in hex100["scores"]
+    assert "modesty" in hex100["scores"]
+    baseline = [3] * 100
+    raised = [3] * 100
+    raised[92] = 5
+    before = score_instrument("hexaco_ru", baseline)
+    after = score_instrument("hexaco_ru", raised)
+    assert after["scores"]["patience"] < before["scores"]["patience"]
+    assert after["scores"]["agreeableness"] < before["scores"]["agreeableness"]
+    pvq = score_instrument("pvq_ru", [4] * 40)
+    pvqrr = score_instrument("pvqrr_ru", [5] * 57)
+    assert set(pvq["scores"]) == set(PVQ_SCALES)
+    assert set(pvqrr["scores"]) == set(PVQRR_SCALES)
+    assert len(pvqrr["scores"]) == 19
+    assert set(pvqrr["scores"]) != set(pvq["scores"])
+
+
+def _archive_help_and_ignore() -> list[dict]:
+    base = datetime(2025, 1, 6, 10, 0, tzinfo=UTC)
+    messages: list[dict] = []
+    msg_id = 1
+    for day in range(4):
+        when = base + timedelta(days=day)
+        help_id = msg_id
+        messages.append(
+            _msg(msg_id, when, "Анна", "u1", "Подскажите, кто знает ответ?")
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(minutes=1),
+                "Борис",
+                "u2",
+                "Помогите пожалуйста с этим шагом.",
+                reply_to_message_id=help_id,
+            )
+        )
+        msg_id += 1
+        messages.append(
+            _msg(
+                msg_id,
+                when + timedelta(minutes=2),
+                "Вера",
+                "u3",
+                "Анна, я отвечу на твой вопрос позже.",
+                reply_to_message_id=help_id,
+            )
+        )
+        msg_id += 1
+        messages.append(
+            _msg(msg_id, when + timedelta(minutes=3), "Глеб", "u4", "Обычная реплика без вопроса.")
+        )
+        msg_id += 1
+    return messages
+
+
+def test_comp_help_and_ignores_direct_address(tmp_path: Path) -> None:
+    session = _session()
+    corpus = Corpus(name="Помощь", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive_help_and_ignore())
+    run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    coding = code_snapshot(session, corpus.id, snapshot_id)
+    people = {
+        row.display_name: row.id
+        for row in session.execute(
+            select(Participant).where(Participant.corpus_id == corpus.id)
+        ).scalars()
+    }
+    anna = people["Анна"]
+    boris = people["Борис"]
+    gleb = people["Глеб"]
+    rows = extract_day_observables(coding)
+    anna_help = [
+        row
+        for row in rows
+        if row["participant_id"] == anna and row["family_id"] == "comp_help"
+    ]
+    gleb_help = [
+        row
+        for row in rows
+        if row["participant_id"] == gleb and row["family_id"] == "comp_help"
+    ]
+    assert anna_help
+    assert all(row["n"] == 0 for row in gleb_help)
+    raw = _person_raw(coding)
+    assert raw[anna]["ignores_direct_address"] > 0.0
+    assert raw[boris]["ignores_direct_address"] >= 0.0
+
+
+class _LoopbackCoder:
+    base_url = "http://127.0.0.1:9"
+    model = "loopback-test"
+
+    def generate_structured(self, task, bundle, output_schema, policy):
+        codes = []
+        for item in bundle.items:
+            codes.append(
+                {
+                    "message_id": item.evidence_id,
+                    "span_start": 0,
+                    "span_end": min(4, len(item.text)),
+                    "act_id": "warm_reply",
+                    "label": "warm",
+                    "abstain": False,
+                }
+            )
+
+        class Result:
+            value = {"codes": codes}
+
+        _ = (task, output_schema, policy)
+        return Result()
+
+
+def test_llm_act_coding_requires_loopback_client(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=3)
+    update_psych_settings(session, corpus.id, llm_act_coding_on=True)
+    session.commit()
+    bare = run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    run = session.get(PsychRun, bare["id"])
+    assert run is not None
+    assert run.llm_model_id is None
+    assert list(session.execute(select(PsychLlmActCode)).scalars()) == []
+    coded = run_psych_profile(
+        session,
+        corpus.id,
+        snapshot_id,
+        llm_base_url="http://127.0.0.1:9",
+        llm_client=_LoopbackCoder(),
+    )
+    session.commit()
+    coded_run = session.get(PsychRun, coded["id"])
+    assert coded_run is not None
+    rows = list(session.execute(select(PsychLlmActCode)).scalars())
+    assert rows
+    assert coded_run.llm_model_id == "loopback-test"
+    assert {row.pass_index for row in rows} == {0, 1, 2}
+
+
+def _archive_shown(days: int = 96) -> list[dict]:
+    base = datetime(2025, 1, 6, 10, 0, tzinfo=UTC)
+    names = [
+        ("Анна", "u1"),
+        ("Борис", "u2"),
+        ("Вера", "u3"),
+        ("Глеб", "u4"),
+        ("Дина", "u5"),
+        ("Егор", "u6"),
+        ("Жанна", "u7"),
+        ("Илья", "u8"),
+    ]
+    messages: list[dict] = []
+    msg_id = 1
+    for day in range(days):
+        when = base + timedelta(days=day)
+        if day < 36:
+            question_id = msg_id
+            messages.append(_msg(msg_id, when, "Борис", "u2", f"Как проверить шаг {day}?"))
+            msg_id += 1
+            messages.append(
+                _msg(
+                    msg_id,
+                    when + timedelta(minutes=1),
+                    "Анна",
+                    "u1",
+                    "Понимаю, сначала смотрим исходный фрагмент.",
+                    reply_to_message_id=question_id,
+                )
+            )
+            msg_id += 1
+        else:
+            messages.append(
+                _msg(msg_id, when, "Анна", "u1", "Обычная спокойная реплика без вопроса сегодня.")
+            )
+            msg_id += 1
+            messages.append(
+                _msg(
+                    msg_id,
+                    when + timedelta(minutes=1),
+                    "Борис",
+                    "u2",
+                    "Спасибо, продолжим спокойно.",
+                    reply_to_message_id=msg_id - 1,
+                )
+            )
+            msg_id += 1
+        for index, (name, uid) in enumerate(names[2:], start=2):
+            text = "Спасибо." if index % 2 == 0 else "Кажется, можно продолжить."
+            extra = 2 if index == 2 else 1
+            for copy in range(extra):
+                messages.append(
+                    _msg(
+                        msg_id,
+                        when + timedelta(minutes=3 + index + copy),
+                        name,
+                        uid,
+                        text,
+                    )
+                )
+                msg_id += 1
+    return messages
+
+
+def test_shown_density_caps_ipc_paths(tmp_path: Path) -> None:
+    session = _session()
+    corpus = Corpus(name="Длинный", language="ru")
+    session.add(corpus)
+    session.commit()
+    snapshot_id = _import_json(session, tmp_path, corpus, _archive_shown())
+    run_profile_f1(session, corpus.id, snapshot_id)
+    session.commit()
+    _complete_reserved(session, snapshot_id)
+    session.commit()
+    run_psych_profile(session, corpus.id, snapshot_id)
+    session.commit()
+    anna = session.execute(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    ).scalar_one()
+    _complete_reserved(session, snapshot_id)
+    profile = get_psych_profile(session, corpus.id, snapshot_id, anna.id)
+    if profile.get("reason") == "reserved":
+        _complete_reserved(session, snapshot_id)
+        profile = get_psych_profile(session, corpus.id, snapshot_id, anna.id)
+    assert any(row["state"] == "shown" for row in profile["density"])
+    caps = list(
+        session.execute(
+            select(PsychCapsSignature).where(PsychCapsSignature.participant_id == anna.id)
+        ).scalars()
+    )
+    assert any(row.days_in >= 30 and row.days_out >= 60 for row in caps)
+    assert any(row.state == "shown" for row in caps)
+    ipc = session.execute(
+        select(PsychIpcPerson).where(PsychIpcPerson.participant_id == anna.id)
+    ).scalar_one()
+    assert ipc.days >= 20
+    assert ipc.state == "shown"
+    pairs = list(
+        session.execute(
+            select(PsychIpcPair).where(
+                PsychIpcPair.participant_id == anna.id, PsychIpcPair.state == "shown"
+            )
+        ).scalars()
+    )
+    assert pairs
+    assert any(
+        row.complementarity is not None and row.complementarity != 1.0 for row in pairs
+    ) or any(row.agency != 0.0 or row.communion != 0.0 for row in pairs)
+    coding = code_snapshot(session, corpus.id, snapshot_id)
+    raw = _person_raw(coding)
+    population = ipc_population(raw)
+    assert len(population) >= 8
+    assert any(row.agency != 0.0 or row.communion != 0.0 for row in pairs)
