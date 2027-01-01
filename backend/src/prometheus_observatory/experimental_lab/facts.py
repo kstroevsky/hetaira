@@ -5,10 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
 from typing import Any
 
-import pymorphy3
 from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
@@ -23,6 +21,7 @@ from ..models import (
     SnapshotMessageRevision,
 )
 from ..models_profiles import LabMessageFact
+from ..shared_rules.morphology import get_morph_analyzer
 from ..shared_rules.own_words import activity_day, quietest_hour
 from ..snapshot_facts import OWN_WORDS_COLUMNS
 from ..text import text_hash
@@ -121,9 +120,8 @@ class LabScanRow:
     forwarded: bool
 
 
-@lru_cache(maxsize=1)
-def _morph() -> pymorphy3.MorphAnalyzer:
-    return pymorphy3.MorphAnalyzer()
+def _morph():
+    return get_morph_analyzer()
 
 
 def lemma_of(word: str) -> str:

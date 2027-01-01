@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -15,6 +15,7 @@ from ..models import (
     Message,
     MessageRevision,
     Participant,
+    SnapshotMessageFact,
     SnapshotMessageRevision,
 )
 from ..models_tone import SnapshotToneFact
@@ -38,12 +39,14 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
             Message.id,
             Participant.id,
             Message.sent_at,
-            Message.raw_metadata,
+            Message.raw_metadata["source_sender_name"].as_string(),
             MessageRevision.text,
             SnapshotToneFact.talk_id,
             SnapshotToneFact.activity_day,
             SnapshotToneFact.cues,
             SnapshotToneFact.next_message_id,
+            SnapshotMessageFact.is_forwarded,
+            SnapshotMessageFact.message_id,
             *OWN_WORDS_COLUMNS,
         )
         .select_from(SnapshotMessageRevision)
@@ -61,6 +64,14 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
             & (SnapshotToneFact.snapshot_id == snapshot_id)
             & (SnapshotToneFact.corpus_id == corpus_id),
         )
+        .outerjoin(
+            SnapshotMessageFact,
+            and_(
+                SnapshotMessageFact.snapshot_id == snapshot_id,
+                SnapshotMessageFact.message_id == Message.id,
+                SnapshotMessageFact.revision_id == SnapshotMessageRevision.revision_id,
+            ),
+        )
         .where(
             SnapshotMessageRevision.snapshot_id == snapshot_id,
             CorpusSnapshot.corpus_id == corpus_id,
@@ -76,24 +87,28 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
             message_id,
             sender_id,
             sent_at,
-            raw_metadata,
+            source_sender_name,
             body,
             talk_id,
             activity_day,
             cues,
             next_message_id,
+            fact_forwarded,
+            fact_message_id,
             forwarded_from,
             forwarded_from_id,
             spans,
             spans_of,
         ) = item
         forwarded = bool(forwarded_from or forwarded_from_id)
+        if fact_message_id is not None:
+            forwarded = bool(fact_forwarded or forwarded)
         if not isinstance(spans, list) or spans_of != text_hash(body or ""):
             spans = ()
         own = nfc(own_text(body or "", forwarded=forwarded, spans=spans))
         tokens = split_tokens(own)
         quote_spans = [(token.start, token.end) for token in tokens if token.kind == "quote"]
-        source_name = str((raw_metadata or {}).get("source_sender_name") or "").casefold()
+        source_name = str(source_sender_name or "").casefold()
         source_parts = {part for part in source_name.split() if part}
         lemmas = []
         for token in word_tokens(tokens):
@@ -121,7 +136,7 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
                 "cues": int(cues or 0),
                 "next_message_id": next_message_id,
                 "forwarded": forwarded,
-                "source_sender_name": (raw_metadata or {}).get("source_sender_name"),
+                "source_sender_name": source_sender_name,
             }
         )
     return output

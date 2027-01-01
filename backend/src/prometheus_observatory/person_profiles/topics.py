@@ -29,6 +29,7 @@ from ..models import (
     new_id,
 )
 from ..person_rules.harmless import is_harmless
+from ..shared_rules.morphology import get_morph_analyzer
 from .gate import PersonActivity, comparison_group
 from .message_facts import own_words_of
 from .scan import ArchiveScan, ScanRow, as_utc
@@ -90,10 +91,12 @@ def corpus_name_tokens(session: Session, corpus_id: str) -> set[str]:
     return names
 
 
-def _has_name_tag(token: str) -> bool:
-    from ..mcp_observatory.grounding import _get_morph
+def _morph():
+    return get_morph_analyzer()
 
-    for parsed in _get_morph().parse(token):
+
+def _has_name_tag(token: str) -> bool:
+    for parsed in _morph().parse(token):
         tag = str(parsed.tag)
         if any(marker in tag for marker in _NAME_TAGS):
             return True

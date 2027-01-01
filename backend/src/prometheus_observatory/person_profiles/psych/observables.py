@@ -11,13 +11,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-import pymorphy3
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from chat_rules.questions import HELP, URL, is_question
 
 from ...models import PersonMessageFact, PsychDayObservable, PsychLexiconManifest, new_id, now_utc
+from ...shared_rules.morphology import get_morph_analyzer
 from ...shared_rules.own_words import activity_day, own_text, quietest_hour
 from ..gate import KIND_STARTED_TALK, KIND_THANKS
 from ..message_facts import own_words_of, talk_ids_for
@@ -47,7 +47,6 @@ HH_FAMILIES = ("hh_credit", "hh_fair", "hh_boast", "hh_exploit")
 OFF_FAMILIES = ("anx_depress", "open_aesthetic")
 DENSITY_FAMILIES = BFI2_FAMILIES + HH_FAMILIES
 
-_MORPH: pymorphy3.MorphAnalyzer | None = None
 _WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+", re.UNICODE)
 _THANKS = re.compile(r"\b(спасибо|благодар\w*|thanks|thank you)\b", re.IGNORECASE)
 _HEDGE = re.compile(
@@ -130,11 +129,8 @@ def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
-def morph() -> pymorphy3.MorphAnalyzer:
-    global _MORPH
-    if _MORPH is None:
-        _MORPH = pymorphy3.MorphAnalyzer()
-    return _MORPH
+def morph():
+    return get_morph_analyzer()
 
 
 def lemmas_of(text: str) -> tuple[str, ...]:

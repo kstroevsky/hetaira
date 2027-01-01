@@ -48,6 +48,8 @@ from .facts import (
     _place,
     _target_present_ids,
     build_tone_facts,
+    bulk_insert_rows,
+    orm_row_dict,
 )
 from .phrases import catchphrases, lexical_lifecycle, rituals, stories
 from .reactions import community_reaction_cards
@@ -672,6 +674,8 @@ def _write_tone_facts_for_messages(
         )
     )
     written = 0
+    fact_rows: list[dict[str, Any]] = []
+    sign_rows: list[dict[str, Any]] = []
     for row in rows:
         if row.message_id not in message_ids:
             continue
@@ -751,7 +755,7 @@ def _write_tone_facts_for_messages(
                 deadpan_candidate=result.deadpan_candidate,
                 target_present=row.message_id in targets,
             )
-        session.add(fact)
+        fact_rows.append(orm_row_dict(fact))
         written += 1
         if row.forwarded or not row.own:
             continue
@@ -763,22 +767,26 @@ def _write_tone_facts_for_messages(
             key = token.key[:120]
             ordinal = ordinals[key]
             ordinals[key] += 1
-            session.add(
-                SnapshotSignUse(
-                    snapshot_id=snapshot_id,
-                    message_id=row.message_id,
-                    sign_key=key,
-                    ordinal=ordinal,
-                    corpus_id=corpus_id,
-                    revision_id=row.revision_id,
-                    sign_kind=sign_kind,
-                    place=_place(token.start, len(row.own)),
-                    run_length=max(1, token.end - token.start),
-                    start_codepoint=token.start,
-                    end_codepoint=token.end,
-                    sign_version=SIGN_VERSION,
+            sign_rows.append(
+                orm_row_dict(
+                    SnapshotSignUse(
+                        snapshot_id=snapshot_id,
+                        message_id=row.message_id,
+                        sign_key=key,
+                        ordinal=ordinal,
+                        corpus_id=corpus_id,
+                        revision_id=row.revision_id,
+                        sign_kind=sign_kind,
+                        place=_place(token.start, len(row.own)),
+                        run_length=max(1, token.end - token.start),
+                        start_codepoint=token.start,
+                        end_codepoint=token.end,
+                        sign_version=SIGN_VERSION,
+                    )
                 )
             )
+    bulk_insert_rows(session, SnapshotToneFact, fact_rows)
+    bulk_insert_rows(session, SnapshotSignUse, sign_rows)
     session.flush()
     return written
 
@@ -895,11 +903,13 @@ def _incremental_reuse_or_rebuild(
         )
     )
     reused = 0
+    copied_facts = []
     for row in donor_facts:
-        session.add(_copy_tone_fact(row, snapshot_id))
+        copied_facts.append(orm_row_dict(_copy_tone_fact(row, snapshot_id)))
         reused += 1
-    for row in donor_signs:
-        session.add(_copy_sign_use(row, snapshot_id))
+    copied_signs = [orm_row_dict(_copy_sign_use(row, snapshot_id)) for row in donor_signs]
+    bulk_insert_rows(session, SnapshotToneFact, copied_facts)
+    bulk_insert_rows(session, SnapshotSignUse, copied_signs)
     session.flush()
     written = _write_tone_facts_for_messages(session, corpus_id, snapshot_id, dirty_ids)
     return written, reused, donor_id

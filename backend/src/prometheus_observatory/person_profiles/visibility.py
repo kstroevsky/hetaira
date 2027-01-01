@@ -12,7 +12,6 @@ import unicodedata
 from datetime import datetime
 from typing import Any
 
-import pymorphy3
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,10 +31,10 @@ from ..models import (
     now_utc,
 )
 from ..person_rules.harmless import is_harmless
+from ..shared_rules.morphology import get_morph_analyzer
 from .fact_extract import DOMAINS, PROVENANCE_PEER, PROVENANCE_SELF
 from .fact_reconcile import latest_reviews, reviewed_claim_payload
 
-_MORPH = pymorphy3.MorphAnalyzer()
 _TOKEN = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+", re.UNICODE)
 DEFAULT_READ_STATES = frozenset({"shown", "confirmed"})
 
@@ -204,12 +203,17 @@ def hidden_person_ids(
     return frozenset(hidden)
 
 
+def _morph():
+    return get_morph_analyzer()
+
+
 def _lemmas(text: str) -> str:
     normalized = unicodedata.normalize("NFC", text or "")
     lemmas: list[str] = []
+    analyzer = _morph()
     for match in _TOKEN.finditer(normalized):
         token = match.group(0)
-        parsed = _MORPH.parse(token)
+        parsed = analyzer.parse(token)
         lemmas.append(parsed[0].normal_form if parsed else token)
     return " ".join(lemmas)
 

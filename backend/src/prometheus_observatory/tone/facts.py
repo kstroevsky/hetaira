@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
@@ -46,6 +46,35 @@ AFTER_ARGUE = "спор"
 AFTER_REPAIR = "переспрос"
 AFTER_ORDINARY = "обычный ответ"
 AFTER_NONE = "никто не ответил"
+
+BULK_INSERT_BATCH = 1000
+
+_SIGN_KIND = {
+    "bracket": "bracket",
+    "laugh": "laugh",
+    "emoji": "emoji",
+    "custom_emoji": "custom_emoji",
+    "dot": "dot",
+    "ellipsis": "ellipsis",
+    "elong": "elong",
+    "dimin": "dimin",
+    "codeswitch": "codeswitch",
+    "word": "word",
+    "quote": "echo",
+}
+
+
+def bulk_insert_rows(session: Session, model: type, rows: list[dict[str, Any]]) -> None:
+    """Chunked Core multi-row INSERT. Callers set every column so SQLite and PG18 match."""
+    if not rows:
+        return
+    table = model.__table__
+    for start in range(0, len(rows), BULK_INSERT_BATCH):
+        session.execute(insert(table).values(rows[start : start + BULK_INSERT_BATCH]))
+
+
+def orm_row_dict(row: Any) -> dict[str, Any]:
+    return {column.key: getattr(row, column.key) for column in row.__table__.columns}
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +356,8 @@ def build_tone_facts(session: Session, corpus_id: str, snapshot_id: str) -> int:
     )
 
     written = 0
+    fact_rows: list[dict[str, Any]] = []
+    sign_rows: list[dict[str, Any]] = []
     for row in rows:
         result = cue_of[row.message_id]
         prior_id = previous_in_talk.get(row.message_id)
@@ -404,47 +435,38 @@ def build_tone_facts(session: Session, corpus_id: str, snapshot_id: str) -> int:
                 deadpan_candidate=result.deadpan_candidate,
                 target_present=row.message_id in targets,
             )
-        session.add(fact)
+        fact_rows.append(orm_row_dict(fact))
         written += 1
         if row.forwarded or not row.own:
             continue
         ordinals: dict[str, int] = defaultdict(int)
         for token in tokens_of[row.message_id]:
-            kind = token.kind
-            sign_kind = {
-                "bracket": "bracket",
-                "laugh": "laugh",
-                "emoji": "emoji",
-                "custom_emoji": "custom_emoji",
-                "dot": "dot",
-                "ellipsis": "ellipsis",
-                "elong": "elong",
-                "dimin": "dimin",
-                "codeswitch": "codeswitch",
-                "word": "word",
-                "quote": "echo",
-            }.get(kind)
+            sign_kind = _SIGN_KIND.get(token.kind)
             if sign_kind is None:
                 continue
             key = token.key[:120]
             ordinal = ordinals[key]
             ordinals[key] += 1
-            session.add(
-                SnapshotSignUse(
-                    snapshot_id=snapshot_id,
-                    message_id=row.message_id,
-                    sign_key=key,
-                    ordinal=ordinal,
-                    corpus_id=corpus_id,
-                    revision_id=row.revision_id,
-                    sign_kind=sign_kind,
-                    place=_place(token.start, len(row.own)),
-                    run_length=max(1, token.end - token.start),
-                    start_codepoint=token.start,
-                    end_codepoint=token.end,
-                    sign_version=SIGN_VERSION,
+            sign_rows.append(
+                orm_row_dict(
+                    SnapshotSignUse(
+                        snapshot_id=snapshot_id,
+                        message_id=row.message_id,
+                        sign_key=key,
+                        ordinal=ordinal,
+                        corpus_id=corpus_id,
+                        revision_id=row.revision_id,
+                        sign_kind=sign_kind,
+                        place=_place(token.start, len(row.own)),
+                        run_length=max(1, token.end - token.start),
+                        start_codepoint=token.start,
+                        end_codepoint=token.end,
+                        sign_version=SIGN_VERSION,
+                    )
                 )
             )
+    bulk_insert_rows(session, SnapshotToneFact, fact_rows)
+    bulk_insert_rows(session, SnapshotSignUse, sign_rows)
     session.flush()
     return written
 

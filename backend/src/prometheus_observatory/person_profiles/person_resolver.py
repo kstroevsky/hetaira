@@ -9,6 +9,7 @@ person-level outputs. NFC keeps literal ``е`` distinct from ``ё``.
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
 from collections import defaultdict
@@ -17,7 +18,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pymorphy3
 from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
@@ -37,10 +37,13 @@ from ..models import (
     ProfileDisambiguationQueue,
     ProfileMentionResolution,
     ProfileNilCluster,
+    SnapshotMessageFact,
     SnapshotMessageRevision,
     new_id,
     now_utc,
 )
+from ..shared_rules.morphology import get_morph_analyzer
+from ..snapshot_facts import OWN_WORDS_COLUMNS
 from ..text import text_hash
 from .hypocoristics_ru import (
     AMBIGUOUS_CANDIDATES,
@@ -82,7 +85,6 @@ METHOD_ZERO = "zero"
 METHOD_NIL = "nil_cluster"
 METHOD_HUMAN = "human"
 
-_MORPH = pymorphy3.MorphAnalyzer()
 _HANDLE = re.compile(r"@([A-Za-z0-9_]{3,32})")
 _TOKEN = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+", re.UNICODE)
 _LATIN = re.compile(r"^[A-Za-z]+$")
@@ -183,6 +185,10 @@ _STOP = frozenset(
 )
 _NICKNAME_SEEDS = frozenset({"бро", "рыжий", "рыжая", "босс", "шеф"})
 _MERGE_CUES = ("новый акк", "новый аккаунт", "это я", "я с другого", "сменил акк")
+
+
+def _morph():
+    return get_morph_analyzer()
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -299,7 +305,7 @@ def _known_gender(display: str) -> str | None:
         if source_key not in keys:
             continue
         nomn_hits = []
-        for item in _MORPH.parse(canonical):
+        for item in _morph().parse(canonical):
             tag = item.tag
             if "Name" not in tag or "sing" not in tag or "nomn" not in tag:
                 continue
@@ -424,7 +430,9 @@ def _scan_messages(session: Session, corpus_id: str, snapshot_id: str) -> list[S
             Message.message_type,
             MessageRevision.text,
             MessageRevision.text_hash,
-            Message.raw_metadata,
+            SnapshotMessageFact.reply_to_external_id,
+            SnapshotMessageFact.message_id,
+            *OWN_WORDS_COLUMNS,
         )
         .select_from(SnapshotMessageRevision)
         .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
@@ -440,6 +448,14 @@ def _scan_messages(session: Session, corpus_id: str, snapshot_id: str) -> list[S
         .outerjoin(
             Participant,
             and_(Participant.id == Message.sender_id, Participant.corpus_id == corpus_id),
+        )
+        .outerjoin(
+            SnapshotMessageFact,
+            and_(
+                SnapshotMessageFact.snapshot_id == snapshot_id,
+                SnapshotMessageFact.message_id == Message.id,
+                SnapshotMessageFact.revision_id == SnapshotMessageRevision.revision_id,
+            ),
         )
         .where(
             SnapshotMessageRevision.snapshot_id == snapshot_id,
@@ -462,19 +478,22 @@ def _scan_messages(session: Session, corpus_id: str, snapshot_id: str) -> list[S
         message_type,
         text,
         revision_text_hash,
-        raw_metadata,
+        fact_reply_to,
+        fact_message_id,
+        _forwarded_from,
+        _forwarded_from_id,
+        raw_spans,
+        spans_of,
     ) in session.execute(stmt):
         if message_type == "service":
             continue
         speaker = participant_id if sender_id is not None and participant_id is not None else None
         moment = _as_utc(sent_at)
-        payload = raw_metadata or {}
-        raw_spans = payload.get("spans") if isinstance(payload, dict) else None
-        spans_of = payload.get("spans_of") if isinstance(payload, dict) else None
         pinned_hash = revision_text_hash or text_hash(text or "")
         spans: tuple[dict[str, Any], ...] = ()
         if isinstance(raw_spans, list) and spans_of == pinned_hash:
             spans = tuple(item for item in raw_spans if isinstance(item, dict))
+        resolved_reply = fact_reply_to if fact_message_id is not None else reply_to
         rows.append(
             ScanMessage(
                 message_id=message_id,
@@ -483,7 +502,7 @@ def _scan_messages(session: Session, corpus_id: str, snapshot_id: str) -> list[S
                 revision_id=revision_id,
                 speaker_id=speaker,
                 sent_at=moment,
-                reply_to_external_id=reply_to,
+                reply_to_external_id=resolved_reply,
                 text=text or "",
                 day=int(moment.timestamp() // 86400),
                 spans=spans,
@@ -500,7 +519,7 @@ def _clause_gender_number(text: str, span_end: int) -> tuple[str | None, str | N
         token = match.group(0)
         if lookup_key(token) in {"кто", "что", "ли", "какой", "какая"}:
             break
-        parses = _MORPH.parse(token)
+        parses = _morph().parse(token)
         if not parses:
             continue
         tag = parses[0].tag
@@ -584,7 +603,7 @@ def _looks_like_given_name(surface: str) -> bool:
     key = lookup_key(text)
     if len(text) < 3 or not text[:1].isupper() or key in _STOP or key in _PRONOUNS:
         return False
-    for item in _MORPH.parse(text):
+    for item in _morph().parse(text):
         tag = str(item.tag)
         if "Abbr" in tag or "Init" in tag:
             continue
@@ -725,28 +744,41 @@ def _nil_forced(text: str, mention: MentionSpan) -> str | None:
 
 
 def _recency(member: Member, when: datetime) -> float:
+    times = member.message_times
+    cutoff = bisect.bisect_left(times, when)
     score = 0.0
     tau = RECENCY_TAU.total_seconds()
-    for moment in member.message_times:
-        if moment >= when:
-            continue
+    for moment in times[:cutoff]:
         delta = (when - moment).total_seconds()
         score += math.exp(-delta / tau)
     return score
 
 
-def _co_presence(
-    member: Member, when: datetime, conversation_times: dict[str, list[tuple[datetime, str]]]
-) -> float:
-    window = timedelta(minutes=15)
-    hits = 0
+def _speaker_times(
+    conversation_times: dict[str, list[tuple[datetime, str]]],
+) -> dict[str, list[datetime]]:
+    """Index raw speaker timestamps once per resolve run. Keys stay uncanonicalized."""
+    found: dict[str, list[datetime]] = defaultdict(list)
     for times in conversation_times.values():
         for moment, pid in times:
-            if pid != member.participant_id:
-                continue
-            if abs((when - moment).total_seconds()) <= window.total_seconds() and moment < when:
-                hits += 1
-    return float(hits)
+            found[pid].append(moment)
+    for stamps in found.values():
+        stamps.sort()
+    return found
+
+
+def _co_presence(
+    member: Member,
+    when: datetime,
+    speaker_times: dict[str, list[datetime]],
+) -> float:
+    times = speaker_times.get(member.participant_id, ())
+    if not times:
+        return 0.0
+    window = timedelta(minutes=15)
+    left = bisect.bisect_left(times, when - window)
+    right = bisect.bisect_left(times, when)
+    return float(max(0, right - left))
 
 
 def _dyad(speaker_id: str | None, target_id: str, reply_pairs: dict[tuple[str, str], int]) -> float:
@@ -877,7 +909,7 @@ def _score_universe(
     live_members: list[str],
     members: dict[str, Member],
     nil_id: str | None,
-    conversation_times: dict[str, list[tuple[datetime, str]]],
+    speaker_times: dict[str, list[datetime]],
     reply_pairs: dict[tuple[str, str], int],
     posteriors: dict[tuple[str, str | None, str], float],
     reply_target: str | None,
@@ -894,7 +926,7 @@ def _score_universe(
         )
         recency = recency_raw[pid]
         recency_n = recency / peak_recency if peak_recency > 0 else 0.0
-        copres = math.log1p(_co_presence(members[pid], when, conversation_times))
+        copres = math.log1p(_co_presence(members[pid], when, speaker_times))
         dyad = math.log1p(_dyad(speaker_id, pid, reply_pairs))
         reply_bonus = 2.4 if reply_target == pid else 0.0
         morph = 0.35
@@ -1058,6 +1090,7 @@ def run_person_resolve(
             parent = replies.get((row.conversation_id, row.reply_to_external_id))
             if parent is not None and parent.speaker_id:
                 reply_pairs[(row.speaker_id, parent.speaker_id)] += 1
+    speaker_times = _speaker_times(conversation_times)
 
     stored_posteriors: dict[tuple[str, str | None, str], float] = {}
     for row in session.scalars(
@@ -1234,7 +1267,7 @@ def run_person_resolve(
                 live_members=live,
                 members=members,
                 nil_id=nil_id,
-                conversation_times=conversation_times,
+                speaker_times=speaker_times,
                 reply_pairs=reply_pairs,
                 posteriors=stored_posteriors,
                 reply_target=reply_target,

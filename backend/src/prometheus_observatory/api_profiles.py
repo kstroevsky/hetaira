@@ -6,6 +6,8 @@ module never writes tone tables and never ranks people on default reads.
 
 from __future__ import annotations
 
+import base64
+import json
 import unicodedata
 from datetime import datetime
 from typing import Any
@@ -156,6 +158,57 @@ def _reject_ranking(request: Request) -> None:
     for key in request.query_params:
         if key in FORBIDDEN_RANKING_QUERY:
             raise HTTPException(422, "sort_forbidden")
+
+
+def _encode_cursor(parts: list[str]) -> str:
+    raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str, size: int) -> list[str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, json.JSONDecodeError, UnicodeError) as error:
+        raise HTTPException(422, "invalid_cursor") from error
+    if (
+        not isinstance(payload, list)
+        or len(payload) != size
+        or not all(isinstance(item, str) for item in payload)
+    ):
+        raise HTTPException(422, "invalid_cursor")
+    return payload
+
+
+def _page_after_cursor(
+    items: list[dict[str, Any]],
+    *,
+    keys: tuple[str, ...],
+    cursor: str | None,
+    limit: int | None,
+) -> tuple[list[dict[str, Any]], str | None, bool]:
+    start = 0
+    if cursor is not None:
+        marker = tuple(_decode_cursor(cursor, len(keys)))
+        start = 0
+        found = False
+        for index, item in enumerate(items):
+            current = tuple(str(item[key]) for key in keys)
+            if current > marker:
+                start = index
+                found = True
+                break
+        if not found:
+            start = len(items)
+    sliced = items[start:]
+    if limit is None:
+        return sliced, None, False
+    page = sliced[:limit]
+    has_more = len(sliced) > limit
+    next_cursor = None
+    if has_more and page:
+        next_cursor = _encode_cursor([str(page[-1][key]) for key in keys])
+    return page, next_cursor, has_more
 
 
 def _map_error(error: Exception) -> None:
@@ -1458,6 +1511,8 @@ def list_multiplex_edges(
     request: Request,
     snapshot_id: str = Query(min_length=1, max_length=36),
     participant_id: str | None = Query(default=None, min_length=1, max_length=36),
+    limit: int | None = Query(default=None, ge=1, le=5000),
+    cursor: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _reject_ranking(request)
@@ -1504,7 +1559,19 @@ def list_multiplex_edges(
                     "state": row.state,
                 }
             )
-        return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
+        page, next_cursor, has_more = _page_after_cursor(
+            items,
+            keys=("layer", "src_id", "dst_id", "id"),
+            cursor=cursor,
+            limit=limit,
+        )
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "items": page,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+        }
     except Exception as error:
         _map_error(error)
         raise

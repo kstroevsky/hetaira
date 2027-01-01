@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..shared_rules.morphology import get_morph_analyzer
 from .tokens import Token, nfc, split_tokens, word_tokens
 
 CUE_VERSION = "tone-cues-ru@0.2.0"
@@ -220,9 +221,11 @@ def _content_lemmas(tokens: list[Token]) -> list[str]:
     return [lemma for lemma in _lemmas(tokens) if lemma not in _CONTENT_SKIP and len(lemma) > 1]
 
 
-def _verb_person(surface: str) -> str | None:
-    from .tokens import _morph
+def _morph():
+    return get_morph_analyzer()
 
+
+def _verb_person(surface: str) -> str | None:
     parsed = _morph().parse(surface)
     if not parsed:
         return None

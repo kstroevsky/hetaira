@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -26,6 +26,15 @@ from .voice import load_rows
 CASCADE_WINDOW = timedelta(minutes=10)
 TEXT_WINDOW = timedelta(minutes=5)
 CASCADE_NAMED = 3
+_BULK_INSERT_BATCH = 1000
+
+
+def _bulk_insert(session: Session, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    table = SnapshotReactionCascade.__table__
+    for start in range(0, len(rows), _BULK_INSERT_BATCH):
+        session.execute(insert(table).values(rows[start : start + _BULK_INSERT_BATCH]))
 
 
 def _snapshot_ok(session: Session, corpus_id: str, snapshot_id: str) -> bool:
@@ -190,21 +199,22 @@ def snapshot_reaction_cascades(session: Session, corpus_id: str, snapshot_id: st
             SnapshotReactionCascade.corpus_id == corpus_id,
         )
     )
-    for message_id, payload in records.items():
-        session.add(
-            SnapshotReactionCascade(
-                snapshot_id=snapshot_id,
-                message_id=message_id,
-                corpus_id=corpus_id,
-                revision_id=payload["revision_id"],
-                named_reactions=payload["named_reactions"],
-                cascade=payload["cascade"],
-                reaction_then_text=payload["reaction_then_text"],
-                reaction_then_edit=payload["reaction_then_edit"],
-                reaction_then_self_reply=payload["reaction_then_self_reply"],
-                state=payload["state"],
-            )
-        )
+    cascade_rows = [
+        {
+            "snapshot_id": snapshot_id,
+            "message_id": message_id,
+            "corpus_id": corpus_id,
+            "revision_id": payload["revision_id"],
+            "named_reactions": payload["named_reactions"],
+            "cascade": payload["cascade"],
+            "reaction_then_text": payload["reaction_then_text"],
+            "reaction_then_edit": payload["reaction_then_edit"],
+            "reaction_then_self_reply": payload["reaction_then_self_reply"],
+            "state": payload["state"],
+        }
+        for message_id, payload in records.items()
+    ]
+    _bulk_insert(session, cascade_rows)
     session.flush()
     return len(records)
 

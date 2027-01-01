@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
@@ -41,6 +41,21 @@ from .tokens import nfc, split_tokens, word_tokens
 VERIFIED_ANNOTATION_STATUSES = frozenset(
     {"accepted", "verified", "final", "confirmed", "reviewed"}
 )
+_BULK_INSERT_BATCH = 1000
+
+
+def _bulk_insert(session: Session, model: type, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    table = model.__table__
+    for start in range(0, len(rows), _BULK_INSERT_BATCH):
+        session.execute(insert(table).values(rows[start : start + _BULK_INSERT_BATCH]))
+
+
+def _orm_row_dict(row: Any) -> dict[str, Any]:
+    return {column.key: getattr(row, column.key) for column in row.__table__.columns}
+
+
 VOICE_KINDS = (
     "self",
     "forwarded",
@@ -379,21 +394,25 @@ def snapshot_voice_facts(session: Session, corpus_id: str, snapshot_id: str) -> 
             SnapshotVoiceFact.corpus_id == corpus_id,
         )
     )
+    fact_rows = []
     for row in rows:
         payload = classified[row.message_id]
-        session.add(
-            SnapshotVoiceFact(
-                snapshot_id=snapshot_id,
-                message_id=row.message_id,
-                corpus_id=corpus_id,
-                revision_id=row.revision_id,
-                voice_kind=payload["voice_kind"],
-                voice_basis=payload["voice_basis"],
-                quote_start=payload["quote_start"],
-                quote_end=payload["quote_end"],
-                state=payload["state"],
+        fact_rows.append(
+            _orm_row_dict(
+                SnapshotVoiceFact(
+                    snapshot_id=snapshot_id,
+                    message_id=row.message_id,
+                    corpus_id=corpus_id,
+                    revision_id=row.revision_id,
+                    voice_kind=payload["voice_kind"],
+                    voice_basis=payload["voice_basis"],
+                    quote_start=payload["quote_start"],
+                    quote_end=payload["quote_end"],
+                    state=payload["state"],
+                )
             )
         )
+    _bulk_insert(session, SnapshotVoiceFact, fact_rows)
     session.flush()
     return len(rows)
 
@@ -553,6 +572,7 @@ def snapshot_irony_pairs(session: Session, corpus_id: str, snapshot_id: str) -> 
         )
     )
     written = 0
+    pair_rows: list[dict[str, Any]] = []
     for talk_rows in by_talk.values():
         ordered = sorted(talk_rows, key=lambda item: (item.sent_at, item.message_id))
         for index, first in enumerate(ordered[:-1]):
@@ -595,19 +615,22 @@ def snapshot_irony_pairs(session: Session, corpus_id: str, snapshot_id: str) -> 
                 )
                 owner_collision = first_label in _JOKE and second_label in _LITERAL
             outcome = _repair_outcome(first, second, third, later, facts)
-            session.add(
-                SnapshotIronyPair(
-                    snapshot_id=snapshot_id,
-                    message_id=first.message_id,
-                    next_message_id=second.message_id,
-                    corpus_id=corpus_id,
-                    revision_id=first.revision_id,
-                    candidate=True,
-                    owner_collision=owner_collision,
-                    repair_outcome=outcome,
-                    state="ok",
+            pair_rows.append(
+                _orm_row_dict(
+                    SnapshotIronyPair(
+                        snapshot_id=snapshot_id,
+                        message_id=first.message_id,
+                        next_message_id=second.message_id,
+                        corpus_id=corpus_id,
+                        revision_id=first.revision_id,
+                        candidate=True,
+                        owner_collision=owner_collision,
+                        repair_outcome=outcome,
+                        state="ok",
+                    )
                 )
             )
             written += 1
+    _bulk_insert(session, SnapshotIronyPair, pair_rows)
     session.flush()
     return written

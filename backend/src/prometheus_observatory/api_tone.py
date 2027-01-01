@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -340,6 +342,56 @@ def _map_error(error: Exception) -> HTTPException:
     if isinstance(error, (TypeError, KeyError, OverflowError)):
         return HTTPException(422, "invalid tone request")
     raise error
+
+
+def _encode_cursor(parts: list[str]) -> str:
+    raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str, size: int) -> list[str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, json.JSONDecodeError, UnicodeError) as error:
+        raise HTTPException(422, "invalid_cursor") from error
+    if (
+        not isinstance(payload, list)
+        or len(payload) != size
+        or not all(isinstance(item, str) for item in payload)
+    ):
+        raise HTTPException(422, "invalid_cursor")
+    return payload
+
+
+def _page_after_cursor(
+    items: list[dict[str, Any]],
+    *,
+    keys: tuple[str, ...],
+    cursor: str | None,
+    limit: int | None,
+) -> tuple[list[dict[str, Any]], str | None, bool]:
+    start = 0
+    if cursor is not None:
+        marker = tuple(_decode_cursor(cursor, len(keys)))
+        found = False
+        for index, item in enumerate(items):
+            current = tuple(str(item[key]) for key in keys)
+            if current > marker:
+                start = index
+                found = True
+                break
+        if not found:
+            start = len(items)
+    sliced = items[start:]
+    if limit is None:
+        return sliced, None, False
+    page = sliced[:limit]
+    has_more = len(sliced) > limit
+    next_cursor = None
+    if has_more and page:
+        next_cursor = _encode_cursor([str(page[-1][key]) for key in keys])
+    return page, next_cursor, has_more
 
 
 def _envelope(corpus_id: str, snapshot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1062,6 +1114,8 @@ def tone_irony_pairs(
     corpus_id: str,
     request: Request,
     snapshot_id: str = Query(min_length=1, max_length=36),
+    limit: int | None = Query(default=None, ge=1, le=5000),
+    cursor: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
@@ -1118,15 +1172,23 @@ def tone_irony_pairs(
             }
         )
     total = len(items)
+    page, next_cursor, has_more = _page_after_cursor(
+        items,
+        keys=("message_id", "next_message_id"),
+        cursor=cursor,
+        limit=limit,
+    )
     return _envelope(
         corpus_id,
         snapshot_id,
         {
-            "items": items,
+            "items": page,
             "candidate_count": total,
             "owner_confirmed_count": confirmed,
             "owner_confirmed_rate": (confirmed / total) if total else None,
             "form": "FORM-23",
+            "next_cursor": next_cursor,
+            "has_more": has_more,
         },
     )
 
@@ -1292,6 +1354,9 @@ def tone_compute_status(
     corpus_id: str,
     request: Request,
     snapshot_id: str = Query(min_length=1, max_length=36),
+    limit: int | None = Query(default=None, ge=1, le=5000),
+    jobs_limit: int | None = Query(default=None, ge=1, le=5000),
+    cursor: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _refuse_person_ranking(request)
@@ -1302,15 +1367,59 @@ def tone_compute_status(
         )
     except Exception as error:
         raise _map_error(error) from error
-    jobs = list(
-        session.scalars(
-            select(LlmJobQueue).where(
-                LlmJobQueue.corpus_id == corpus_id,
-                LlmJobQueue.snapshot_id == snapshot_id,
+    status_rows = session.execute(
+        select(LlmJobQueue.status, func.count())
+        .where(
+            LlmJobQueue.corpus_id == corpus_id,
+            LlmJobQueue.snapshot_id == snapshot_id,
+        )
+        .group_by(LlmJobQueue.status)
+        .order_by(LlmJobQueue.status)
+    )
+    by_status = {str(status): int(count) for status, count in status_rows}
+    total = sum(by_status.values())
+    page_limit = jobs_limit if jobs_limit is not None else limit
+    jobs_payload: list[dict[str, Any]] | None = None
+    next_cursor = None
+    has_more = False
+    if page_limit is not None or cursor is not None:
+        job_rows = list(
+            session.scalars(
+                select(LlmJobQueue)
+                .where(
+                    LlmJobQueue.corpus_id == corpus_id,
+                    LlmJobQueue.snapshot_id == snapshot_id,
+                )
+                .order_by(LlmJobQueue.created_at, LlmJobQueue.id)
             )
         )
-    )
-    by_status = Counter(job.status for job in jobs)
+        serialized = [
+            {
+                "id": job.id,
+                "lane": job.lane,
+                "message_id": job.message_id,
+                "revision_id": job.revision_id,
+                "status": job.status,
+                "attempt": job.attempt,
+                "created_at": _as_utc(job.created_at).isoformat(),
+            }
+            for job in job_rows
+        ]
+        jobs_payload, next_cursor, has_more = _page_after_cursor(
+            serialized,
+            keys=("created_at", "id"),
+            cursor=cursor,
+            limit=page_limit,
+        )
+        if page_limit is None:
+            next_cursor = None
+            has_more = False
+    queue_payload: dict[str, Any] = {
+        "total": total,
+        "by_status": by_status,
+    }
+    if jobs_payload is not None:
+        queue_payload["jobs"] = jobs_payload
     return {
         "corpus_id": corpus_id,
         "snapshot_id": snapshot_id,
@@ -1324,11 +1433,10 @@ def tone_compute_status(
             "rules_version": watermark.rules_version,
             "hardware_tier": watermark.hardware_tier,
         },
-        "llm_queue": {
-            "total": len(jobs),
-            "by_status": dict(by_status),
-        },
+        "llm_queue": queue_payload,
         "model_lane": lane_status(own_07_enabled=False),
+        "next_cursor": next_cursor,
+        "has_more": has_more,
     }
 
 

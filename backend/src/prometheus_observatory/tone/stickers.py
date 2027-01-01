@@ -124,11 +124,72 @@ def grounding_bits_for_turn(
     return bits
 
 
+_STICKER_META_COLUMNS = (
+    Message.raw_metadata["media_type"].as_string(),
+    Message.raw_metadata["file_id"].as_string(),
+    Message.raw_metadata["sticker_id"].as_string(),
+    Message.raw_metadata["file"].as_string(),
+    Message.raw_metadata["sticker_emoji"].as_string(),
+    Message.raw_metadata["custom_emoji_id"].as_string(),
+    Message.raw_metadata[("source", "media_type")].as_string(),
+    Message.raw_metadata[("source", "file_id")].as_string(),
+    Message.raw_metadata[("source", "sticker_id")].as_string(),
+    Message.raw_metadata[("source", "file")].as_string(),
+    Message.raw_metadata[("source", "sticker_emoji")].as_string(),
+    Message.raw_metadata[("source", "custom_emoji_id")].as_string(),
+)
+
+
+def _meta_from_extracts(
+    media_type: Any,
+    file_id: Any,
+    sticker_id: Any,
+    file_name: Any,
+    sticker_emoji: Any,
+    custom_emoji_id: Any,
+    source_media_type: Any,
+    source_file_id: Any,
+    source_sticker_id: Any,
+    source_file: Any,
+    source_sticker_emoji: Any,
+    source_custom_emoji_id: Any,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if media_type is not None:
+        payload["media_type"] = media_type
+    if file_id is not None:
+        payload["file_id"] = file_id
+    if sticker_id is not None:
+        payload["sticker_id"] = sticker_id
+    if file_name is not None:
+        payload["file"] = file_name
+    if sticker_emoji is not None:
+        payload["sticker_emoji"] = sticker_emoji
+    if custom_emoji_id is not None:
+        payload["custom_emoji_id"] = custom_emoji_id
+    source: dict[str, Any] = {}
+    if source_media_type is not None:
+        source["media_type"] = source_media_type
+    if source_file_id is not None:
+        source["file_id"] = source_file_id
+    if source_sticker_id is not None:
+        source["sticker_id"] = source_sticker_id
+    if source_file is not None:
+        source["file"] = source_file
+    if source_sticker_emoji is not None:
+        source["sticker_emoji"] = source_sticker_emoji
+    if source_custom_emoji_id is not None:
+        source["custom_emoji_id"] = source_custom_emoji_id
+    if source:
+        payload["source"] = source
+    return payload
+
+
 def _metadata_map(
     session: Session, corpus_id: str, snapshot_id: str
 ) -> dict[str, dict[str, Any]]:
     statement = (
-        select(Message.id, Message.raw_metadata)
+        select(Message.id, *_STICKER_META_COLUMNS)
         .select_from(SnapshotMessageRevision)
         .join(Message, Message.id == SnapshotMessageRevision.message_id)
         .join(Conversation, Conversation.id == Message.conversation_id)
@@ -139,11 +200,13 @@ def _metadata_map(
             CorpusSnapshot.corpus_id == corpus_id,
             Conversation.corpus_id == corpus_id,
             MessageRevision.message_id == Message.id,
+            Message.raw_metadata.is_not(None),
         )
     )
     found: dict[str, dict[str, Any]] = {}
-    for message_id, meta in session.execute(statement):
-        found[message_id] = meta if isinstance(meta, dict) else {}
+    for item in session.execute(statement):
+        message_id = item[0]
+        found[message_id] = _meta_from_extracts(*item[1:])
     return found
 
 

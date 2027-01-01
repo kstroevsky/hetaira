@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections import defaultdict
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
@@ -39,6 +39,15 @@ _CODE = re.compile(r"```|`[^`\n]+`")
 _FIRST_PERSON = re.compile(r"\bя\b", re.IGNORECASE)
 _PAST_VERB = re.compile(r"\b[а-яё]+(?:лся|лась|лись|л|ла|ло|ли)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+", re.UNICODE)
+_BULK_INSERT_BATCH = 1000
+
+
+def _bulk_insert_facts(session: Session, payloads: list[dict]) -> None:
+    if not payloads:
+        return
+    table = PersonMessageFact.__table__
+    for start in range(0, len(payloads), _BULK_INSERT_BATCH):
+        session.execute(insert(table).values(payloads[start : start + _BULK_INSERT_BATCH]))
 
 
 def _nfc(text: str) -> str:
@@ -175,8 +184,7 @@ def replace_message_facts(session: Session, scan: ArchiveScan) -> int:
         )
     )
     payloads = build_fact_payloads(scan)
-    for payload in payloads:
-        session.add(PersonMessageFact(**payload))
+    _bulk_insert_facts(session, payloads)
     session.flush()
     return len(payloads)
 
