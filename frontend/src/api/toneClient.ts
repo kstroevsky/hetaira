@@ -40,6 +40,10 @@ export type ToneCensusShare = {
   part_share_allowed?: boolean
   source?: string
   primary_range?: number | null
+  val02_verified?: boolean
+  census_stage?: string
+  display_cap_notice?: string | null
+  capped_until_val02?: boolean
 }
 
 export type ToneDayCueCount = {
@@ -55,12 +59,32 @@ export type ToneCueCounts = {
   form: string
 }
 
-export type ToneOverview = ToneEnvelope & {
-  census: ToneCensusShare
-  cue_counts: ToneCueCounts
-  coverage: { named: number; total: number }
-  reading_count: number
+export type ToneVal02Fields = {
+  val02_status?: string | null
+  val02_positive_agreement?: number | null
+  val02_n_repeats?: number | null
+  val02_ready_at?: string | null
+  val02_verified?: boolean
+  census_stage?: string
+  display_cap_notice?: string | null
+  publish_state?: string
 }
+
+export type ToneOverview = ToneEnvelope &
+  ToneVal02Fields & {
+    census: ToneCensusShare
+    cue_counts: ToneCueCounts
+    coverage: { named: number; total: number }
+    reading_count: number
+  }
+
+export type ToneCensusOverview = ToneEnvelope &
+  ToneVal02Fields & {
+    annotation_set_id: string | null
+    cells: Record<string, { N: number; n: number; a: number; u: number }> | null
+    share: ToneCensusShare | null
+    reading_count: number
+  }
 
 export type ToneFactsBuildResult = ToneEnvelope & {
   status: string
@@ -70,10 +94,33 @@ export type ToneFactsBuildResult = ToneEnvelope & {
   watermark_id?: string
 }
 
-export type ToneCensusShares = ToneEnvelope & {
+export type ToneCensusShares = ToneEnvelope &
+  ToneVal02Fields & {
+    annotation_set_id: string
+    cells: Record<string, { N: number; n: number; a: number; u: number }>
+    share: ToneCensusShare
+  }
+
+export type ToneVal02ScheduleRequest = {
+  snapshot_id: string
+  source_set_id?: string | null
+  sample_size?: number
+  min_delay_days?: number
+  seed?: string
+}
+
+export type ToneVal02ScheduleResult = {
+  corpus_id: string
+  snapshot_id: string
   annotation_set_id: string
-  cells: Record<string, { N: number; n: number; a: number; u: number }>
-  share: ToneCensusShare
+  source_set_id: string
+  protocol?: string
+  sample_size?: number
+  eligible_after?: string | null
+  min_delay_days?: number
+  already_scheduled?: boolean
+  val02_status?: string | null
+  val02_ready_at?: string | null
 }
 
 export type ToneCensusSetCreated = {
@@ -205,6 +252,9 @@ export type ToneChangeQuery = {
   after_start: string
   after_end: string
   stratum?: 'person' | 'topic'
+  event_at?: string | null
+  label?: string
+  task?: string
 }
 
 export type ToneChange = ToneEnvelope & {
@@ -221,6 +271,9 @@ export type ToneChange = ToneEnvelope & {
   common_support_share?: { before: number | null; after: number | null }
   manski_bounds?: unknown
   strata_count?: number
+  form11_placebo?: unknown
+  nine_rulers?: unknown
+  form12b_label_bounds?: unknown
 }
 
 export type ToneLsm = ToneEnvelope & {
@@ -274,6 +327,8 @@ export type ToneVoices = ToneEnvelope & {
   counts: Record<string, number>
   shares: Record<string, number>
   form: string
+  measurement_basis?: string
+  published_as_census_share?: boolean | null
 }
 
 export type ToneIronyPairs = ToneEnvelope & {
@@ -281,18 +336,25 @@ export type ToneIronyPairs = ToneEnvelope & {
   candidate_count: number
   owner_confirmed_count: number
   owner_confirmed_rate: number | null
+  owner_read_count?: number
+  unread_candidate_count?: number
   form: string
 }
 
 export type ToneFrames = ToneEnvelope & {
   topics: Record<string, Record<string, number>>
   form: string
+  measurement_basis?: string
+  published_as_census_share?: boolean | null
 }
 
 export type ToneChills = ToneEnvelope & {
   items: Array<Record<string, unknown>>
   candidate_count: number
   form: string
+  calibration_status?: string
+  threshold_calibrated?: boolean
+  published_as_rate?: boolean
 }
 
 export type ToneShapes = ToneEnvelope & {
@@ -349,12 +411,36 @@ export type ToneComputeStatus = {
 }
 
 export type ChallengeSpan = {
-  message_id: string
-  revision_id: string
-  span_start?: number
-  span_end?: number
-  start_codepoint?: number
-  end_codepoint?: number
+  message_id?: string | null
+  revision_id?: string | null
+  span_start?: number | null
+  span_end?: number | null
+  start_codepoint?: number | null
+  end_codepoint?: number | null
+  start?: number | null
+  end?: number | null
+  text?: string | null
+}
+
+export type PinFindingSourceKind = 'tone_claim' | 'challenge_packet'
+
+export type PinFindingRequest = {
+  snapshot_id: string
+  source_kind: PinFindingSourceKind
+  source_id: string
+  title: string
+  summary?: string | null
+  existing_investigation_id?: string | null
+}
+
+export type PinFindingResult = {
+  investigation_id?: string
+  saved_investigation_id?: string
+  corpus_id?: string
+  snapshot_id?: string
+  source_kind?: string
+  source_id?: string
+  [key: string]: unknown
 }
 
 export type ChallengeContradict =
@@ -456,6 +542,17 @@ const TONE_ERROR_RU: Record<string, string> = {
   'model lane unavailable': 'Локальная модель недоступна.',
   'sort=person is refused': 'Сортировка по людям недоступна.',
   'message_ids must be non-empty': 'Нужен хотя бы один идентификатор сообщения.',
+  'census set not found': 'Набор переписи не найден.',
+  'val02 requires previously read census units':
+    'Для слепой перепроверки нужны уже прочитанные единицы переписи.',
+  'val02 sample_size must be between 1 and 150':
+    'Размер слепой перепроверки должен быть от 1 до 150.',
+  'Finding title must not be empty.': 'Название закрепляемого вывода не должно быть пустым.',
+  'Unsupported source_kind.': 'Этот вид вывода нельзя закрепить.',
+  'Finding has no snapshot-pinned evidence spans.':
+    'У вывода нет фрагментов, закреплённых за этим снимком.',
+  'carry_confirmation_required': 'Нужно подтверждение переноса чтений.',
+  archive_mismatch: 'Архивы не совпадают, перенос чтений недоступен.',
 }
 
 function looksLikeRawEnglishOrHttp(raw: string): boolean {
@@ -463,10 +560,31 @@ function looksLikeRawEnglishOrHttp(raw: string): boolean {
   return !/[А-Яа-яЁё]/.test(raw) && /[A-Za-z]/.test(raw)
 }
 
+function mapInterpolatedPinErrorRu(raw: string): string | null {
+  if (raw.includes('has no snapshot-pinned evidence')) {
+    return 'У вывода нет фрагментов, закреплённых за этим снимком.'
+  }
+  if (raw.includes('is suppressed')) {
+    return 'Этот вывод скрыт для текущего снимка.'
+  }
+  if (raw.includes('not found in corpus')) {
+    if (raw.includes('Snapshot')) return 'Снимок не найден в этом корпусе.'
+    if (raw.includes('SavedInvestigation')) return 'Исследование не найдено в этом корпусе.'
+    if (raw.includes('ChallengePacket')) return 'Пакет оспаривания не найден в этом корпусе.'
+    if (raw.includes('Tone claim')) return 'Утверждение тона не найдено в этом корпусе.'
+    if (raw.includes('PersonFinding')) return 'Вывод по участнику не найден в этом корпусе.'
+    if (raw.includes('Finding')) return 'Вывод не найден в этом корпусе.'
+    return 'Ресурс не найден в этом корпусе.'
+  }
+  return null
+}
+
 export function mapToneErrorRu(error: unknown): string {
   const raw =
     error instanceof Error ? error.message : typeof error === 'string' ? error : 'запрос не выполнен'
   if (TONE_ERROR_RU[raw]) return TONE_ERROR_RU[raw]
+  const interpolated = mapInterpolatedPinErrorRu(raw)
+  if (interpolated) return interpolated
   if (
     !raw ||
     raw === 'запрос не выполнен' ||
@@ -540,6 +658,34 @@ export function buildToneFacts(
   )
 }
 
+export function fetchToneCensus(
+  corpusId: string,
+  snapshotId: string,
+  annotationSetId?: string,
+  signal?: AbortSignal,
+): Promise<ToneCensusOverview> {
+  const extra = annotationSetId ? { annotation_set_id: annotationSetId } : undefined
+  return getJson(withSnapshot(tonePath(corpusId, 'census'), snapshotId, extra), signal)
+}
+
+export function scheduleVal02Reread(
+  corpusId: string,
+  payload: ToneVal02ScheduleRequest,
+  signal?: AbortSignal,
+): Promise<ToneVal02ScheduleResult> {
+  return postJson(
+    tonePath(corpusId, 'census/val02/schedule'),
+    {
+      snapshot_id: payload.snapshot_id,
+      source_set_id: payload.source_set_id ?? null,
+      sample_size: payload.sample_size ?? 150,
+      min_delay_days: payload.min_delay_days ?? 14,
+      seed: payload.seed ?? 'val02',
+    },
+    signal,
+  )
+}
+
 export function fetchToneCensusShares(
   corpusId: string,
   snapshotId: string,
@@ -570,6 +716,32 @@ export function createToneCensusSet(
   signal?: AbortSignal,
 ): Promise<ToneCensusSetCreated> {
   return postJson(tonePath(corpusId, 'census/sets'), payload, signal)
+}
+
+/** Stage 1 defaults to 100 readings; stage 2 expands the same lottery to 400. */
+export function createCensusSet(
+  corpusId: string,
+  payload: {
+    snapshot_id: string
+    name?: string
+    target_size?: number
+    targetSize?: number
+    seed?: string
+    required_tasks?: string[]
+  },
+  signal?: AbortSignal,
+): Promise<ToneCensusSetCreated> {
+  return createToneCensusSet(
+    corpusId,
+    {
+      snapshot_id: payload.snapshot_id,
+      name: payload.name ?? 'Перепись тона',
+      target_size: payload.target_size ?? payload.targetSize ?? 100,
+      seed: payload.seed,
+      required_tasks: payload.required_tasks,
+    },
+    signal,
+  )
 }
 
 export function listToneCensusSets(
@@ -649,7 +821,35 @@ export function fetchToneChange(
   query: ToneChangeQuery,
   signal?: AbortSignal,
 ): Promise<ToneChange> {
-  return postJson(tonePath(corpusId, 'change'), { stratum: 'person', ...query }, signal)
+  return postJson(
+    tonePath(corpusId, 'change'),
+    {
+      stratum: 'person',
+      label: 'шутка',
+      task: 'tone_key',
+      ...query,
+    },
+    signal,
+  )
+}
+
+export function pinToneOrChallengeFinding(
+  corpusId: string,
+  payload: PinFindingRequest,
+  signal?: AbortSignal,
+): Promise<PinFindingResult> {
+  return postJson(
+    `/api/corpora/${encodeURIComponent(corpusId)}/investigations/pin-finding`,
+    {
+      snapshot_id: payload.snapshot_id,
+      source_kind: payload.source_kind,
+      source_id: payload.source_id,
+      title: payload.title,
+      summary: payload.summary ?? null,
+      existing_investigation_id: payload.existing_investigation_id ?? null,
+    },
+    signal,
+  )
 }
 
 export function fetchToneLsm(

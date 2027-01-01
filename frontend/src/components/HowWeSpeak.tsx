@@ -3,9 +3,10 @@ import { useState } from 'react'
 
 import {
   buildToneFacts,
-  createToneCensusSet,
+  createCensusSet,
   fetchToneArcs,
   fetchToneCascades,
+  fetchToneCensus,
   fetchToneCensusShares,
   fetchToneChills,
   fetchToneComputeStatus,
@@ -20,15 +21,20 @@ import {
   fetchToneReactions,
   fetchToneShapes,
   fetchToneShifts,
+  fetchToneSign,
   fetchToneSigns,
   fetchToneStance,
   fetchToneStickers,
   fetchToneVoices,
   listToneCensusSets,
   mapToneErrorRu,
+  pinToneOrChallengeFinding,
+  scheduleVal02Reread,
+  sliceByCodepointsAsUtf16,
   writeToneDictionary,
   type ToneCensusShare,
 } from '../api/toneClient'
+import type { SourceDeepLink } from '../sourceLinkState'
 import { ChallengePacketPanel } from './ChallengePacketPanel'
 import { ParticipantRosterSelect } from './ParticipantRosterSelect'
 import { EpistemicMark } from './ui/EpistemicMarks'
@@ -38,6 +44,7 @@ type HowWeSpeakProps = {
   corpusId: string
   snapshotId: string
   annotationSetId?: string
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 type MainTab = 'overview' | 'signs' | 'reactions' | 'dynamics' | 'frontier'
@@ -238,7 +245,184 @@ function ChangeBounds({
   )
 }
 
-export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeakProps) {
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+}
+
+function hasNonEmptyId(value: unknown): boolean {
+  return typeof value === 'string' ? value.trim().length > 0 : Boolean(value)
+}
+
+function hasSnapshotPinnedSpan(raw: unknown): boolean {
+  if (Array.isArray(raw)) return raw.some((item) => hasSnapshotPinnedSpan(item))
+  const record = asRecord(raw)
+  if (!record) return false
+  if (hasNonEmptyId(record.message_id) && hasNonEmptyId(record.revision_id)) return true
+  return Object.values(record).some((value) => hasSnapshotPinnedSpan(value))
+}
+
+type ScopedFeedback = { scope: string; text: string }
+
+function scopedText(state: ScopedFeedback | null, scope: string): string | null {
+  return state?.scope === scope ? state.text : null
+}
+
+function cueHonestyLabel(basis: unknown, publishedAsCensus: unknown): string {
+  if (basis === 'census_enriched_form03') {
+    return 'Слой уточнён чтениями переписи, но это не опубликованная доля переписи.'
+  }
+  if (publishedAsCensus === false || basis === 'cue_counts' || basis == null) {
+    return 'Это счёт признаков формы, без калибровки переписью.'
+  }
+  return 'Основание измерения показано отдельно от доли переписи.'
+}
+
+function evidenceBounds(span: Record<string, unknown>): { start: number; end: number } {
+  const startRaw = span.start_codepoint ?? span.span_start ?? span.start
+  const endRaw = span.end_codepoint ?? span.span_end ?? span.end
+  const start = typeof startRaw === 'number' ? startRaw : 0
+  const end = typeof endRaw === 'number' ? endRaw : start
+  return { start, end }
+}
+
+function EvidenceJumpList({
+  title,
+  spans,
+  corpusId,
+  snapshotId,
+  onOpenSourceAnchor,
+}: {
+  title: string
+  spans: unknown
+  corpusId: string
+  snapshotId: string
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
+}) {
+  const items = Array.isArray(spans) ? spans : []
+  if (items.length === 0) return <p>Опорных фрагментов нет.</p>
+  return (
+    <ul aria-label={title}>
+      {items.map((item, index) => {
+        const span = asRecord(item) ?? {}
+        const messageId = typeof span.message_id === 'string' ? span.message_id : ''
+        const revisionId = typeof span.revision_id === 'string' ? span.revision_id : undefined
+        const { start, end } = evidenceBounds(span)
+        const text = typeof span.text === 'string' ? span.text : ''
+        const excerpt =
+          text && end > start && end <= Array.from(text).length
+            ? sliceByCodepointsAsUtf16(text, start, end)
+            : text
+        return (
+          <li key={`${messageId}-${revisionId ?? ''}-${start}-${end}-${index}`}>
+            {messageId ? `сообщение ${messageId}` : 'фрагмент без сообщения'}
+            {excerpt ? ` · «${excerpt}»` : ''}
+            {` · кодовые точки ${start}–${end}`}
+            {messageId ? (
+              <button
+                type="button"
+                className="vw-btn"
+                onClick={() =>
+                  onOpenSourceAnchor?.({
+                    corpusId,
+                    snapshotId,
+                    messageId,
+                    revisionId,
+                    startCodepoint: start,
+                    endCodepoint: end,
+                  })
+                }
+              >
+                Открыть в контексте
+              </button>
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function Form11Placebo({ placebo, rulers }: { placebo: unknown; rulers: unknown }) {
+  const record = asRecord(placebo)
+  const rulerItems = Array.isArray(rulers)
+    ? rulers
+    : Array.isArray(record?.rulers)
+      ? (record?.rulers as unknown[])
+      : []
+  if (!record && rulerItems.length === 0) {
+    return <p>Плацебо FORM-11 для этих окон недоступно.</p>
+  }
+  const screen = typeof record?.screen === 'string' ? record.screen : null
+  return (
+    <div>
+      <p>
+        Плацебо FORM-11
+        {typeof record?.cue === 'string' ? ` для признака ${record.cue}` : ''}:{' '}
+        {screen ?? 'экран не оценён'}. Ответ всегда называет признак формы, не ярлык тона.
+      </p>
+      {rulerItems.length === 0 ? (
+        <p>Девять линеек пока не посчитаны.</p>
+      ) : (
+        <ul aria-label="Девять линеек FORM-11">
+          {rulerItems.map((item, index) => {
+            const ruler = asRecord(item) ?? {}
+            const windowDays = ruler.window_days ?? '?'
+            const unit = ruler.unit === 'talks' ? 'разговоры' : ruler.unit === 'people' ? 'люди' : String(ruler.unit ?? 'единица')
+            if (ruler.status !== 'available') {
+              return (
+                <li key={`${windowDays}-${unit}-${index}`}>
+                  Окно {String(windowDays)} дн., {unit}: {String(ruler.reason ?? 'недоступно')}
+                </li>
+              )
+            }
+            return (
+              <li key={`${windowDays}-${unit}-${index}`}>
+                Окно {String(windowDays)} дн., {unit}: сдвиг {formatDelta(ruler.g)}, p=
+                {typeof ruler.p === 'number' ? ruler.p.toLocaleString('ru-RU') : 'нет'}, плацебо{' '}
+                {String(ruler.placebo_n ?? 0)}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function Form12bLabelBounds({ bounds }: { bounds: unknown }) {
+  const record = asRecord(bounds)
+  if (!record) return <p>Границы ярлыка FORM-12b: нет оценки.</p>
+  if (record.status === 'unavailable') {
+    return (
+      <p>
+        Границы ярлыка FORM-12b недоступны
+        {typeof record.reason === 'string' ? ` (${record.reason})` : ''}. Пропуск не считается нулём.
+      </p>
+    )
+  }
+  const manski = asRecord(record.manski_period) ?? record
+  const interval = manskiInterval(manski)
+  return (
+    <div>
+      <p>
+        FORM-12b, ярлык {typeof record.label === 'string' ? record.label : 'переписи'}: интервал
+        Мански по периодам
+        {interval.lower == null || interval.upper == null
+          ? ' без оценки'
+          : ` от ${formatDelta(interval.lower)} до ${formatDelta(interval.upper)}`}
+        . Персональные доли людей не показываются.
+      </p>
+      {interval.containsZero ? <p>не видно с учётом пропусков</p> : null}
+    </div>
+  )
+}
+
+export function HowWeSpeak({
+  corpusId,
+  snapshotId,
+  annotationSetId,
+  onOpenSourceAnchor,
+}: HowWeSpeakProps) {
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<MainTab>('overview')
   const [frontierTab, setFrontierTab] = useState<FrontierTab>('voices')
@@ -251,6 +435,14 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   const [beforeEnd, setBeforeEnd] = useState('2026-02-01T00:00:00Z')
   const [afterStart, setAfterStart] = useState('2026-02-01T00:00:00Z')
   const [afterEnd, setAfterEnd] = useState('2026-03-01T00:00:00Z')
+  const [eventAt, setEventAt] = useState('2026-02-01T00:00:00Z')
+  const [changeLabel, setChangeLabel] = useState('шутка')
+  const [changeTask, setChangeTask] = useState('tone_key')
+  const [selectedSignKey, setSelectedSignKey] = useState('')
+  const [pinNotice, setPinNotice] = useState<ScopedFeedback | null>(null)
+  const [pinError, setPinError] = useState<ScopedFeedback | null>(null)
+  const [val02Notice, setVal02Notice] = useState<ScopedFeedback | null>(null)
+  const [val02Error, setVal02Error] = useState<ScopedFeedback | null>(null)
   const [stanceSrc, setStanceSrc] = useState('')
   const [stanceDst, setStanceDst] = useState('')
   const censusScope = `${corpusId}:${snapshotId}`
@@ -302,6 +494,18 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
       factsReady &&
       Boolean(activeAnnotationSetId) &&
       (overviewQuery.data?.reading_count ?? 0) > 0,
+  })
+
+  const censusQuery = useQuery({
+    queryKey: ['tone-census', corpusId, snapshotId, activeAnnotationSetId ?? ''],
+    queryFn: ({ signal }) => fetchToneCensus(corpusId, snapshotId, activeAnnotationSetId, signal),
+    enabled: factsReady && censusSetsSettled,
+  })
+
+  const signCardQuery = useQuery({
+    queryKey: ['tone-sign-card', corpusId, snapshotId, selectedSignKey],
+    queryFn: ({ signal }) => fetchToneSign(corpusId, snapshotId, selectedSignKey, signal),
+    enabled: factsReady && tab === 'signs' && Boolean(selectedSignKey),
   })
 
   const signsQuery = useQuery({
@@ -432,6 +636,8 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
         'tone-cascades',
         'tone-stance',
         'tone-census-shares',
+        'tone-census',
+        'tone-sign-card',
       ]
       for (const key of toneKeys) {
         void queryClient.invalidateQueries({ queryKey: [key, corpusId, snapshotId] })
@@ -440,11 +646,11 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
   })
 
   const censusSetMutation = useMutation({
-    mutationFn: (vars: { corpusId: string; snapshotId: string }) =>
-      createToneCensusSet(vars.corpusId, {
+    mutationFn: (vars: { corpusId: string; snapshotId: string; targetSize: number }) =>
+      createCensusSet(vars.corpusId, {
         snapshot_id: vars.snapshotId,
         name: 'Перепись тона',
-        target_size: 400,
+        target_size: vars.targetSize,
       }),
     onSuccess: (created, vars) => {
       setCreatedAnnotationSet({
@@ -460,8 +666,89 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
       void queryClient.invalidateQueries({
         queryKey: ['tone-census-sets', vars.corpusId, vars.snapshotId],
       })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-census', vars.corpusId, vars.snapshotId],
+      })
     },
   })
+
+  const val02Mutation = useMutation({
+    mutationFn: (vars: { corpusId: string; snapshotId: string; sourceSetId?: string }) =>
+      scheduleVal02Reread(vars.corpusId, {
+        snapshot_id: vars.snapshotId,
+        source_set_id: vars.sourceSetId ?? null,
+        min_delay_days: 14,
+      }),
+    onSuccess: (_result, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}`
+      setVal02Error((prev) => (prev?.scope === scope ? null : prev))
+      setVal02Notice({
+        scope,
+        text: 'Слепая перепроверка VAL-02 запланирована на 14 дней.',
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-census', vars.corpusId, vars.snapshotId],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['tone-overview', vars.corpusId, vars.snapshotId],
+      })
+    },
+    onError: (error: Error, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}`
+      setVal02Notice((prev) => (prev?.scope === scope ? null : prev))
+      setVal02Error({
+        scope,
+        text: `Не удалось запланировать слепую перепроверку. ${mapToneErrorRu(error)}`,
+      })
+    },
+  })
+  const val02Pending = Boolean(
+    val02Mutation.isPending &&
+      val02Mutation.variables?.corpusId === corpusId &&
+      val02Mutation.variables?.snapshotId === snapshotId,
+  )
+  const val02NoticeText = scopedText(val02Notice, censusScope)
+  const val02ErrorText = scopedText(val02Error, censusScope)
+
+  const pinClaimMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      snapshotId: string
+      sourceId: string
+      title: string
+      summary?: string
+    }) =>
+      pinToneOrChallengeFinding(vars.corpusId, {
+        snapshot_id: vars.snapshotId,
+        source_kind: 'tone_claim',
+        source_id: vars.sourceId,
+        title: vars.title,
+        summary: vars.summary ?? null,
+      }),
+    onSuccess: (_result, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}`
+      setPinError((prev) => (prev?.scope === scope ? null : prev))
+      setPinNotice({ scope, text: 'Вывод закреплён в исследовании.' })
+      void queryClient.invalidateQueries({
+        queryKey: ['saved-investigations', vars.corpusId],
+      })
+    },
+    onError: (error: Error, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}`
+      setPinNotice((prev) => (prev?.scope === scope ? null : prev))
+      setPinError({
+        scope,
+        text: mapToneErrorRu(error) || 'Не удалось закрепить вывод.',
+      })
+    },
+  })
+  const pinPending = Boolean(
+    pinClaimMutation.isPending &&
+      pinClaimMutation.variables?.corpusId === corpusId &&
+      pinClaimMutation.variables?.snapshotId === snapshotId,
+  )
+  const pinNoticeText = scopedText(pinNotice, censusScope)
+  const pinErrorText = scopedText(pinError, censusScope)
 
   const changeMutation = useMutation({
     mutationFn: () =>
@@ -473,6 +760,9 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
         after_start: afterStart,
         after_end: afterEnd,
         stratum: 'person',
+        event_at: eventAt.trim() || afterStart,
+        label: changeLabel.trim() || 'шутка',
+        task: changeTask.trim() || 'tone_key',
       }),
   })
 
@@ -496,7 +786,31 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
 
   const overview = overviewQuery.data
   const censusShare = censusSharesQuery.data?.share ?? overview?.census
-  const censusReadingCount = overview?.reading_count ?? 0
+  const censusReadingCount =
+    censusQuery.data?.reading_count ?? overview?.reading_count ?? 0
+  const censusStage =
+    censusQuery.data?.census_stage ?? overview?.census_stage ?? censusShare?.census_stage
+  const val02Verified = Boolean(
+    censusQuery.data?.val02_verified ?? overview?.val02_verified ?? censusShare?.val02_verified,
+  )
+  const capNotice =
+    censusQuery.data?.display_cap_notice ??
+    overview?.display_cap_notice ??
+    censusShare?.display_cap_notice ??
+    null
+  const cappedUntilVal02 = Boolean(
+    censusShare?.capped_until_val02 ||
+      censusQuery.data?.share?.capped_until_val02 ||
+      (censusReadingCount >= 400 && !val02Verified),
+  )
+  const stage1Ready =
+    Boolean(activeAnnotationSetId) &&
+    (censusReadingCount >= 100 ||
+      censusStage === 'bounded_100_399' ||
+      censusStage === 'unverified_400' ||
+      censusStage === 'verified_400')
+  const canExpandTo400 =
+    Boolean(activeAnnotationSetId) && censusReadingCount < 400 && stage1Ready
   const cueDays = overview?.cue_counts?.days ?? []
   const dayCueTotal = cueDays.reduce((sum, day) => {
     const counts = Object.values(day.cue_counts ?? {})
@@ -584,19 +898,66 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     ) : (
                       <p>Набор переписи ещё не выбран. Создайте его, чтобы читать долю по разметке владельца.</p>
                     )}
+                    <p>
+                      Ступени переписи: сначала 100 чтений, затем расширение до 400. Сейчас чтений:{' '}
+                      {censusReadingCount}
+                      {censusStage ? ` · ступень ${censusStage}` : ''}.
+                    </p>
+                    {censusQuery.isError ? (
+                      <p role="status">Состояние ступенчатой переписи недоступно для этого снимка.</p>
+                    ) : null}
+                    {cappedUntilVal02 ? (
+                      <p role="status">
+                        {capNotice === 'шаткая разметка: через две недели вы читали эти сообщения иначе'
+                          ? capNotice
+                          : 'Доля ещё не проверена: после 400 чтений публикация ограничена, пока не пройдена слепая перепроверка VAL-02.'}
+                      </p>
+                    ) : null}
                     <button
                       type="button"
                       className="vw-btn"
                       disabled={censusSetMutation.isPending}
-                      onClick={() => censusSetMutation.mutate({ corpusId, snapshotId })}
+                      onClick={() =>
+                        censusSetMutation.mutate({ corpusId, snapshotId, targetSize: 100 })
+                      }
                     >
                       Создать набор переписи
                     </button>
+                    {canExpandTo400 ? (
+                      <button
+                        type="button"
+                        className="vw-btn"
+                        disabled={censusSetMutation.isPending}
+                        onClick={() =>
+                          censusSetMutation.mutate({ corpusId, snapshotId, targetSize: 400 })
+                        }
+                      >
+                        Расширить перепись до 400
+                      </button>
+                    ) : null}
+                    {activeAnnotationSetId ? (
+                      <button
+                        type="button"
+                        className="vw-btn"
+                        disabled={val02Pending}
+                        onClick={() =>
+                          val02Mutation.mutate({
+                            corpusId,
+                            snapshotId,
+                            sourceSetId: activeAnnotationSetId,
+                          })
+                        }
+                      >
+                        Запланировать слепую перепроверку (VAL-02, 14 дн.)
+                      </button>
+                    ) : null}
                     {censusSetMutation.isError ? (
                       <p role="alert">
                         Не удалось создать набор переписи. {mapToneErrorRu(censusSetMutation.error)}
                       </p>
                     ) : null}
+                    {val02ErrorText ? <p role="alert">{val02ErrorText}</p> : null}
+                    {val02NoticeText ? <p role="status">{val02NoticeText}</p> : null}
                   </article>
                   <CensusShareCard
                     share={censusShare}
@@ -667,10 +1028,57 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                   <ul>
                     {(signsQuery.data.items ?? []).map((item) => (
                       <li key={`${item.sign_kind}-${item.sign_key}`}>
-                        {item.sign_key} · {item.sign_kind} · {item.uses}
+                        <button
+                          type="button"
+                          className="vw-btn"
+                          onClick={() => setSelectedSignKey(item.sign_key)}
+                        >
+                          {item.sign_key} · {item.sign_kind} · {item.uses}
+                        </button>
                       </li>
                     ))}
                   </ul>
+                ) : null}
+                {selectedSignKey ? (
+                  <div>
+                    <h4>Карточка знака {selectedSignKey}</h4>
+                    <QueryStatus
+                      pending={signCardQuery.isLoading}
+                      error={signCardQuery.error}
+                      loadingText="Загружаем карточку знака…"
+                      errorText="Карточка знака недоступна для этого снимка."
+                    />
+                    {signCardQuery.data && !signCardQuery.isError ? (
+                      <EvidenceJumpList
+                        title="Опора карточки знака"
+                        spans={
+                          (signCardQuery.data.card as { evidence?: unknown; glosses?: unknown })
+                            .evidence ??
+                          (signCardQuery.data.person as { items?: Array<{ evidence?: unknown }> } | null)
+                            ?.items?.[0]?.evidence ??
+                          []
+                        }
+                        corpusId={corpusId}
+                        snapshotId={snapshotId}
+                        onOpenSourceAnchor={onOpenSourceAnchor}
+                      />
+                    ) : null}
+                    {signCardQuery.data && !signCardQuery.isError
+                      ? (
+                          (signCardQuery.data.card as { glosses?: Array<{ evidence?: unknown }> })
+                            .glosses ?? []
+                        ).map((glossItem, index) => (
+                          <EvidenceJumpList
+                            key={`gloss-evidence-${index}`}
+                            title="Опора пометки знака"
+                            spans={glossItem.evidence}
+                            corpusId={corpusId}
+                            snapshotId={snapshotId}
+                            onOpenSourceAnchor={onOpenSourceAnchor}
+                          />
+                        ))
+                      : null}
+                  </div>
                 ) : null}
               </article>
               <article className="ov-sec" aria-label="Словарь владельца">
@@ -701,6 +1109,8 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                   </button>
                 </form>
                 {glossError ? <p role="alert">{glossError}</p> : null}
+                {pinNoticeText ? <p role="status">{pinNoticeText}</p> : null}
+                {pinErrorText ? <p role="alert">{pinErrorText}</p> : null}
                 <QueryStatus
                   pending={dictionaryQuery.isLoading}
                   error={dictionaryQuery.error}
@@ -709,7 +1119,9 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                 />
                 {dictionaryQuery.data && !dictionaryQuery.isError ? (
                   <ul>
-                    {(dictionaryQuery.data.items ?? []).map((item) => (
+                    {(dictionaryQuery.data.items ?? []).map((item) => {
+                      const canPin = hasSnapshotPinnedSpan(item.evidence)
+                      return (
                       <li key={item.id}>
                         {item.sign_key}: {item.gloss}{' '}
                         <button
@@ -718,9 +1130,38 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                           onClick={() => setChallengeClaimId(item.id)}
                         >
                           Оспорить этот вывод
+                        </button>{' '}
+                        <button
+                          type="button"
+                          className="vw-btn"
+                          disabled={pinPending || !canPin}
+                          title={
+                            canPin ? undefined : 'Нет закреплённых фрагментов первоисточника'
+                          }
+                          onClick={() =>
+                            pinClaimMutation.mutate({
+                              corpusId,
+                              snapshotId,
+                              sourceId: item.id,
+                              title: `Пометка: ${item.sign_key}`,
+                              summary: item.gloss,
+                            })
+                          }
+                        >
+                          Закрепить в исследовании
                         </button>
+                        {Array.isArray(item.evidence) && item.evidence.length > 0 ? (
+                          <EvidenceJumpList
+                            title={`Опора пометки ${item.sign_key}`}
+                            spans={item.evidence}
+                            corpusId={corpusId}
+                            snapshotId={snapshotId}
+                            onOpenSourceAnchor={onOpenSourceAnchor}
+                          />
+                        ) : null}
                       </li>
-                    ))}
+                      )
+                    })}
                   </ul>
                 ) : null}
               </article>
@@ -868,6 +1309,21 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     Конец позднего окна
                     <input value={afterEnd} onChange={(event) => setAfterEnd(event.target.value)} />
                   </label>
+                  <label>
+                    Момент события для плацебо
+                    <input value={eventAt} onChange={(event) => setEventAt(event.target.value)} />
+                  </label>
+                  <label>
+                    Ярлык переписи
+                    <input
+                      value={changeLabel}
+                      onChange={(event) => setChangeLabel(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Задача переписи
+                    <input value={changeTask} onChange={(event) => setChangeTask(event.target.value)} />
+                  </label>
                   <button type="submit" className="vw-btn" disabled={changeMutation.isPending}>
                     Сравнить периоды
                   </button>
@@ -882,6 +1338,11 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                       bounds={changeMutation.data.manski_bounds}
                       unresolvedForCues={changeMutation.data.unresolved_for_cues}
                     />
+                    <Form11Placebo
+                      placebo={changeMutation.data.form11_placebo}
+                      rulers={changeMutation.data.nine_rulers}
+                    />
+                    <Form12bLabelBounds bounds={changeMutation.data.form12b_label_bounds} />
                   </div>
                 ) : null}
                 {changeMutation.isError ? (
@@ -925,17 +1386,25 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     errorText="Голоса недоступны для этого снимка."
                   />
                   {voicesQuery.data && !voicesQuery.isError ? (
-                    Object.keys(voicesQuery.data.counts ?? {}).length === 0 ? (
-                      <p>Голосов в этом снимке нет.</p>
-                    ) : (
-                      <ul>
-                        {Object.entries(voicesQuery.data.counts).map(([kind, count]) => (
-                          <li key={kind}>
-                            {kind}: {count}
-                          </li>
-                        ))}
-                      </ul>
-                    )
+                    <>
+                      <p>
+                        {cueHonestyLabel(
+                          voicesQuery.data.measurement_basis,
+                          voicesQuery.data.published_as_census_share,
+                        )}
+                      </p>
+                      {Object.keys(voicesQuery.data.counts ?? {}).length === 0 ? (
+                        <p>Голосов в этом снимке нет.</p>
+                      ) : (
+                        <ul>
+                          {Object.entries(voicesQuery.data.counts).map(([kind, count]) => (
+                            <li key={kind}>
+                              {kind}: {count}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   ) : null}
                   <QueryStatus
                     pending={ironyQuery.isLoading}
@@ -946,7 +1415,12 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                   {ironyQuery.data && !ironyQuery.isError ? (
                     <p>
                       Кандидатов иронии: {ironyQuery.data.candidate_count}. Подтверждено владельцем:{' '}
-                      {ironyQuery.data.owner_confirmed_count}.
+                      {ironyQuery.data.owner_confirmed_count}. Кандидаты — признаки формы, не
+                      калиброванная доля переписи
+                      {ironyQuery.data.unread_candidate_count != null
+                        ? `; непрочитанных кандидатов: ${ironyQuery.data.unread_candidate_count}`
+                        : ''}
+                      .
                     </p>
                   ) : null}
                 </article>
@@ -961,20 +1435,28 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     errorText="Рамки недоступны для этого снимка."
                   />
                   {framesQuery.data && !framesQuery.isError ? (
-                    Object.keys(framesQuery.data.topics ?? {}).length === 0 ? (
-                      <p>Рамок тем в этом снимке нет.</p>
-                    ) : (
-                      <ul>
-                        {Object.entries(framesQuery.data.topics).map(([topic, frames]) => (
-                          <li key={topic}>
-                            {topic}:{' '}
-                            {Object.entries(frames)
-                              .map(([frame, count]) => `${frame} ${count}`)
-                              .join(', ')}
-                          </li>
-                        ))}
-                      </ul>
-                    )
+                    <>
+                      <p>
+                        {cueHonestyLabel(
+                          framesQuery.data.measurement_basis,
+                          framesQuery.data.published_as_census_share,
+                        )}
+                      </p>
+                      {Object.keys(framesQuery.data.topics ?? {}).length === 0 ? (
+                        <p>Рамок тем в этом снимке нет.</p>
+                      ) : (
+                        <ul>
+                          {Object.entries(framesQuery.data.topics).map(([topic, frames]) => (
+                            <li key={topic}>
+                              {topic}:{' '}
+                              {Object.entries(frames)
+                                .map(([frame, count]) => `${frame} ${count}`)
+                                .join(', ')}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   ) : null}
                 </article>
               ) : null}
@@ -990,7 +1472,12 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                   {chillsQuery.data && !chillsQuery.isError ? (
                     <p>
                       Кандидатов: {chillsQuery.data.candidate_count}. Ночная тишина сама по себе
-                      не считается охлаждением.
+                      не считается охлаждением.{' '}
+                      {chillsQuery.data.calibration_status === 'uncalibrated_candidates' ||
+                      chillsQuery.data.threshold_calibrated === false ||
+                      chillsQuery.data.published_as_rate === false
+                        ? 'Порог ещё не калиброван, частота не публикуется.'
+                        : 'Кандидаты пауз показаны без скрытой калибровки.'}
                     </p>
                   ) : null}
                 </article>
@@ -1154,6 +1641,7 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
           snapshotId={snapshotId}
           claimId={challengeClaimId}
           onClose={() => setChallengeClaimId(null)}
+          onOpenSourceAnchor={onOpenSourceAnchor}
         />
       ) : null}
     </section>

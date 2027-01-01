@@ -292,3 +292,297 @@ it('resets forcing checkboxes and rationale when claimId changes, and closes on 
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(onClose).toHaveBeenCalledTimes(1)
 })
+
+it('highlights hydrated excerpts with UTF-16-safe codepoint slices and opens source anchors', async () => {
+  const full = 'спасибо 😀 всё'
+  expect(Array.from(full)).toHaveLength(13)
+  const onOpenSourceAnchor = vi.fn()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes(`/epistemic/challenge-packets/${CLAIM}`)) {
+        return json({
+          corpus_id: CORPUS,
+          snapshot_id: SNAPSHOT,
+          packet_id: PACKET,
+          claim_id: CLAIM,
+          support: [
+            {
+              message_id: 'm-emoji',
+              revision_id: 'r-emoji',
+              span_start: 8,
+              span_end: 9,
+              text: full,
+            },
+          ],
+          contradict: {
+            status: 'found',
+            search_coverage: 2,
+            spans: [
+              {
+                message_id: 'm-slice',
+                revision_id: 'r-slice',
+                start: 0,
+                end: 7,
+                text: 'спасибо',
+              },
+            ],
+          },
+          competing: [{ text: 'Другое объяснение.' }],
+          barnum_specificity: { score: 0.7, is_barnum_generic: false },
+          split_half: { stable: true },
+          base_rate: { rate: 0.2 },
+          state: 'ready',
+        })
+      }
+      return json({ detail: `unmocked ${url}` }, 404)
+    }),
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const { container, getAllByRole } = render(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel
+        corpusId={CORPUS}
+        snapshotId={SNAPSHOT}
+        claimId={CLAIM}
+        onOpenSourceAnchor={onOpenSourceAnchor}
+      />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('спасибо')
+  })
+  expect(container.querySelector('mark')?.textContent).toBe('😀')
+  expect(container.textContent).toContain('спасибо 😀 всё')
+  expect(full.slice(8, 9)).not.toBe('😀')
+
+  const openButtons = getAllByRole('button', { name: 'Открыть в контексте' })
+  expect(openButtons.length).toBe(2)
+  fireEvent.click(openButtons[0]!)
+  expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+    corpusId: CORPUS,
+    snapshotId: SNAPSHOT,
+    messageId: 'm-emoji',
+    revisionId: 'r-emoji',
+    startCodepoint: 8,
+    endCodepoint: 9,
+  })
+})
+
+function pinnedPacket(overrides: Record<string, unknown> = {}) {
+  return {
+    corpus_id: CORPUS,
+    snapshot_id: SNAPSHOT,
+    packet_id: PACKET,
+    claim_id: CLAIM,
+    support: [{ message_id: 'm1', revision_id: 'r1', span_start: 0, span_end: 4 }],
+    contradict: { status: 'none_found', search_coverage: 1, spans: [] },
+    competing: [],
+    barnum_specificity: { score: 0.8, is_barnum_generic: false },
+    split_half: { stable: true },
+    base_rate: { rate: 0.1 },
+    state: 'ready',
+    ...overrides,
+  }
+}
+
+it('pins a challenge packet, maps Russian errors, and invalidates saved investigations', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes(`/epistemic/challenge-packets/${CLAIM}`)) {
+      return json(pinnedPacket())
+    }
+    if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as {
+        source_kind: string
+        source_id: string
+        snapshot_id: string
+      }
+      expect(body.source_kind).toBe('challenge_packet')
+      expect(body.source_id).toBe(PACKET)
+      expect(body.snapshot_id).toBe(SNAPSHOT)
+      return json({ detail: "Tone claim 'packet-1' has no snapshot-pinned evidence." }, 422)
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+  const { getByRole, container } = render(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel corpusId={CORPUS} snapshotId={SNAPSHOT} claimId={CLAIM} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Закрепить в исследовании')
+  })
+  fireEvent.click(getByRole('button', { name: 'Закрепить в исследовании' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('У вывода нет фрагментов, закреплённых за этим снимком.')
+  })
+  expect(container.textContent).not.toContain('has no snapshot-pinned evidence')
+
+  fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes(`/epistemic/challenge-packets/${CLAIM}`)) {
+      return json(pinnedPacket())
+    }
+    if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+      return json({ investigation_id: 'inv-1' }, 201)
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  fireEvent.click(getByRole('button', { name: 'Закрепить в исследовании' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Вывод закреплён в исследовании.')
+  })
+  expect(
+    invalidateSpy.mock.calls.some((call) =>
+      JSON.stringify(call[0]?.queryKey ?? call[0]).includes('saved-investigations'),
+    ),
+  ).toBe(true)
+})
+
+it('keeps challenge-packet pin disabled when no support or counterexample has pinned span ids', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes(`/epistemic/challenge-packets/${CLAIM}`)) {
+        return json(
+          pinnedPacket({
+            support: [{ span_start: 0, span_end: 4, text: 'спасибо' }],
+            contradict: { status: 'none_found', search_coverage: 1, spans: [] },
+          }),
+        )
+      }
+      return json({ detail: `unmocked ${url}` }, 404)
+    }),
+  )
+  const { getByRole, container } = renderPanel()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Закрепить в исследовании')
+  })
+  const pin = getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement
+  expect(pin.disabled).toBe(true)
+  expect(pin.title).toBe('Нет закреплённых фрагментов первоисточника')
+})
+
+it('renders strict span bounds, emoji highlights, and live already-sliced excerpts', async () => {
+  const full = 'спасибо 😀 всё'
+  expect(Array.from(full)).toHaveLength(13)
+  const cases: Array<{
+    text: string
+    start: number
+    end: number
+    mark: string | null
+    notice: boolean
+  }> = [
+    { text: full, start: 9, end: 8, mark: null, notice: true },
+    { text: full, start: -1, end: 3, mark: null, notice: true },
+    { text: full, start: 0, end: 99, mark: null, notice: true },
+    { text: full, start: 8, end: 9, mark: '😀', notice: false },
+    { text: '😀', start: 8, end: 9, mark: '😀', notice: false },
+  ]
+
+  for (const sample of cases) {
+    cleanup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes(`/epistemic/challenge-packets/${CLAIM}`)) {
+          return json(
+            pinnedPacket({
+              support: [
+                {
+                  message_id: 'm-bounds',
+                  revision_id: 'r-bounds',
+                  span_start: sample.start,
+                  span_end: sample.end,
+                  text: sample.text,
+                },
+              ],
+            }),
+          )
+        }
+        return json({ detail: `unmocked ${url}` }, 404)
+      }),
+    )
+    const { container } = renderPanel()
+    await waitFor(() => {
+      expect(container.textContent).toContain(sample.text)
+    })
+    const mark = container.querySelector('mark')
+    if (sample.mark == null) {
+      expect(mark).toBeNull()
+    } else {
+      expect(mark?.textContent).toBe(sample.mark)
+    }
+    if (sample.notice) {
+      expect(container.textContent).toContain('границы фрагмента вне текста')
+    } else {
+      expect(container.textContent).not.toContain('границы фрагмента вне текста')
+    }
+  }
+})
+
+it('does not leak a late pin notice onto the next claim after claimId changes', async () => {
+  let releasePin: (() => void) | undefined
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/epistemic/challenge-packets/claim-a')) {
+        return json(pinnedPacket({ packet_id: 'packet-a', claim_id: 'claim-a' }))
+      }
+      if (url.includes('/epistemic/challenge-packets/claim-b')) {
+        return json(pinnedPacket({ packet_id: 'packet-b', claim_id: 'claim-b' }))
+      }
+      if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+        await new Promise<void>((resolve) => {
+          releasePin = resolve
+        })
+        return json({ investigation_id: 'inv-late' }, 201)
+      }
+      return json({ detail: `unmocked ${url}` }, 404)
+    }),
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel corpusId={CORPUS} snapshotId={SNAPSHOT} claimId="claim-a" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Закрепить в исследовании')
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Закрепить в исследовании' }))
+  await waitFor(() => {
+    expect((view.getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <ChallengePacketPanel corpusId={CORPUS} snapshotId={SNAPSHOT} claimId="claim-b" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Закрепить в исследовании')
+  })
+  expect((view.getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement).disabled).toBe(
+    false,
+  )
+  releasePin?.()
+  await waitFor(() => {
+    expect(view.container.textContent).not.toContain('Вывод закреплён в исследовании.')
+  })
+})

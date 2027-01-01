@@ -320,6 +320,119 @@ function visibleContextMessages(props: AnnotationDeskProps) {
   return hideNext ? messages.filter((message) => message.context_role !== 'next') : messages
 }
 
+/** Snap a UTF-16 index onto a Unicode codepoint boundary without splitting surrogate pairs. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function snapUtf16ToCodepointBoundary(
+  text: string,
+  utf16Index: number,
+  edge: 'start' | 'end',
+): number {
+  const clamped = Math.max(0, Math.min(text.length, utf16Index))
+  if (clamped <= 0 || clamped >= text.length) return clamped
+  const current = text.charCodeAt(clamped)
+  const previous = text.charCodeAt(clamped - 1)
+  const splitsPair =
+    current >= 0xdc00 && current <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+  if (!splitsPair) return clamped
+  return edge === 'start' ? clamped - 1 : clamped + 1
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function codepointIndexFromUtf16Offset(text: string, utf16Index: number): number {
+  const snapped = snapUtf16ToCodepointBoundary(text, utf16Index, 'start')
+  let utf16 = 0
+  let codepoints = 0
+  for (const sign of text) {
+    if (utf16 >= snapped) break
+    utf16 += sign.length
+    codepoints += 1
+  }
+  return codepoints
+}
+
+/** Convert a DOM UTF-16 selection into an exact half-open Unicode codepoint range. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function codepointRangeFromUtf16Offsets(
+  text: string,
+  utf16Start: number,
+  utf16End: number,
+): { start: number; end: number } {
+  const left = Math.min(utf16Start, utf16End)
+  const right = Math.max(utf16Start, utf16End)
+  const snappedStart = snapUtf16ToCodepointBoundary(text, left, 'start')
+  const snappedEnd = snapUtf16ToCodepointBoundary(text, right, 'end')
+  return {
+    start: codepointIndexFromUtf16Offset(text, snappedStart),
+    end: codepointIndexFromUtf16Offset(text, snappedEnd),
+  }
+}
+
+function utf16OffsetWithin(root: Node, node: Node, offset: number): number {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let total = 0
+  let current = walker.nextNode()
+  while (current) {
+    if (current === node) return total + offset
+    total += current.textContent?.length ?? 0
+    current = walker.nextNode()
+  }
+  if (node === root) return Math.min(offset, total)
+  return total
+}
+
+function SelectableCodepointText({
+  text,
+  start,
+  end,
+  onRange,
+  label,
+}: {
+  text: string
+  start: number
+  end: number
+  onRange: (start: number, end: number) => void
+  label: string
+}) {
+  const rootRef = useRef<HTMLParagraphElement>(null)
+  const signs = Array.from(text)
+  const applySelection = () => {
+    const selection = window.getSelection()
+    const root = rootRef.current
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !root) return
+    if (!selection.anchorNode || !selection.focusNode) return
+    if (!root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return
+    const range = selection.getRangeAt(0)
+    const utf16Start = utf16OffsetWithin(root, range.startContainer, range.startOffset)
+    const utf16End = utf16OffsetWithin(root, range.endContainer, range.endOffset)
+    const next = codepointRangeFromUtf16Offsets(text, utf16Start, utf16End)
+    if (next.end > next.start) onRange(next.start, next.end)
+  }
+  return (
+    <p
+      ref={rootRef}
+      className="mt-serif an-select-text"
+      aria-label={label}
+      onMouseUp={applySelection}
+      onKeyUp={applySelection}
+    >
+      {signs.map((sign, index) => {
+        const selected = end > start && index >= start && index < end
+        return (
+          <span
+            key={`${sign}-${index}`}
+            data-codepoint-index={index}
+            className={selected ? 'an-selected' : undefined}
+            style={selected ? { background: 'rgba(255, 214, 102, 0.55)' } : undefined}
+            onClick={() => onRange(index, index + 1)}
+          >
+            {sign}
+          </span>
+        )
+      })}
+    </p>
+  )
+}
+
 function TargetSpanPicker({
   text,
   start,
@@ -344,6 +457,17 @@ function TargetSpanPicker({
       <h3>
         Цель оценки <small>необязательно, знаки Unicode</small>
       </h3>
+      <p className="ov-note">Выделите фрагмент в тексте или задайте границы числами.</p>
+      <SelectableCodepointText
+        text={text}
+        start={start}
+        end={safeEnd}
+        label="Текст цели оценки"
+        onRange={(nextStart, nextEnd) => {
+          onStart(nextStart)
+          onEnd(nextEnd)
+        }}
+      />
       <div className="vw-acts an-span">
         <input
           className="vw-in"
@@ -460,6 +584,18 @@ function AnnotationEditor(
                 {whole ? ', вся реплика' : ''}
               </small>
             </h3>
+            {showTarget ? null : (
+              <SelectableCodepointText
+                text={unit.text}
+                start={props.start}
+                end={safeEnd}
+                label="Текст реплики для выделения"
+                onRange={(nextStart, nextEnd) => {
+                  props.onStartChange(nextStart)
+                  props.onEndChange(nextEnd)
+                }}
+              />
+            )}
             <div className="vw-acts an-span">
               <input
                 className="vw-in"

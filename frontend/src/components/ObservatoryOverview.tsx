@@ -7,6 +7,7 @@ import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryO
 import type { ObservatoryOverview } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { LazyHowWeSpeak } from '../lazyViews'
+import type { SourceDeepLink } from '../sourceLinkState'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import type { GuideChapterId } from './guide/HowToReadView'
 import { MetricTip } from './MetricTip'
@@ -33,6 +34,7 @@ type ObservatoryOverviewProps = {
   page?: OverviewPage
   onPageChange?: (page: OverviewPage) => void
   howWeSpeakRequest?: number
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 const number = new Intl.NumberFormat('ru-RU')
@@ -93,6 +95,7 @@ export function ObservatoryOverview({
   page,
   onPageChange,
   howWeSpeakRequest = 0,
+  onOpenSourceAnchor,
 }: ObservatoryOverviewProps) {
   const queryClient = useQueryClient()
   const [innerPage, setInnerPage] = useState<OverviewPage>('community')
@@ -163,7 +166,11 @@ export function ObservatoryOverview({
         </p>
         {toneSnapshotId ? (
           <LazyViewBoundary resetKey={`${corpusId}:${toneSnapshotId}:how-we-speak`}>
-            <LazyHowWeSpeak corpusId={corpusId} snapshotId={toneSnapshotId} />
+            <LazyHowWeSpeak
+              corpusId={corpusId}
+              snapshotId={toneSnapshotId}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+            />
           </LazyViewBoundary>
         ) : (
           <p>Нужен снимок корпуса, чтобы открыть страницу «Как мы говорим».</p>

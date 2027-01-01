@@ -4,18 +4,22 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   fetchChallengePacket,
   mapToneErrorRu,
+  pinToneOrChallengeFinding,
   postChallengeReview,
+  sliceByCodepointsAsUtf16,
   utf16OffsetFromCodepoint,
   type ChallengePacket,
   type ChallengeReviewAction,
   type ChallengeSpan,
 } from '../api/toneClient'
+import type { SourceDeepLink } from '../sourceLinkState'
 
 type ChallengePacketPanelProps = {
   corpusId: string
   snapshotId: string
   claimId: string
   onClose?: () => void
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 function asSpans(value: ChallengePacket['contradict']): ChallengeSpan[] {
@@ -59,21 +63,73 @@ function competingText(item: ChallengePacket['competing'][number]): string {
 }
 
 function spanStart(span: ChallengeSpan): number {
-  return span.span_start ?? span.start_codepoint ?? 0
+  return span.span_start ?? span.start_codepoint ?? span.start ?? 0
 }
 
 function spanEnd(span: ChallengeSpan): number {
-  return span.span_end ?? span.end_codepoint ?? spanStart(span)
+  return span.span_end ?? span.end_codepoint ?? span.end ?? spanStart(span)
+}
+
+type SpanExcerpt =
+  | { kind: 'highlighted'; before: string; highlight: string; after: string }
+  | { kind: 'plain'; text: string; outOfBounds: boolean }
+
+function spanExcerpt(text: string, start: number, end: number): SpanExcerpt {
+  const cpLen = Array.from(text).length
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || !(start < end)) {
+    return { kind: 'plain', text, outOfBounds: true }
+  }
+  if (end <= cpLen) {
+    return {
+      kind: 'highlighted',
+      before: sliceByCodepointsAsUtf16(text, 0, start),
+      highlight: sliceByCodepointsAsUtf16(text, start, end),
+      after: sliceByCodepointsAsUtf16(text, end, cpLen),
+    }
+  }
+  if (start > 0 && cpLen === end - start) {
+    return { kind: 'highlighted', before: '', highlight: text, after: '' }
+  }
+  return { kind: 'plain', text, outOfBounds: true }
+}
+
+function canOpenSpan(span: ChallengeSpan): boolean {
+  return Boolean(span.message_id && span.revision_id)
+}
+
+function hasNonEmptyId(value: unknown): boolean {
+  return typeof value === 'string' ? value.trim().length > 0 : Boolean(value)
+}
+
+function spanHasPinnedIds(span: ChallengeSpan): boolean {
+  return hasNonEmptyId(span.message_id) && hasNonEmptyId(span.revision_id)
+}
+
+function packetHasPinnedSpans(packet: ChallengePacket): boolean {
+  const support = Array.isArray(packet.support) ? packet.support : []
+  return [...support, ...asSpans(packet.contradict)].some(spanHasPinnedIds)
+}
+
+type ScopedFeedback = { scope: string; text: string }
+
+function scopedText(state: ScopedFeedback | null, scope: string): string | null {
+  return state?.scope === scope ? state.text : null
 }
 
 function SpanList({
   title,
   spans,
   empty,
+  corpusId,
+  snapshotId,
+  onOpenSourceAnchor,
 }: {
   title: string
   spans: ChallengeSpan[]
   empty: string
+  corpusId: string
+  snapshotId: string
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }) {
   return (
     <section className="ov-sec" aria-label={title}>
@@ -85,11 +141,16 @@ function SpanList({
           {spans.map((span, index) => {
             const start = spanStart(span)
             const end = spanEnd(span)
-            const text = typeof (span as ChallengeSpan & { text?: string }).text === 'string'
-              ? (span as ChallengeSpan & { text?: string }).text
-              : ''
-            const utf16Start = text ? utf16OffsetFromCodepoint(text, start) : null
-            const utf16End = text ? utf16OffsetFromCodepoint(text, end) : null
+            const text = typeof span.text === 'string' ? span.text : ''
+            const excerpt = text ? spanExcerpt(text, start, end) : null
+            const boundsInText =
+              excerpt?.kind === 'highlighted' &&
+              Number.isInteger(start) &&
+              Number.isInteger(end) &&
+              start >= 0 &&
+              end <= Array.from(text).length
+            const utf16Start = boundsInText ? utf16OffsetFromCodepoint(text, start) : null
+            const utf16End = boundsInText ? utf16OffsetFromCodepoint(text, end) : null
             return (
               <li key={`${span.message_id}-${span.revision_id}-${start}-${end}-${index}`}>
                 сообщение {span.message_id}, ревизия {span.revision_id}, кодовые точки {start}–
@@ -97,6 +158,37 @@ function SpanList({
                 {utf16Start != null && utf16End != null
                   ? ` (UTF-16 ${utf16Start}–${utf16End})`
                   : ''}
+                {excerpt?.kind === 'highlighted' ? (
+                  <blockquote className="mt-serif">
+                    {excerpt.before}
+                    <mark>{excerpt.highlight}</mark>
+                    {excerpt.after}
+                  </blockquote>
+                ) : null}
+                {excerpt?.kind === 'plain' ? (
+                  <blockquote className="mt-serif">
+                    {excerpt.text}
+                    {excerpt.outOfBounds ? ' границы фрагмента вне текста' : ''}
+                  </blockquote>
+                ) : null}
+                {canOpenSpan(span) ? (
+                  <button
+                    type="button"
+                    className="vw-btn"
+                    onClick={() =>
+                      onOpenSourceAnchor?.({
+                        corpusId,
+                        snapshotId,
+                        messageId: String(span.message_id),
+                        revisionId: String(span.revision_id),
+                        startCodepoint: start,
+                        endCodepoint: end,
+                      })
+                    }
+                  >
+                    Открыть в контексте
+                  </button>
+                ) : null}
               </li>
             )
           })}
@@ -165,6 +257,7 @@ export function ChallengePacketPanel({
   snapshotId,
   claimId,
   onClose,
+  onOpenSourceAnchor,
 }: ChallengePacketPanelProps) {
   const queryClient = useQueryClient()
   const [viewedContradictions, setViewedContradictions] = useState(false)
@@ -172,6 +265,9 @@ export function ChallengePacketPanel({
   const [rationale, setRationale] = useState('')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
+  const [pinNotice, setPinNotice] = useState<ScopedFeedback | null>(null)
+  const [pinError, setPinError] = useState<ScopedFeedback | null>(null)
+  const pinScope = `${corpusId}:${snapshotId}:${claimId}`
 
   const packetQuery = useQuery({
     queryKey: ['tone-challenge-packet', corpusId, snapshotId, claimId],
@@ -217,13 +313,57 @@ export function ChallengePacketPanel({
     },
   })
 
+  const pinMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      snapshotId: string
+      claimId: string
+      packetId: string
+    }) =>
+      pinToneOrChallengeFinding(vars.corpusId, {
+        snapshot_id: vars.snapshotId,
+        source_kind: 'challenge_packet',
+        source_id: vars.packetId,
+        title: 'Пакет оспаривания',
+        summary: 'Закреплённый пакет оспаривания вывода.',
+      }),
+    onSuccess: (_result, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}:${vars.claimId}`
+      setPinError((prev) => (prev?.scope === scope ? null : prev))
+      setPinNotice({ scope, text: 'Вывод закреплён в исследовании.' })
+      void queryClient.invalidateQueries({
+        queryKey: ['saved-investigations', vars.corpusId],
+      })
+    },
+    onError: (error: Error, vars) => {
+      const scope = `${vars.corpusId}:${vars.snapshotId}:${vars.claimId}`
+      setPinNotice((prev) => (prev?.scope === scope ? null : prev))
+      setPinError({
+        scope,
+        text: mapToneErrorRu(error) || 'Не удалось закрепить вывод.',
+      })
+    },
+  })
+  const pinPending = Boolean(
+    pinMutation.isPending &&
+      pinMutation.variables?.corpusId === corpusId &&
+      pinMutation.variables?.snapshotId === snapshotId &&
+      pinMutation.variables?.claimId === claimId,
+  )
+  const writePending = reviewMutation.isPending || pinPending
+  const pinNoticeText = scopedText(pinNotice, pinScope)
+  const pinErrorText = scopedText(pinError, pinScope)
+
   useEffect(() => {
     setViewedContradictions(false)
     setConsideredCompeting(false)
     setRationale('')
     setSubmitError(null)
     setSubmitted(false)
+    setPinNotice(null)
+    setPinError(null)
     reviewMutation.reset()
+    pinMutation.reset()
     // Reset local forcing state whenever the packet identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [corpusId, claimId, snapshotId])
@@ -232,12 +372,12 @@ export function ChallengePacketPanel({
     if (!onClose) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      if (reviewMutation.isPending) return
+      if (writePending) return
       onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose, reviewMutation.isPending])
+  }, [onClose, writePending])
 
   const competing = useMemo(() => packet?.competing ?? [], [packet])
 
@@ -276,7 +416,7 @@ export function ChallengePacketPanel({
       <header className="ov-sec-head">
         <h2>Оспорить этот вывод</h2>
         {onClose ? (
-          <button type="button" className="vw-btn" onClick={onClose}>
+          <button type="button" className="vw-btn" disabled={writePending} onClick={onClose}>
             Закрыть
           </button>
         ) : null}
@@ -310,6 +450,9 @@ export function ChallengePacketPanel({
           title="Опора"
           spans={packet.support ?? []}
           empty="Опорных фрагментов нет."
+          corpusId={corpusId}
+          snapshotId={snapshotId}
+          onOpenSourceAnchor={onOpenSourceAnchor}
         />
       )}
 
@@ -322,7 +465,14 @@ export function ChallengePacketPanel({
               {coverage != null ? ` (просмотрено единиц: ${coverage})` : ''}.
             </p>
           ) : (
-            <SpanList title="Найденные контрпримеры" spans={contradictSpans} empty="" />
+            <SpanList
+              title="Найденные контрпримеры"
+              spans={contradictSpans}
+              empty=""
+              corpusId={corpusId}
+              snapshotId={snapshotId}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+            />
           )}
         </section>
       )}
@@ -418,6 +568,33 @@ export function ChallengePacketPanel({
 
       {submitted ? <p>Решение записано.</p> : null}
       {submitError ? <p role="alert">{submitError}</p> : null}
+
+      {suppressed ? null : (
+        <p>
+          <button
+            type="button"
+            className="vw-btn"
+            disabled={writePending || !packetHasPinnedSpans(packet)}
+            title={
+              packetHasPinnedSpans(packet)
+                ? undefined
+                : 'Нет закреплённых фрагментов первоисточника'
+            }
+            onClick={() =>
+              pinMutation.mutate({
+                corpusId,
+                snapshotId,
+                claimId,
+                packetId: packet.packet_id,
+              })
+            }
+          >
+            Закрепить в исследовании
+          </button>
+        </p>
+      )}
+      {pinNoticeText ? <p role="status">{pinNoticeText}</p> : null}
+      {pinErrorText ? <p role="alert">{pinErrorText}</p> : null}
     </aside>
   )
 }

@@ -46,7 +46,15 @@ function stubToneFetch() {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
-      expect(url.includes('snapshot_id=snapshot-1') || url.includes('/tone/facts/build') || url.includes('/tone/change') || url.includes('/tone/dictionary')).toBeTruthy()
+      expect(
+        url.includes('snapshot_id=snapshot-1') ||
+          url.includes('/tone/facts/build') ||
+          url.includes('/tone/change') ||
+          url.includes('/tone/dictionary') ||
+          url.includes('/tone/census/sets') ||
+          url.includes('/tone/census/val02/schedule') ||
+          url.includes('/investigations/pin-finding'),
+      ).toBeTruthy()
       if (url.includes('/tone/compute/status')) {
         return json({
           corpus_id: CORPUS,
@@ -56,6 +64,29 @@ function stubToneFetch() {
           llm_queue: { total: 0, by_status: {} },
           model_lane: { enabled: false },
         })
+      }
+      if (url.includes('/tone/census?') || /\/tone\/census$/.test(url.split('?')[0] ?? '')) {
+        return json(
+          envelope({
+            annotation_set_id: 'set-1',
+            cells: {},
+            share: {
+              primary_median: 0.22,
+              primary_p05: 0.1,
+              primary_p95: 0.34,
+              manski_lower: 0.18,
+              manski_upper: 0.41,
+              unresolved_material: true,
+              published: false,
+              capped_until_val02: true,
+              state: 'ready',
+            },
+            reading_count: 420,
+            val02_verified: false,
+            census_stage: 'unverified_400',
+            display_cap_notice: 'ещё не проверено',
+          }),
+        )
       }
       if (url.includes('/tone/overview')) {
         return json(
@@ -78,6 +109,31 @@ function stubToneFetch() {
             },
             coverage: { named: 7, total: 11 },
             reading_count: 420,
+            val02_verified: false,
+            census_stage: 'unverified_400',
+          }),
+        )
+      }
+      if (url.includes('/tone/signs/') ) {
+        return json(
+          envelope({
+            card: {
+              sign_key: '))',
+              glosses: [
+                {
+                  evidence: [
+                    {
+                      message_id: 'm-sign',
+                      revision_id: 'r-sign',
+                      start: 8,
+                      end: 9,
+                      text: 'спасибо 😀 всё',
+                    },
+                  ],
+                },
+              ],
+            },
+            person: null,
           }),
         )
       }
@@ -197,6 +253,37 @@ function stubToneFetch() {
               contains_zero: true,
               screen: 'не видно с учётом пропусков',
             },
+            form11_placebo: {
+              form: 'FORM-11',
+              cue: 'laugh',
+              screen: 'не видно',
+              rulers: [
+                {
+                  window_days: 7,
+                  unit: 'talks',
+                  status: 'available',
+                  g: 0.02,
+                  p: 0.4,
+                  placebo_n: 12,
+                },
+              ],
+            },
+            nine_rulers: [
+              {
+                window_days: 7,
+                unit: 'talks',
+                status: 'available',
+                g: 0.02,
+                p: 0.4,
+                placebo_n: 12,
+              },
+            ],
+            form12b_label_bounds: {
+              status: 'available',
+              form: 'FORM-12b',
+              label: 'шутка',
+              manski_period: { diff_lower: -0.05, diff_upper: 0.07, contains_zero: true },
+            },
           }),
         )
       }
@@ -211,7 +298,15 @@ function stubToneFetch() {
         )
       }
       if (url.includes('/tone/voices')) {
-        return json(envelope({ counts: { quote: 3 }, shares: { quote: 1 }, form: 'FORM-22' }))
+        return json(
+          envelope({
+            counts: { quote: 3 },
+            shares: { quote: 1 },
+            form: 'FORM-22',
+            measurement_basis: 'cue_counts',
+            published_as_census_share: false,
+          }),
+        )
       }
       if (url.includes('/tone/irony-pairs')) {
         return json(
@@ -225,10 +320,26 @@ function stubToneFetch() {
         )
       }
       if (url.includes('/tone/frames')) {
-        return json(envelope({ topics: { спор: { ирония: 2 } }, form: 'FORM-24' }))
+        return json(
+          envelope({
+            topics: { спор: { ирония: 2 } },
+            form: 'FORM-24',
+            measurement_basis: 'cue_counts',
+            published_as_census_share: false,
+          }),
+        )
       }
       if (url.includes('/tone/chills')) {
-        return json(envelope({ items: [], candidate_count: 0, form: 'FORM-29' }))
+        return json(
+          envelope({
+            items: [],
+            candidate_count: 0,
+            form: 'FORM-29',
+            calibration_status: 'uncalibrated_candidates',
+            threshold_calibrated: false,
+            published_as_rate: false,
+          }),
+        )
       }
       if (url.includes('/tone/shapes')) {
         return json(envelope({ items: [{ talk_id: 't1', archetype: 'обмен', n_messages: 4 }], form: 'FORM-26' }))
@@ -1263,6 +1374,521 @@ it('maps spaced tone backend errors and raw English or HTTP strings to Russian',
   expect(mapToneErrorRu(new Error('http 503'))).toBe('Не удалось выполнить запрос.')
   expect(mapToneErrorRu(new Error('unmocked /tone/overview'))).toBe('Не удалось выполнить запрос.')
   expect(mapToneErrorRu(new Error('Снимок недоступен'))).toBe('Снимок недоступен')
+  expect(mapToneErrorRu(new Error("Tone claim 'dict-claim-1' has no snapshot-pinned evidence."))).toBe(
+    'У вывода нет фрагментов, закреплённых за этим снимком.',
+  )
+  expect(mapToneErrorRu(new Error("ChallengePacket 'packet-1' is suppressed."))).toBe(
+    'Этот вывод скрыт для текущего снимка.',
+  )
+  expect(mapToneErrorRu(new Error("Tone claim 'dict-claim-1' not found in corpus 'corpus-1'."))).toBe(
+    'Утверждение тона не найдено в этом корпусе.',
+  )
+})
+
+it('shows staged 100 to 400 census progress, VAL-02 cap notice, and schedules a blind reread', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/val02/schedule') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { snapshot_id: string; min_delay_days: number }
+      expect(body.snapshot_id).toBe(SNAPSHOT)
+      expect(body.min_delay_days).toBe(14)
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'val02-set',
+        source_set_id: 'set-1',
+        already_scheduled: false,
+        val02_status: 'scheduled',
+      })
+    }
+    if (url.includes('/tone/census?') || /\/tone\/census$/.test(url.split('?')[0] ?? '')) {
+      expect(url).toContain('snapshot_id=snapshot-1')
+      expect(url).toContain('annotation_set_id=set-1')
+      return json(
+        envelope({
+          annotation_set_id: 'set-1',
+          cells: {},
+          share: { published: false, capped_until_val02: true, unresolved_material: false },
+          reading_count: 420,
+          val02_verified: false,
+          census_stage: 'unverified_400',
+          display_cap_notice: 'ещё не проверено',
+        }),
+      )
+    }
+    if (url.includes('/tone/overview')) {
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 0, total: 0 },
+          reading_count: 420,
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const { container, getByRole } = renderPage()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Ступени переписи: сначала 100 чтений')
+  })
+  expect(container.textContent).toContain('Доля ещё не проверена')
+  fireEvent.click(getByRole('button', { name: 'Запланировать слепую перепроверку (VAL-02, 14 дн.)' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Слепая перепроверка VAL-02 запланирована на 14 дней.')
+  })
+})
+
+it('creates stage-1 census at 100 and expands to 400 when stage 1 is ready', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/sets') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { target_size: number; snapshot_id: string }
+      expect(body.snapshot_id).toBe(SNAPSHOT)
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'set-created',
+        name: 'Перепись тона',
+        target_size: body.target_size,
+        status: 'open',
+      })
+    }
+    if (url.includes('/tone/census/sets')) {
+      return json({ corpus_id: CORPUS, snapshot_id: SNAPSHOT, items: [], latest_set_id: null })
+    }
+    if (url.includes('/tone/census?') || /\/tone\/census$/.test(url.split('?')[0] ?? '')) {
+      return json(
+        envelope({
+          annotation_set_id: 'set-created',
+          cells: {},
+          share: { published: false, unresolved_material: false },
+          reading_count: 120,
+          val02_verified: false,
+          census_stage: 'bounded_100_399',
+        }),
+      )
+    }
+    if (url.includes('/tone/overview')) {
+      return json(
+        envelope({
+          census: {
+            primary_median: 0.2,
+            primary_p05: 0.1,
+            primary_p95: 0.3,
+            manski_lower: 0.1,
+            manski_upper: 0.44,
+            unresolved_material: false,
+            published: false,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 0, total: 0 },
+          reading_count: 120,
+        }),
+      )
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const { container, getByRole } = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Создать набор переписи')
+  })
+  fireEvent.click(getByRole('button', { name: 'Создать набор переписи' }))
+  await waitFor(() => {
+    const created = fetchMock.mock.calls.find(
+      (call) => String(call[0]).includes('/tone/census/sets') && call[1]?.method === 'POST',
+    )
+    expect(JSON.parse(String(created?.[1]?.body)).target_size).toBe(100)
+  })
+  await waitFor(() => {
+    expect(container.textContent).toContain('Расширить перепись до 400')
+  })
+  fireEvent.click(getByRole('button', { name: 'Расширить перепись до 400' }))
+  await waitFor(() => {
+    const posts = fetchMock.mock.calls.filter(
+      (call) => String(call[0]).includes('/tone/census/sets') && call[1]?.method === 'POST',
+    )
+    expect(JSON.parse(String(posts.at(-1)?.[1]?.body)).target_size).toBe(400)
+  })
+})
+
+it('shows FORM-11 placebo, nine rulers, and FORM-12b label bounds without per-person rates', async () => {
+  stubToneFetch()
+  const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>
+  const { container, getByRole } = renderPage()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Динамика и сдвиги')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Динамика и сдвиги' }))
+  fireEvent.click(getByRole('button', { name: 'Сравнить периоды' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Плацебо FORM-11')
+  })
+  expect(container.textContent).toContain('Окно 7 дн., разговоры')
+  expect(container.textContent).toContain('FORM-12b')
+  expect(container.textContent).toContain('Персональные доли людей не показываются')
+  expect(container.textContent).not.toContain('rate_before')
+  const changeCall = fetchMock.mock.calls.find((call) => String(call[0]).includes('/tone/change'))
+  const body = JSON.parse(String(changeCall?.[1]?.body)) as {
+    event_at: string
+    label: string
+    task: string
+  }
+  expect(body.event_at).toBeTruthy()
+  expect(body.label).toBe('шутка')
+  expect(body.task).toBe('tone_key')
+})
+
+it('opens sign-card evidence in context and pins a dictionary tone claim', async () => {
+  stubToneFetch()
+  const original = globalThis.fetch as ReturnType<typeof vi.fn>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/tone/dictionary')) {
+        return json({
+          corpus_id: CORPUS,
+          snapshot_id: SNAPSHOT,
+          items: [
+            {
+              id: 'dict-claim-1',
+              sign_key: '))',
+              gloss: 'улыбка в этом чате',
+              participant_id: null,
+              evidence: [
+                {
+                  message_id: 'm-dict',
+                  revision_id: 'r-dict',
+                  start: 0,
+                  end: 2,
+                },
+              ],
+              supersedes_id: null,
+              status: 'active',
+            },
+          ],
+        })
+      }
+      if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          source_kind: string
+          source_id: string
+          snapshot_id: string
+        }
+        expect(body).toMatchObject({
+          source_kind: 'tone_claim',
+          source_id: 'dict-claim-1',
+          snapshot_id: SNAPSHOT,
+        })
+        return json({ investigation_id: 'inv-tone' }, 201)
+      }
+      return original(input, init)
+    }),
+  )
+  const onOpenSourceAnchor = vi.fn()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+  const { container, getByRole, getAllByRole } = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak
+        corpusId={CORPUS}
+        snapshotId={SNAPSHOT}
+        annotationSetId="set-1"
+        onOpenSourceAnchor={onOpenSourceAnchor}
+      />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(container.textContent).toContain('Знаки и словарь')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Знаки и словарь' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain(')) · smile · 4')
+  })
+  fireEvent.click(getByRole('button', { name: ')) · smile · 4' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Карточка знака ))')
+    expect(container.textContent).toContain('m-sign')
+  })
+  fireEvent.click(getAllByRole('button', { name: 'Открыть в контексте' })[0]!)
+  expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+    corpusId: CORPUS,
+    snapshotId: SNAPSHOT,
+    messageId: 'm-sign',
+    revisionId: 'r-sign',
+    startCodepoint: 8,
+    endCodepoint: 9,
+  })
+  fireEvent.click(getByRole('button', { name: 'Закрепить в исследовании' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Вывод закреплён в исследовании.')
+  })
+  expect(
+    invalidateSpy.mock.calls.some((call) =>
+      JSON.stringify(call[0]?.queryKey ?? call[0]).includes('saved-investigations'),
+    ),
+  ).toBe(true)
+})
+
+it('keeps dictionary pin disabled when a gloss has no snapshot-pinned evidence', async () => {
+  stubToneFetch()
+  const { container, getByRole } = renderPage()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Знаки и словарь')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Знаки и словарь' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('улыбка в этом чате')
+  })
+  const pin = getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement
+  expect(pin.disabled).toBe(true)
+  expect(pin.title).toBe('Нет закреплённых фрагментов первоисточника')
+})
+
+it('does not leak pin or VAL-02 notice and pending state across snapshot switches', async () => {
+  let releasePin: (() => void) | undefined
+  let releaseVal02: (() => void) | undefined
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const snapshotId = url.includes('snapshot_id=snapshot-2') ? 'snapshot-2' : SNAPSHOT
+    if (url.includes('/tone/compute/status')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        facts_ready: true,
+        watermark: null,
+        llm_queue: { total: 0, by_status: {} },
+        model_lane: { enabled: false },
+      })
+    }
+    if (url.includes('/tone/census/val02/schedule') && init?.method === 'POST') {
+      await new Promise<void>((resolve) => {
+        releaseVal02 = resolve
+      })
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: SNAPSHOT,
+        annotation_set_id: 'val02-set',
+        source_set_id: 'set-1',
+        already_scheduled: false,
+        val02_status: 'scheduled',
+      })
+    }
+    if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+      await new Promise<void>((resolve) => {
+        releasePin = resolve
+      })
+      return json({ investigation_id: 'inv-tone' }, 201)
+    }
+    if (url.includes('/tone/census?') || /\/tone\/census$/.test(url.split('?')[0] ?? '')) {
+      return json({
+        ...envelope({
+          annotation_set_id: 'set-1',
+          cells: {},
+          share: { published: false, capped_until_val02: true, unresolved_material: false },
+          reading_count: 420,
+          val02_verified: false,
+          census_stage: 'unverified_400',
+        }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/overview')) {
+      return json({
+        ...envelope({
+          census: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+          cue_counts: { days: [], unit: 'cue_count', tone_share: null, form: 'DEF-10' },
+          coverage: { named: 0, total: 0 },
+          reading_count: 420,
+        }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/census/shares')) {
+      return json({
+        ...envelope({
+          annotation_set_id: 'set-1',
+          cells: {},
+          share: {
+            primary_median: 0.22,
+            primary_p05: 0.1,
+            primary_p95: 0.34,
+            manski_lower: 0.18,
+            manski_upper: 0.41,
+            unresolved_material: false,
+            published: true,
+            state: 'ready',
+          },
+        }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/signs/') ) {
+      return json({
+        ...envelope({ card: { sign_key: '))', glosses: [] }, person: null }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/signs')) {
+      return json({
+        ...envelope({ items: [{ sign_key: '))', sign_kind: 'smile', uses: 4 }] }),
+        snapshot_id: snapshotId,
+      })
+    }
+    if (url.includes('/tone/dictionary')) {
+      return json({
+        corpus_id: CORPUS,
+        snapshot_id: snapshotId,
+        items: [
+          {
+            id: snapshotId === SNAPSHOT ? 'dict-claim-1' : 'dict-claim-2',
+            sign_key: '))',
+            gloss: snapshotId === SNAPSHOT ? 'улыбка в этом чате' : 'улыбка на другом снимке',
+            participant_id: null,
+            evidence: [{ message_id: 'm-dict', revision_id: 'r-dict', start: 0, end: 2 }],
+            supersedes_id: null,
+            status: 'active',
+          },
+        ],
+      })
+    }
+    if (url.includes('/tone/phrases')) {
+      return json({
+        ...envelope({ catchphrases: [], rituals: [], stories: [], lexical_lifecycle: [] }),
+        snapshot_id: snapshotId,
+      })
+    }
+    return json({ detail: `unmocked ${url}` }, 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId={SNAPSHOT} annotationSetId="set-1" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Запланировать слепую перепроверку')
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Запланировать слепую перепроверку (VAL-02, 14 дн.)' }))
+  await waitFor(() => {
+    expect(
+      (view.getByRole('button', { name: 'Запланировать слепую перепроверку (VAL-02, 14 дн.)' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+  })
+  fireEvent.click(view.getByRole('tab', { name: 'Знаки и словарь' }))
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('улыбка в этом чате')
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Закрепить в исследовании' }))
+  await waitFor(() => {
+    expect((view.getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <HowWeSpeak corpusId={CORPUS} snapshotId="snapshot-2" annotationSetId="set-1" />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('улыбка на другом снимке')
+  })
+  expect(view.container.textContent).not.toContain('Вывод закреплён в исследовании.')
+  expect((view.getByRole('button', { name: 'Закрепить в исследовании' }) as HTMLButtonElement).disabled).toBe(
+    false,
+  )
+  fireEvent.click(view.getByRole('tab', { name: 'Обзор и перепись' }))
+  await waitFor(() => {
+    expect(view.container.textContent).toContain('Запланировать слепую перепроверку')
+  })
+  expect(view.container.textContent).not.toContain('Слепая перепроверка VAL-02 запланирована на 14 дней.')
+  expect(
+    (view.getByRole('button', { name: 'Запланировать слепую перепроверку (VAL-02, 14 дн.)' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false)
+
+  releasePin?.()
+  releaseVal02?.()
+  await waitFor(() => {
+    expect(view.container.textContent).not.toContain('Вывод закреплён в исследовании.')
+  })
+  expect(view.container.textContent).not.toContain('Слепая перепроверка VAL-02 запланирована на 14 дней.')
+})
+
+it('labels Wave 6 cue counts separately from census-calibrated shares', async () => {
+  stubToneFetch()
+  const { container, getByRole } = renderPage()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Расширенные слои')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Расширенные слои' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('без калибровки переписью')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Рамки' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('без калибровки переписью')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Паузы и охлаждение' }))
+  await waitFor(() => {
+    expect(container.textContent).toContain('Порог ещё не калиброван')
+  })
 })
 
 it('invalidates sibling tone queries after rebuild, shows rebuild errors, and tab errors instead of perpetual loading', async () => {
