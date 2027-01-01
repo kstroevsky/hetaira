@@ -683,3 +683,169 @@ it('maps lab HTTP and raw English errors to Russian without rewriting Cyrillic m
     'лаборатория временно недоступна',
   )
 })
+
+it('shows §6.5 forcing metrics after reveal and loads emoji-safe evidence on demand', async () => {
+  const urls: string[] = []
+  const onOpenSourceAnchor = vi.fn()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes('/experimental-lab/settings')) return json(ON_SETTINGS)
+      if (url.includes('/snapshots')) return json(SNAPSHOTS)
+      if (url.includes('/participants') && !url.includes('/experimental-lab/')) return json(ROSTER)
+      if (url.includes('/e1-clinical')) {
+        return json({
+          run_id: 'run-1',
+          items: [
+            {
+              id: 'e1-1',
+              participant_id: 'p1',
+              signal_key: 'absolutist_rate',
+              window_start_day: 20,
+              window_end_day: 33,
+              baseline_median: 0.04,
+              window_median: 0.09,
+              mad: 0.01,
+              effect: 5,
+              boot_low: 0.02,
+              boot_high: 0.08,
+              days_baseline: 20,
+              days_window: 12,
+              state: 'shown',
+              competing: { explanations: ['событие всего чата'] },
+              evidence: null,
+              split_half_stability: null,
+              entropy_norm: 0.42,
+            },
+          ],
+        })
+      }
+      if (url.includes('/experimental-lab/evidence/e1-1')) {
+        expect(url).toContain('snapshot_id=snap-1')
+        return json({
+          card_id: 'e1-1',
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          submodule: 'clinical_signals',
+          items: [
+            {
+              message_id: 'm-emoji',
+              revision_id: 'r-emoji',
+              span_start: 2,
+              span_end: 4,
+              text: 'ок😀да!',
+            },
+          ],
+          split_half_stability: null,
+          entropy_norm: 0.42,
+        })
+      }
+      if (labPath(url)) return json({ run_id: 'run-1', items: [] })
+      return json({ detail: 'unexpected' }, 500)
+    }),
+  )
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ExperimentalLabWorkbench
+        corpusId="c1"
+        snapshotId="snap-1"
+        onOpenSourceAnchor={onOpenSourceAnchor}
+      />
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText(/положительная прогностическая ценность неизвестна/)).toBeTruthy()
+  expect(screen.queryByText(/Устойчивость по половинам/)).toBeNull()
+  expect(urls.some((url) => url.includes('/experimental-lab/evidence/'))).toBe(false)
+  await revealNumbers()
+  expect(await screen.findByText('Устойчивость по половинам: нет данных')).toBeTruthy()
+  expect(screen.getByText('Нормированная энтропия: 0,42')).toBeTruthy()
+  expect(screen.queryByText('Устойчивость по половинам: 0,00')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Показать первоисточник' }))
+  expect(await screen.findByText('😀д')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Открыть в контексте' }))
+  expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+    corpusId: 'c1',
+    snapshotId: 'snap-1',
+    messageId: 'm-emoji',
+    revisionId: 'r-emoji',
+    startCodepoint: 2,
+    endCodepoint: 4,
+  })
+})
+
+it('refuses inverted or out-of-bounds lab evidence spans without highlighting', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/experimental-lab/settings')) return json(ON_SETTINGS)
+      if (url.includes('/snapshots')) return json(SNAPSHOTS)
+      if (url.includes('/participants') && !url.includes('/experimental-lab/')) return json(ROSTER)
+      if (url.includes('/e1-clinical')) {
+        return json({
+          run_id: 'run-1',
+          items: [
+            {
+              id: 'e1-bad',
+              participant_id: 'p1',
+              signal_key: 'absolutist_rate',
+              window_start_day: 20,
+              window_end_day: 33,
+              baseline_median: 0.04,
+              window_median: 0.09,
+              mad: 0.01,
+              effect: 5,
+              boot_low: 0.02,
+              boot_high: 0.08,
+              days_baseline: 20,
+              days_window: 12,
+              state: 'shown',
+              competing: { explanations: ['событие всего чата'] },
+              evidence: null,
+              split_half_stability: 0.5,
+              entropy_norm: 0.1,
+            },
+          ],
+        })
+      }
+      if (url.includes('/experimental-lab/evidence/e1-bad')) {
+        return json({
+          card_id: 'e1-bad',
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          submodule: 'clinical_signals',
+          items: [
+            {
+              message_id: 'm-bad',
+              revision_id: 'r-bad',
+              span_start: 4,
+              span_end: 2,
+              text: 'abcdef',
+            },
+            {
+              message_id: 'm-over',
+              revision_id: 'r-over',
+              span_start: 0,
+              span_end: 99,
+              text: 'xyz',
+            },
+          ],
+        })
+      }
+      if (labPath(url)) return json({ run_id: 'run-1', items: [] })
+      return json({ detail: 'unexpected' }, 500)
+    }),
+  )
+  renderLab()
+  await revealNumbers()
+  fireEvent.click(await screen.findByRole('button', { name: 'Показать первоисточник' }))
+  await waitFor(() => {
+    expect((document.body.textContent ?? '').includes('abcdef')).toBe(true)
+  })
+  expect((document.body.textContent ?? '').includes('xyz')).toBe(true)
+  expect(screen.getAllByText('границы фрагмента вне текста')).toHaveLength(2)
+  expect(document.querySelector('mark')).toBeNull()
+})

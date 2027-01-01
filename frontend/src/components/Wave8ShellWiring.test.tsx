@@ -994,6 +994,179 @@ it('opens lab consent and community frontier panels from MethodsHubView', async 
   expect(await screen.findByLabelText('Методы сообщества')).toBeTruthy()
 })
 
+it('forwards onOpenSourceAnchor from MethodsHubView to frontier and lab panels', async () => {
+  const onOpenSourceAnchor = vi.fn()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/recalculation-status')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          status: 'idle',
+          calculated_run_types: [],
+          stale_run_types: [],
+        })
+      }
+      if (url.includes('/experimental-lab/settings')) {
+        return json({
+          lab_enabled: true,
+          clinical_signals: true,
+          cognitive_complexity: false,
+          sensitivity_triggers: false,
+          comparative_rankings: false,
+          csd_patterns: false,
+          bradley_terry: false,
+          cutler_breiman: false,
+          signed_balance: false,
+          consent_text_version: 'lab-consent-ru@0.1.0',
+          consented_at: '2024-03-01T00:00:00+00:00',
+        })
+      }
+      if (url.includes('/snapshots')) {
+        return json([
+          {
+            id: 'snap-1',
+            corpus_id: 'c1',
+            parent_snapshot_id: null,
+            manifest_hash: 'abc',
+            message_count: 12,
+            label: 'latest',
+            is_latest: true,
+            created_at: '2024-03-01T00:00:00Z',
+          },
+        ])
+      }
+      if (url.includes('/participants') && !url.includes('/experimental-lab/')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          participants: [
+            {
+              id: 'p1',
+              display_name: 'Анна',
+              initials: 'А',
+              snapshot_message_count: 40,
+              linked_accounts_count: 1,
+              live_claim_count: 0,
+            },
+          ],
+        })
+      }
+      if (url.includes('/e1-clinical')) {
+        return json({
+          run_id: 'run-1',
+          items: [
+            {
+              id: 'e1-1',
+              participant_id: 'p1',
+              signal_key: 'absolutist_rate',
+              window_start_day: 20,
+              window_end_day: 33,
+              baseline_median: 0.04,
+              window_median: 0.09,
+              mad: 0.01,
+              effect: 5,
+              boot_low: 0.02,
+              boot_high: 0.08,
+              days_baseline: 20,
+              days_window: 12,
+              state: 'shown',
+              competing: { explanations: ['событие всего чата'] },
+              evidence: null,
+              split_half_stability: 0.8,
+              entropy_norm: 0.2,
+            },
+          ],
+        })
+      }
+      if (url.includes('/experimental-lab/evidence/e1-1')) {
+        return json({
+          card_id: 'e1-1',
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          submodule: 'clinical_signals',
+          items: [
+            {
+              message_id: 'm-lab',
+              revision_id: 'r-lab',
+              span_start: 0,
+              span_end: 4,
+              text: 'текст',
+            },
+          ],
+        })
+      }
+      if (url.includes('/culture/lineages')) {
+        return json({
+          corpus_id: 'c1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'lin-1',
+              phrase_key: 'ну такое',
+              variant_keys: ['ну такое'],
+              origin_message_id: 'm-9',
+              origin_revision_id: 'r-9',
+              origin_span_start: 0,
+              origin_span_end: 7,
+              origin_participant_id: 'p-4',
+              state_lifecycle: 'peak',
+              peak_day: 12,
+              evidence: {},
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/') || url.includes('/multiplex') || url.includes('/culture')) {
+        return json({ corpus_id: 'c1', snapshot_id: 'snap-1', items: [] })
+      }
+      if (url.includes('/experimental-lab/')) {
+        return json({ run_id: 'run-1', items: [] })
+      }
+      return json({ items: [] })
+    }),
+  )
+
+  renderQuery(
+    <MethodsHubView
+      corpusId="c1"
+      snapshotId="snap-1"
+      onOpenMethod={vi.fn()}
+      onOpenGuide={vi.fn()}
+      onOpenSourceAnchor={onOpenSourceAnchor}
+    />,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: /Упоминания, связи и культура чата/ }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'Культура и нормы' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'm-9 / r-9' }))
+  expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+    corpusId: 'c1',
+    snapshotId: 'snap-1',
+    messageId: 'm-9',
+    revisionId: 'r-9',
+    startCodepoint: 0,
+    endCodepoint: 7,
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: '← Методы и проверка' }))
+  fireEvent.click(screen.getByRole('button', { name: /Экспериментальная лаборатория/ }))
+  expect(await screen.findByText('Выключить лабораторию')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Показать число' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Показать первоисточник' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Открыть в контексте' }))
+  expect(onOpenSourceAnchor).toHaveBeenLastCalledWith({
+    corpusId: 'c1',
+    snapshotId: 'snap-1',
+    messageId: 'm-lab',
+    revisionId: 'r-lab',
+    startCodepoint: 0,
+    endCodepoint: 4,
+  })
+})
+
 it('treats single_reader_census_v1 as task judgments and keeps tone payload fields', async () => {
   const posted: Array<[string, unknown]> = []
   const text = 'ок😀да'

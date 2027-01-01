@@ -99,6 +99,8 @@ export type LabClinicalItem = {
   state: string
   competing: Record<string, unknown> | unknown[] | null
   evidence: unknown[] | Record<string, unknown> | null
+  split_half_stability?: number | null
+  entropy_norm?: number | null
 }
 
 export type LabClinicalRead = {
@@ -120,6 +122,8 @@ export type LabCognitiveItem = {
   coverage: number | null
   state: string
   caveats: Record<string, unknown> | unknown[] | null
+  split_half_stability?: number | null
+  entropy_norm?: number | null
 }
 
 export type LabCognitiveRead = {
@@ -143,6 +147,8 @@ export type LabSensitivityItem = {
   state: string
   competing: Record<string, unknown> | unknown[] | null
   evidence: unknown[] | Record<string, unknown> | null
+  split_half_stability?: number | null
+  entropy_norm?: number | null
 }
 
 export type LabSensitivityRead = {
@@ -166,6 +172,8 @@ export type LabRankingItem = {
   rankogram: unknown[] | Record<string, unknown> | null
   state: string
   evidence: Record<string, unknown> | unknown[] | null
+  split_half_stability?: number | null
+  entropy_norm?: number | null
 }
 
 export type LabRankingsRead = {
@@ -263,6 +271,24 @@ export type LabDerivedWipeRead = {
   deleted: number
 }
 
+export type LabEvidenceAnchor = {
+  message_id: string
+  revision_id: string
+  span_start: number
+  span_end: number
+  text?: string | null
+}
+
+export type LabEvidenceRead = {
+  card_id: string
+  corpus_id: string
+  snapshot_id: string
+  submodule: string
+  items: LabEvidenceAnchor[]
+  split_half_stability?: number | null
+  entropy_norm?: number | null
+}
+
 function labBase(corpusId: string): string {
   return `/api/corpora/${encodeURIComponent(corpusId)}/experimental-lab`
 }
@@ -293,6 +319,8 @@ const LAB_ERROR_RU: Record<string, string> = {
   lab_invalid: 'Запрос лаборатории составлен неверно.',
   snapshot_id_required: 'Нужен идентификатор снимка.',
   participant_id_required: 'Нужен идентификатор участника.',
+  card_not_found: 'Карточка лаборатории не найдена.',
+  card_suppressed: 'Карточка скрыта для этого участника.',
   'HTTP 404': 'Ресурс экспериментального раздела не найден.',
   'snapshot_id is required': 'Нужен идентификатор снимка.',
   'participant_id is required': 'Нужен идентификатор участника.',
@@ -480,5 +508,19 @@ export function deleteLabDerived(
   return labRequest(
     `${labBase(corpusId)}/derived${querySuffix({ snapshot_id: snapshotId })}`,
     { method: 'DELETE' },
+  )
+}
+
+export function fetchLabCardEvidence(
+  corpusId: string,
+  cardId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<LabEvidenceRead> {
+  return labRequest(
+    `${labBase(corpusId)}/evidence/${encodeURIComponent(cardId)}${querySuffix({
+      snapshot_id: snapshotId,
+    })}`,
+    signal ? { signal } : undefined,
   )
 }

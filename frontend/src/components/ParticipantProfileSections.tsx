@@ -18,6 +18,8 @@ import {
   fetchPersonProfile,
   fetchPersonStories,
   fetchProfileSettings,
+  fetchRecognitionAccuracy,
+  pinProfileFinding,
   fetchPsychCoping,
   fetchPsychFraming,
   fetchPsychIdiographic,
@@ -35,6 +37,7 @@ import {
   listProfileRuns,
   listRecognitionTrials,
   mapProfileErrorRu,
+  mapProfilePinErrorRu,
   putPsychSettings,
   putScopedProfileSettings,
   putVisibilityPolicy,
@@ -149,6 +152,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+function firstNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return undefined
+}
+
 function spansOf(value: unknown): EvidenceSpan[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
@@ -158,11 +168,78 @@ function spansOf(value: unknown): EvidenceSpan[] {
       {
         message_id: row.message_id,
         revision_id: typeof row.revision_id === 'string' ? row.revision_id : null,
-        span_start: typeof row.span_start === 'number' ? row.span_start : undefined,
-        span_end: typeof row.span_end === 'number' ? row.span_end : undefined,
+        span_start: firstNumber(row.span_start, row.start, row.start_codepoint),
+        span_end: firstNumber(row.span_end, row.end, row.end_codepoint),
       },
     ]
   })
+}
+
+function spansFromPayloadList(value: unknown): EvidenceSpan[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    const record = asRecord(item)
+    return record ? spansOf(record.evidence) : []
+  })
+}
+
+function spansOfFinding(row: PersonFinding): EvidenceSpan[] {
+  const fromEvidence = spansOf(row.evidence)
+  const payload = asRecord(row.payload)
+  return [
+    ...fromEvidence,
+    ...spansFromPayloadList(payload?.items),
+    ...spansFromPayloadList(payload?.reactions),
+  ]
+}
+
+function hasPinnableRowSpans(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) return false
+  return value.some((item) => {
+    const row = asRecord(item)
+    return Boolean(
+      row &&
+        typeof row.message_id === 'string' &&
+        row.message_id.trim() &&
+        typeof row.revision_id === 'string' &&
+        row.revision_id.trim(),
+    )
+  })
+}
+
+function findingHasPinnableSpans(row: PersonFinding): boolean {
+  return hasPinnableRowSpans(row.evidence) || hasPinnableRowSpans(row.counter)
+}
+
+const FINDING_KIND_RU: Record<string, string> = {
+  p9_jokes: 'Шутки по знакам чата',
+  if_then: 'Ситуация «если — тогда»',
+  p12: 'Ситуация «если — тогда»',
+  topic: 'Тема',
+  own_word: 'Своё слово',
+  p7_period_trend: 'Тренд периода',
+  pair: 'Пара',
+  p14: 'Пара',
+  f3_t2_hours: 'Часы сообщений',
+}
+
+function findingPinTitle(row: PersonFinding): string {
+  const kindLabel = FINDING_KIND_RU[row.kind] ?? 'Вывод профиля'
+  return `${kindLabel}: ${row.subject_key}`.slice(0, 240)
+}
+
+const PIN_UNAVAILABLE_TOOLTIP = 'Нет закреплённых ссылок на первоисточник в записи вывода'
+
+function formatAccuracyNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'нет данных'
+  return String(value)
+}
+
+function formatAccuracyInterval(
+  interval: { low: number | null; high: number | null } | null | undefined,
+): string {
+  if (!interval || (interval.low == null && interval.high == null)) return 'нет данных'
+  return `${formatAccuracyNumber(interval.low)}–${formatAccuracyNumber(interval.high)}`
 }
 
 function johariSpans(evidence: unknown): EvidenceSpan[] {
@@ -377,16 +454,28 @@ function FindingBlock({
   rows,
   corpusId,
   snapshotId,
+  participantId,
   onOpenSourceAnchor,
   onChallengeClaim,
+  onPinFinding,
+  pinPending,
 }: {
   title: string
   empty: string
   rows: PersonFinding[]
   corpusId: string
   snapshotId: string
+  participantId: string
   onOpenSourceAnchor?: (link: SourceDeepLink) => void
   onChallengeClaim?: (claimId: string) => void
+  onPinFinding?: (vars: {
+    corpusId: string
+    snapshotId: string
+    participantId: string
+    findingId: string
+    title: string
+  }) => void
+  pinPending?: boolean
 }) {
   return (
     <>
@@ -395,15 +484,36 @@ function FindingBlock({
       <ul>
         {rows.map((row) => {
           const claimId = backendClaimId(row.id)
+          const canPin = findingHasPinnableSpans(row)
           return (
             <li key={row.id}>
               {row.subject_key}: {row.state === 'little_data' ? 'мало данных' : row.state}
               <SpanBadges
                 corpusId={corpusId}
                 snapshotId={snapshotId}
-                spans={spansOf(row.evidence)}
+                spans={spansOfFinding(row)}
                 onOpenSourceAnchor={onOpenSourceAnchor}
               />
+              {row.state === 'shown' && onPinFinding ? (
+                <button
+                  type="button"
+                  className="vw-btn sm"
+                  disabled={pinPending || !canPin}
+                  title={canPin ? undefined : PIN_UNAVAILABLE_TOOLTIP}
+                  onClick={() => {
+                    if (!canPin) return
+                    onPinFinding({
+                      corpusId,
+                      snapshotId,
+                      participantId,
+                      findingId: row.id,
+                      title: findingPinTitle(row),
+                    })
+                  }}
+                >
+                  Закрепить в исследовании
+                </button>
+              ) : null}
               {claimId && onChallengeClaim ? (
                 <button
                   type="button"
@@ -526,6 +636,7 @@ export function ParticipantProfileSections({
   const [hexacoCount, setHexacoCount] = useState<60 | 100>(60)
   const [answers, setAnswers] = useState<Record<number, number>>({})
   const [trialChoice, setTrialChoice] = useState<string>('')
+  const [pinFeedback, setPinFeedback] = useState<string | null>(null)
   const [partnerId, setPartnerId] = useState('')
   const [importedPrompts, setImportedPrompts] = useState<Partial<Record<string, string[]>>>({})
   const [promptImportError, setPromptImportError] = useState<string | null>(null)
@@ -588,6 +699,14 @@ export function ParticipantProfileSections({
     queryKey: ['recognition-trials', corpusId, snapshotId],
     queryFn: ({ signal }) => listRecognitionTrials(corpusId, snapshotId, undefined, signal),
     enabled: snapshotReady,
+  })
+  const profileRunIdForAccuracy =
+    profileQuery.data?.run_id ?? profileRunsQuery.data?.latest?.id ?? null
+  const recognitionAccuracyQuery = useQuery({
+    queryKey: ['recognition-accuracy', corpusId, snapshotId, profileRunIdForAccuracy],
+    queryFn: ({ signal }) =>
+      fetchRecognitionAccuracy(corpusId, snapshotId, profileRunIdForAccuracy ?? undefined, signal),
+    enabled: snapshotReady && Boolean(profileRunIdForAccuracy),
   })
   const psychSettingsQuery = useQuery({
     queryKey: ['psych-settings', corpusId],
@@ -674,6 +793,9 @@ export function ParticipantProfileSections({
       queryKey: ['recognition-trials', scope.corpusId, scope.snapshotId],
     })
     void queryClient.invalidateQueries({
+      queryKey: ['recognition-accuracy', scope.corpusId, scope.snapshotId],
+    })
+    void queryClient.invalidateQueries({
       queryKey: ['fact-review-queue', scope.corpusId, scope.snapshotId],
     })
     void queryClient.invalidateQueries({
@@ -720,7 +842,8 @@ export function ParticipantProfileSections({
 
   useEffect(() => {
     setAnswers({})
-  }, [corpusId, participantId])
+    setPinFeedback(null)
+  }, [corpusId, participantId, snapshotId])
 
   const consentScope = `${corpusId}:${participantId}`
   const scopedGrantedConsentId =
@@ -779,6 +902,42 @@ export function ParticipantProfileSections({
         chosen_id: payload.chosen_id,
       }),
     onSuccess: invalidate,
+  })
+  const pinFindingMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      snapshotId: string
+      participantId: string
+      findingId: string
+      title: string
+    }) =>
+      pinProfileFinding(vars.corpusId, {
+        snapshot_id: vars.snapshotId,
+        source_kind: 'profile_finding',
+        source_id: vars.findingId,
+        title: vars.title,
+      }),
+    onSuccess: (_row, vars) => {
+      if (
+        vars.corpusId !== corpusId ||
+        vars.participantId !== participantId ||
+        vars.snapshotId !== snapshotId
+      ) {
+        return
+      }
+      setPinFeedback('Вывод закреплён в исследовании.')
+      void queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
+    },
+    onError: (error, vars) => {
+      if (
+        vars.corpusId !== corpusId ||
+        vars.participantId !== participantId ||
+        vars.snapshotId !== snapshotId
+      ) {
+        return
+      }
+      setPinFeedback(mapProfilePinErrorRu(error))
+    },
   })
   const psychSettingsMutation = useMutation({
     mutationFn: (tier2_on: boolean) => putPsychSettings(corpusId, { tier2_on }),
@@ -995,6 +1154,44 @@ export function ParticipantProfileSections({
         </p>
       ) : null}
 
+      {(() => {
+        const accuracy = recognitionAccuracyQuery.data
+        if (!accuracy) return null
+        if (!accuracy.rounds_finished && suppressedReason !== 'reserved') return null
+        return (
+          <section aria-label="Точность слепого узнавания">
+            <h4>Точность узнавания</h4>
+            {accuracy.rounds_finished ? (
+              <>
+                <p>
+                  Верно {formatAccuracyNumber(accuracy.n_correct)} из{' '}
+                  {formatAccuracyNumber(accuracy.n_total)}. Точечная оценка:{' '}
+                  {formatAccuracyNumber(accuracy.point_estimate ?? accuracy.accuracy)}.
+                </p>
+                <p>
+                  Интервал Уилсона 95%: {formatAccuracyInterval(accuracy.wilson_95)}. Интервал
+                  Клоппера–Пирсона 95%: {formatAccuracyInterval(accuracy.clopper_pearson_95)}.
+                </p>
+                <p>
+                  Порог проверки:{' '}
+                  {accuracy.meets_threshold === true
+                    ? 'достигнут'
+                    : accuracy.meets_threshold === false
+                      ? 'не достигнут'
+                      : 'нет данных'}
+                  .
+                </p>
+              </>
+            ) : (
+              <p className="ov-note">
+                Точность слепого узнавания появится после завершения обоих раундов. До этого числа
+                скрыты.
+              </p>
+            )}
+          </section>
+        )
+      })()}
+
       {suppressedReason === 'reserved' && reservedTrial ? (
         <section aria-label="Слепая проверка узнавания">
           <h4>Проверка узнавания</h4>
@@ -1153,14 +1350,27 @@ export function ParticipantProfileSections({
               ) : (
                 <p className="ov-note">Часы сообщений скрыты политикой видимости.</p>
               )}
+              {pinFeedback ? (
+                <p className="ov-note" role="status">
+                  {pinFeedback}
+                </p>
+              ) : null}
               <FindingBlock
                 title="Свои слова"
                 empty="Показанных своих слов нет."
                 rows={ownWords}
                 corpusId={corpusId}
                 snapshotId={snapshotId}
+                participantId={participantId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
                 onChallengeClaim={onChallengeClaim}
+                onPinFinding={(vars) => pinFindingMutation.mutate(vars)}
+                pinPending={
+                  pinFindingMutation.isPending &&
+                  pinFindingMutation.variables?.corpusId === corpusId &&
+                  pinFindingMutation.variables?.snapshotId === snapshotId &&
+                  pinFindingMutation.variables?.participantId === participantId
+                }
               />
               <FindingBlock
                 title="Шутки по знакам чата"
@@ -1168,8 +1378,16 @@ export function ParticipantProfileSections({
                 rows={jokes}
                 corpusId={corpusId}
                 snapshotId={snapshotId}
+                participantId={participantId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
                 onChallengeClaim={onChallengeClaim}
+                onPinFinding={(vars) => pinFindingMutation.mutate(vars)}
+                pinPending={
+                  pinFindingMutation.isPending &&
+                  pinFindingMutation.variables?.corpusId === corpusId &&
+                  pinFindingMutation.variables?.snapshotId === snapshotId &&
+                  pinFindingMutation.variables?.participantId === participantId
+                }
               />
               <FindingBlock
                 title="Темы"
@@ -1177,8 +1395,16 @@ export function ParticipantProfileSections({
                 rows={topics}
                 corpusId={corpusId}
                 snapshotId={snapshotId}
+                participantId={participantId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
                 onChallengeClaim={onChallengeClaim}
+                onPinFinding={(vars) => pinFindingMutation.mutate(vars)}
+                pinPending={
+                  pinFindingMutation.isPending &&
+                  pinFindingMutation.variables?.corpusId === corpusId &&
+                  pinFindingMutation.variables?.snapshotId === snapshotId &&
+                  pinFindingMutation.variables?.participantId === participantId
+                }
               />
               <FindingBlock
                 title="Ситуации «если — тогда»"
@@ -1186,8 +1412,16 @@ export function ParticipantProfileSections({
                 rows={ifThen}
                 corpusId={corpusId}
                 snapshotId={snapshotId}
+                participantId={participantId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
                 onChallengeClaim={onChallengeClaim}
+                onPinFinding={(vars) => pinFindingMutation.mutate(vars)}
+                pinPending={
+                  pinFindingMutation.isPending &&
+                  pinFindingMutation.variables?.corpusId === corpusId &&
+                  pinFindingMutation.variables?.snapshotId === snapshotId &&
+                  pinFindingMutation.variables?.participantId === participantId
+                }
               />
               <FindingBlock
                 title="Пары"
@@ -1195,8 +1429,16 @@ export function ParticipantProfileSections({
                 rows={pairs}
                 corpusId={corpusId}
                 snapshotId={snapshotId}
+                participantId={participantId}
                 onOpenSourceAnchor={onOpenSourceAnchor}
                 onChallengeClaim={onChallengeClaim}
+                onPinFinding={(vars) => pinFindingMutation.mutate(vars)}
+                pinPending={
+                  pinFindingMutation.isPending &&
+                  pinFindingMutation.variables?.corpusId === corpusId &&
+                  pinFindingMutation.variables?.snapshotId === snapshotId &&
+                  pinFindingMutation.variables?.participantId === participantId
+                }
               />
               <h5>В этом чате</h5>
               <ul>
@@ -1378,6 +1620,14 @@ export function ParticipantProfileSections({
           {tab === 'portrait' ? (
             <section aria-label="Словесный портрет">
               <h4>Словесный портрет</h4>
+              {(portraitQuery.data?.suppressed_barnum_count ?? 0) > 0 ? (
+                <p className="search-banner info" role="status">
+                  Скрыто шаблонов низкой специфичности (S {'<'} 0,35):{' '}
+                  {portraitQuery.data?.suppressed_barnum_count}. Это шаблоны Барнума, которые
+                  подходят почти любому человеку, поэтому они не показаны как наблюдение об этом
+                  участнике.
+                </p>
+              ) : null}
               {(portraitQuery.data?.sentences ?? []).map((sentence, index) => (
                 <p key={`${sentence.template_id ?? 's'}:${index}`}>
                   {sentence.text}{' '}

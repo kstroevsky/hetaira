@@ -1414,4 +1414,233 @@ describe('ParticipantProfileSections', () => {
       active_consent_id: 'cns-p2',
     })
   })
+
+  it('keeps W-7 recognition accuracy visible after rounds finish and shows the V-BAR-1 notice', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url) => {
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/profile')) return json(profilePayload())
+        if (url.includes('/recognition?') || url.endsWith('/recognition')) {
+          expect(url).toContain('snapshot_id=snap-1')
+          expect(url).toContain('run_id=run-1')
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            run_id: 'run-1',
+            trials: [],
+            recognition_accuracy: {
+              n_correct: 7,
+              n_total: 8,
+              accuracy: 0.875,
+              point_estimate: 0.875,
+              meets_threshold: true,
+              rounds_finished: true,
+              wilson_95: { low: 0.53, high: 0.98 },
+              clopper_pearson_95: { low: 0.47, high: 0.99 },
+            },
+          })
+        }
+        if (url.includes('/narrative-portrait')) {
+          return json({
+            participant_id: 'p-1',
+            mode: 'templates',
+            suppressed_barnum_count: 3,
+            sentences: [{ text: 'Сказано о себе: работаю учителем.', evidence: [] }],
+          })
+        }
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
+        return json({ items: [], trials: [], sentences: [], stories: [] })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    expect(await screen.findByRole('heading', { name: 'Точность узнавания' })).toBeTruthy()
+    const accuracyText = document.body.textContent ?? ''
+    expect(accuracyText).toContain('Верно 7 из 8')
+    expect(accuracyText).toContain('Точечная оценка: 0.875')
+    expect(accuracyText).toContain('Интервал Уилсона 95%')
+    expect(accuracyText).toContain('Интервал Клоппера–Пирсона 95%')
+    expect(accuracyText).toContain('Порог проверки: достигнут')
+    fireEvent.click(screen.getByRole('tab', { name: 'Словесный портрет' }))
+    expect(await screen.findByText(/Скрыто шаблонов низкой специфичности/)).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('3')).toBe(true)
+  })
+
+  it('maps sign start/end spans into SourceDeepLink anchors and pins shown findings', async () => {
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = []
+    const onOpenSourceAnchor = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url, init) => {
+        if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>
+          posted.push({ url, body })
+          return json({ source_kind: 'profile_finding', source_id: body.source_id }, 201)
+        }
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/profile')) {
+          return json(
+            profilePayload({
+              findings: [
+                {
+                  id: 'f-joke',
+                  participant_id: 'p-1',
+                  kind: 'p9_jokes',
+                  subject_key: 'tone_signs',
+                  payload: {
+                    items: [
+                      {
+                        sign_key: 'laugh',
+                        evidence: [{ message_id: 'm-sign', start: 1, end: 3 }],
+                      },
+                    ],
+                    reactions: [
+                      {
+                        reaction_key: 'thanks',
+                        evidence: [{ message_id: 'm-react', start: 0, end: 2 }],
+                      },
+                    ],
+                  },
+                  state: 'shown',
+                  evidence: [],
+                  counter: [],
+                },
+                {
+                  id: 'f-word',
+                  participant_id: 'p-1',
+                  kind: 'own_word',
+                  subject_key: 'ладно',
+                  payload: { state: 'shown' },
+                  state: 'shown',
+                  evidence: [{ message_id: 'm-w', revision_id: 'r-w', span_start: 0, span_end: 5 }],
+                  counter: [],
+                },
+              ],
+            }),
+          )
+        }
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
+        return json({ items: [], trials: [], sentences: [], stories: [] })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections
+        corpusId="corp-1"
+        participantId="p-1"
+        snapshotId="snap-1"
+        onOpenSourceAnchor={onOpenSourceAnchor}
+      />,
+    )
+    const signButton = await screen.findByRole('button', { name: 'm-sign' })
+    fireEvent.click(signButton)
+    expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+      corpusId: 'corp-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-sign',
+      revisionId: undefined,
+      startCodepoint: 1,
+      endCodepoint: 3,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'm-react' }))
+    expect(onOpenSourceAnchor).toHaveBeenLastCalledWith({
+      corpusId: 'corp-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-react',
+      revisionId: undefined,
+      startCodepoint: 0,
+      endCodepoint: 2,
+    })
+    const pinButtons = screen.getAllByRole('button', { name: 'Закрепить в исследовании' })
+    const jokePin = pinButtons.find((button) => (button as HTMLButtonElement).disabled)
+    expect(jokePin).toBeTruthy()
+    expect(jokePin?.getAttribute('title')).toBe(
+      'Нет закреплённых ссылок на первоисточник в записи вывода',
+    )
+    fireEvent.click(jokePin as HTMLButtonElement)
+    expect(posted).toHaveLength(0)
+    const wordPin = pinButtons.find((button) => !(button as HTMLButtonElement).disabled)
+    fireEvent.click(wordPin as HTMLButtonElement)
+    await waitFor(() => {
+      expect(posted).toHaveLength(1)
+    })
+    expect(posted[0].url).toContain('/api/corpora/corp-1/investigations/pin-finding')
+    expect(posted[0].body).toMatchObject({
+      snapshot_id: 'snap-1',
+      source_kind: 'profile_finding',
+      source_id: 'f-word',
+      title: 'Своё слово: ладно',
+    })
+    expect(await screen.findByText('Вывод закреплён в исследовании.')).toBeTruthy()
+  })
+
+  it('maps a 422 pin error with no snapshot-pinned spans into Russian without English leak', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch((url, init) => {
+        if (url.includes('/investigations/pin-finding') && init?.method === 'POST') {
+          return json({ detail: 'Finding has no snapshot-pinned evidence spans.' }, 422)
+        }
+        if (url.includes('/profile-settings')) return json(SETTINGS)
+        if (url.includes('/visibility-policy')) return json(POLICY)
+        if (url.includes('/profile')) {
+          return json(
+            profilePayload({
+              findings: [
+                {
+                  id: 'f-if',
+                  participant_id: 'p-1',
+                  kind: 'if_then',
+                  subject_key: 'вопрос',
+                  payload: {},
+                  state: 'shown',
+                  evidence: [{ message_id: 'm-1', revision_id: 'r-1', span_start: 0, span_end: 4 }],
+                  counter: [],
+                },
+              ],
+            }),
+          )
+        }
+        if (url.includes('/psych/settings')) {
+          return json({
+            corpus_id: 'corp-1',
+            tier2_on: false,
+            llm_act_coding_on: false,
+            moral_discourse_others_on: false,
+          })
+        }
+        if (url.includes('/psych/consents')) return json(EMPTY_CONSENTS)
+        return json({ items: [], trials: [], sentences: [], stories: [] })
+      }),
+    )
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Закрепить в исследовании' }))
+    expect(
+      await screen.findByText('У этого вывода нет привязанных к снимку фрагментов первоисточника.'),
+    ).toBeTruthy()
+    expect((document.body.textContent ?? '').includes('Finding has no snapshot-pinned evidence spans')).toBe(
+      false,
+    )
+  })
 })

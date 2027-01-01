@@ -371,6 +371,89 @@ describe('CommunityFrontierPanels', () => {
     expect(text).toContain('m-8 / r-8')
   })
 
+  it('opens culture citations with a full SourceDeepLink and disables them without a handler', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/culture/lineages')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'lin-1',
+                phrase_key: 'ну такое',
+                variant_keys: ['ну такое'],
+                origin_message_id: 'm-9',
+                origin_revision_id: 'r-9',
+                origin_span_start: 0,
+                origin_span_end: 7,
+                origin_participant_id: 'p-4',
+                state_lifecycle: 'peak',
+                peak_day: 12,
+                evidence: {},
+              },
+            ],
+          })
+        }
+        if (url.includes('/culture/lore')) {
+          return json({
+            corpus_id: 'corp-1',
+            snapshot_id: 'snap-1',
+            items: [
+              {
+                id: 'lore-1',
+                message_id: 'm-8',
+                revision_id: 'r-8',
+                talk_id: 't-1',
+                lore_score: 8,
+                backref_count: 3,
+                state: 'shown',
+                evidence: {},
+              },
+            ],
+          })
+        }
+        return json({ items: [] })
+      }),
+    )
+
+    const onOpenSourceAnchor = vi.fn()
+    const withHandler = renderWithQuery(
+      <CommunityFrontierPanels
+        corpusId="corp-1"
+        snapshotId="snap-1"
+        onOpenSourceAnchor={onOpenSourceAnchor}
+      />,
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'Культура и нормы' }))
+    const lineageButton = await screen.findByRole('button', { name: 'm-9 / r-9' })
+    fireEvent.click(lineageButton)
+    expect(onOpenSourceAnchor).toHaveBeenCalledWith({
+      corpusId: 'corp-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-9',
+      revisionId: 'r-9',
+      startCodepoint: 0,
+      endCodepoint: 7,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'm-8 / r-8' }))
+    expect(onOpenSourceAnchor).toHaveBeenLastCalledWith({
+      corpusId: 'corp-1',
+      snapshotId: 'snap-1',
+      messageId: 'm-8',
+      revisionId: 'r-8',
+    })
+    withHandler.unmount()
+
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Культура и нормы' }))
+    const disabled = await screen.findByRole('button', { name: /m-9 \/ r-9/ })
+    expect(disabled).toHaveProperty('disabled', true)
+    expect(disabled.getAttribute('title') ?? '').toContain('переход к источнику')
+  })
+
   it('does not fire snapshot queries when snapshotId is empty', async () => {
     const fetchMock = vi.fn(async () => json({ items: [] }))
     vi.stubGlobal('fetch', fetchMock)

@@ -6,6 +6,7 @@ import { useState } from 'react'
 
 import { fetchRecalculationStatus } from '../api/client'
 import { LazyCommunityFrontierPanels, LazyExperimentalLabWorkbench } from '../lazyMethodsPanels'
+import type { SourceDeepLink } from '../sourceLinkState'
 import { Figure } from './guide/parts'
 import { METHOD_GROUPS } from './Sidebar'
 import { LazyViewBoundary } from './ui/LazyViewBoundary'
@@ -29,6 +30,7 @@ type MethodsHubViewProps = {
   snapshotId?: string
   onOpenMethod: (methodLabel: string) => void
   onOpenGuide: () => void
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 type HubPage = 'map' | 'lab' | 'frontier'
@@ -38,6 +40,7 @@ export function MethodsHubView({
   snapshotId,
   onOpenMethod,
   onOpenGuide,
+  onOpenSourceAnchor,
 }: MethodsHubViewProps) {
   const [hubPage, setHubPage] = useState<HubPage>('map')
   const { data: status } = useQuery({
@@ -57,7 +60,11 @@ export function MethodsHubView({
           </p>
           <p className="vw-chip">Выключено по умолчанию · нужно явное согласие</p>
           <LazyViewBoundary resetKey={`${corpusId}:${snapshotId ?? 'latest'}:lab`}>
-            <LazyExperimentalLabWorkbench corpusId={corpusId} snapshotId={snapshotId} />
+            <LazyExperimentalLabWorkbench
+              corpusId={corpusId}
+              snapshotId={snapshotId}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+            />
           </LazyViewBoundary>
         </div>
       </div>
@@ -76,7 +83,11 @@ export function MethodsHubView({
           <h1>Упоминания, связи и культура чата</h1>
           {snapshotId ? (
             <LazyViewBoundary resetKey={`${corpusId}:${snapshotId}:frontier`}>
-              <LazyCommunityFrontierPanels corpusId={corpusId} snapshotId={snapshotId} />
+              <LazyCommunityFrontierPanels
+                corpusId={corpusId}
+                snapshotId={snapshotId}
+                onOpenSourceAnchor={onOpenSourceAnchor}
+              />
             </LazyViewBoundary>
           ) : (
             <p>Нужен снимок корпуса, чтобы открыть упоминания, связи и культуру чата.</p>

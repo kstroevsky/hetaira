@@ -178,6 +178,31 @@ export type RecognitionSubmit = {
   chosen_id: string
 }
 
+export type RecognitionInterval = {
+  low: number | null
+  high: number | null
+}
+
+export type RecognitionAccuracyRead = {
+  n_correct: number | null
+  n_total: number | null
+  accuracy: number | null
+  point_estimate: number | null
+  meets_threshold: boolean | null
+  rounds_finished: boolean
+  wilson_95: RecognitionInterval | null
+  clopper_pearson_95: RecognitionInterval | null
+  threshold?: { correct: number; total: number } | null
+}
+
+export type RecognitionAccuracyEnvelope = {
+  corpus_id: string
+  snapshot_id: string
+  run_id: string
+  trials: RecognitionTrial[]
+  recognition_accuracy?: RecognitionAccuracyRead
+}
+
 export type FactClaim = {
   id: string
   provenance: FactProvenance | string
@@ -341,6 +366,25 @@ export type NarrativePortraitRead = {
   template_count?: number
   sentences: NarrativeSentence[]
   lab_in_narrative_portraits?: boolean
+  suppressed_barnum_count?: number | null
+}
+
+export type PinFindingCreate = {
+  snapshot_id: string
+  source_kind: 'tone_claim' | 'profile_finding' | 'challenge_packet'
+  source_id: string
+  title: string
+  summary?: string | null
+  existing_investigation_id?: string | null
+}
+
+export type PinFindingRead = {
+  investigation?: Record<string, unknown>
+  interpretation?: Record<string, unknown>
+  evidence_set?: Record<string, unknown>
+  source_kind?: string
+  source_id?: string
+  original_investigation_id?: string
 }
 
 export type CpieRunCreate = { snapshot_id: string }
@@ -871,10 +915,27 @@ const PROFILE_ERROR_RU: Record<string, string> = {
 export function mapProfileErrorRu(error: unknown): string {
   const raw = error instanceof Error ? error.message : 'запрос не выполнен'
   if (PROFILE_ERROR_RU[raw]) return PROFILE_ERROR_RU[raw]
+  if (raw.includes('Finding has no snapshot-pinned evidence spans')) {
+    return 'У этого вывода нет привязанных к снимку фрагментов первоисточника.'
+  }
+  if (raw.includes('is suppressed in corpus')) {
+    return 'Вывод скрыт настройками приватности или исключения участника.'
+  }
+  if (raw.includes('not found in corpus')) {
+    return 'Вывод или объект не найден в этом корпусе.'
+  }
   if (!raw || raw === 'запрос не выполнен' || /^HTTP \d+/.test(raw) || /^[a-z0-9_]+$/.test(raw)) {
     return 'Не удалось выполнить запрос.'
   }
   return raw
+}
+
+export function mapProfilePinErrorRu(error: unknown): string {
+  const mapped = mapProfileErrorRu(error)
+  if (/[A-Za-z]/.test(mapped) && !/[А-Яа-яЁё]/.test(mapped)) {
+    return 'Не удалось закрепить вывод в исследовании.'
+  }
+  return mapped
 }
 
 export function isMissingRunError(error: unknown, code: string): boolean {
@@ -1007,6 +1068,101 @@ export function submitRecognitionTrial(
     `/api/corpora/${encode(corpusId)}/recognition-trials/${encode(trialId)}/submit`,
     { method: 'POST', body: JSON.stringify(payload) },
   )
+}
+
+const EMPTY_RECOGNITION_ACCURACY: RecognitionAccuracyRead = {
+  n_correct: null,
+  n_total: null,
+  accuracy: null,
+  point_estimate: null,
+  meets_threshold: null,
+  rounds_finished: false,
+  wilson_95: { low: null, high: null },
+  clopper_pearson_95: { low: null, high: null },
+}
+
+function asRecognitionAccuracy(value: unknown): RecognitionAccuracyRead | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  return {
+    n_correct: typeof row.n_correct === 'number' ? row.n_correct : null,
+    n_total: typeof row.n_total === 'number' ? row.n_total : null,
+    accuracy: typeof row.accuracy === 'number' ? row.accuracy : null,
+    point_estimate: typeof row.point_estimate === 'number' ? row.point_estimate : null,
+    meets_threshold: typeof row.meets_threshold === 'boolean' ? row.meets_threshold : null,
+    rounds_finished: row.rounds_finished === true,
+    wilson_95:
+      row.wilson_95 && typeof row.wilson_95 === 'object' && !Array.isArray(row.wilson_95)
+        ? {
+            low:
+              typeof (row.wilson_95 as RecognitionInterval).low === 'number'
+                ? (row.wilson_95 as RecognitionInterval).low
+                : null,
+            high:
+              typeof (row.wilson_95 as RecognitionInterval).high === 'number'
+                ? (row.wilson_95 as RecognitionInterval).high
+                : null,
+          }
+        : { low: null, high: null },
+    clopper_pearson_95:
+      row.clopper_pearson_95 &&
+      typeof row.clopper_pearson_95 === 'object' &&
+      !Array.isArray(row.clopper_pearson_95)
+        ? {
+            low:
+              typeof (row.clopper_pearson_95 as RecognitionInterval).low === 'number'
+                ? (row.clopper_pearson_95 as RecognitionInterval).low
+                : null,
+            high:
+              typeof (row.clopper_pearson_95 as RecognitionInterval).high === 'number'
+                ? (row.clopper_pearson_95 as RecognitionInterval).high
+                : null,
+          }
+        : { low: null, high: null },
+    threshold:
+      row.threshold && typeof row.threshold === 'object' && !Array.isArray(row.threshold)
+        ? {
+            correct:
+              typeof (row.threshold as { correct?: unknown }).correct === 'number'
+                ? (row.threshold as { correct: number }).correct
+                : 0,
+            total:
+              typeof (row.threshold as { total?: unknown }).total === 'number'
+                ? (row.threshold as { total: number }).total
+                : 0,
+          }
+        : null,
+  }
+}
+
+/** Live GET `/recognition` requires snapshot_id and run_id; accuracy is nested and blinded until both rounds finish. */
+export async function fetchRecognitionAccuracy(
+  corpusId: string,
+  snapshotId?: string,
+  runId?: string,
+  signal?: AbortSignal,
+): Promise<RecognitionAccuracyRead> {
+  const body = await request<RecognitionAccuracyEnvelope>(
+    `/api/corpora/${encode(corpusId)}/recognition${query({
+      snapshot_id: snapshotId,
+      run_id: runId,
+    })}`,
+    signal ? { signal } : undefined,
+  )
+  return asRecognitionAccuracy(body.recognition_accuracy) ?? EMPTY_RECOGNITION_ACCURACY
+}
+
+export function pinProfileFinding(
+  corpusId: string,
+  payload: Omit<PinFindingCreate, 'source_kind'> & { source_kind?: 'profile_finding' },
+): Promise<PinFindingRead> {
+  return request(`/api/corpora/${encode(corpusId)}/investigations/pin-finding`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...payload,
+      source_kind: 'profile_finding',
+    }),
+  })
 }
 
 export function createProfileFactRun(

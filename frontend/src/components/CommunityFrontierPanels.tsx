@@ -93,6 +93,36 @@ function formatMaybe(value: unknown): string {
   return String(value)
 }
 
+const SOURCE_ANCHOR_UNAVAILABLE =
+  'Открыть первоисточник сейчас нельзя: переход к источнику в этом окне не подключён.'
+
+function CultureCitationButton({
+  label,
+  link,
+  onOpenSourceAnchor,
+}: {
+  label: string
+  link: SourceDeepLink
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
+}) {
+  const canOpen = Boolean(onOpenSourceAnchor)
+  return (
+    <button
+      type="button"
+      className="ov-link"
+      disabled={!canOpen}
+      title={canOpen ? undefined : SOURCE_ANCHOR_UNAVAILABLE}
+      aria-label={canOpen ? label : `${label}. ${SOURCE_ANCHOR_UNAVAILABLE}`}
+      onClick={() => {
+        if (!onOpenSourceAnchor) return
+        onOpenSourceAnchor(link)
+      }}
+    >
+      {label}
+    </button>
+  )
+}
+
 function hardSignLabel(edge: MultiplexEdge): string | null {
   if (edge.layer !== 'stance') return null
   if (edge.sign_basis !== 'hard') return null
@@ -595,23 +625,20 @@ export function CommunityFrontierPanels({
                   ? ` · происхождение ${item.origin_participant_id}`
                   : ' · происхождение скрыто или неизвестно'}
                 {item.origin_message_id ? (
-                  <button
-                    type="button"
-                    className="ov-link"
-                    onClick={() =>
-                      onOpenSourceAnchor?.({
-                        corpusId,
-                        snapshotId,
-                        messageId: item.origin_message_id as string,
-                        revisionId: item.origin_revision_id ?? undefined,
-                        startCodepoint: item.origin_span_start ?? undefined,
-                        endCodepoint: item.origin_span_end ?? undefined,
-                      })
-                    }
-                  >
-                    {item.origin_message_id}
-                    {item.origin_revision_id ? ` / ${item.origin_revision_id}` : ''}
-                  </button>
+                  <CultureCitationButton
+                    label={`${item.origin_message_id}${
+                      item.origin_revision_id ? ` / ${item.origin_revision_id}` : ''
+                    }`}
+                    link={{
+                      corpusId,
+                      snapshotId,
+                      messageId: item.origin_message_id,
+                      revisionId: item.origin_revision_id ?? undefined,
+                      startCodepoint: item.origin_span_start ?? undefined,
+                      endCodepoint: item.origin_span_end ?? undefined,
+                    }}
+                    onOpenSourceAnchor={onOpenSourceAnchor}
+                  />
                 ) : null}
               </li>
             ))}
@@ -621,20 +648,16 @@ export function CommunityFrontierPanels({
             {(loreQuery.data?.items ?? []).map((item) => (
               <li key={item.id}>
                 оценка {item.lore_score} · возвратов {item.backref_count} · {item.state}
-                <button
-                  type="button"
-                  className="ov-link"
-                  onClick={() =>
-                    onOpenSourceAnchor?.({
-                      corpusId,
-                      snapshotId,
-                      messageId: item.message_id,
-                      revisionId: item.revision_id,
-                    })
-                  }
-                >
-                  {item.message_id} / {item.revision_id}
-                </button>
+                <CultureCitationButton
+                  label={`${item.message_id} / ${item.revision_id}`}
+                  link={{
+                    corpusId,
+                    snapshotId,
+                    messageId: item.message_id,
+                    revisionId: item.revision_id,
+                  }}
+                  onOpenSourceAnchor={onOpenSourceAnchor}
+                />
               </li>
             ))}
           </ul>

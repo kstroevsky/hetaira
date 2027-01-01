@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchCorpusParticipants, fetchCorpusSnapshots } from '../api/client'
 import {
   deleteLabDerived,
+  fetchLabCardEvidence,
   getLabE1Clinical,
   getLabE2Cognitive,
   getLabE3Sensitivity,
@@ -20,10 +21,12 @@ import {
   runLabWave4,
   updateLabSettings,
   mapLabErrorRu,
+  type LabEvidenceAnchor,
   type LabRankingItem,
   type LabSettingsRead,
   type LabSubmoduleFlag,
 } from '../api/labClient'
+import type { SourceDeepLink } from '../sourceLinkState'
 import {
   MethodEmpty,
   MethodError,
@@ -196,12 +199,179 @@ function RevealNumbers({ revealed, onReveal }: { revealed: boolean; onReveal: ()
   )
 }
 
+function sliceByCodepointsAsUtf16(text: string, start: number, end: number): string {
+  const points = Array.from(text)
+  const from = Math.max(0, start)
+  const to = Math.max(from, end)
+  return points.slice(from, to).join('')
+}
+
+function forcingMetricRu(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'нет данных'
+  return numRu(value)
+}
+
+function HighlightedLabExcerpt({ anchor }: { anchor: LabEvidenceAnchor }) {
+  const text = anchor.text ?? ''
+  if (!text) {
+    return <p className="ov-note">Текст закреплённого фрагмента недоступен.</p>
+  }
+  const cpLen = Array.from(text).length
+  const start = anchor.span_start
+  const end = anchor.span_end
+  const boundsOk =
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    start >= 0 &&
+    start < end &&
+    end <= cpLen
+  if (!boundsOk) {
+    return (
+      <p>
+        {text}{' '}
+        <span className="ov-note">границы фрагмента вне текста</span>
+      </p>
+    )
+  }
+  const before = sliceByCodepointsAsUtf16(text, 0, start)
+  const span = sliceByCodepointsAsUtf16(text, start, end)
+  const after = sliceByCodepointsAsUtf16(text, end, cpLen)
+  return (
+    <p>
+      {before}
+      <mark>{span}</mark>
+      {after}
+    </p>
+  )
+}
+
+function LabCardForcing({
+  corpusId,
+  snapshotId,
+  cardId,
+  splitHalfStability,
+  entropyNorm,
+  onOpenSourceAnchor,
+}: {
+  corpusId: string
+  snapshotId: string
+  cardId: string | null
+  splitHalfStability?: number | null
+  entropyNorm?: number | null
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const evidenceQuery = useQuery({
+    queryKey: ['experimental-lab', corpusId, 'evidence', snapshotId, cardId],
+    queryFn: ({ signal }) => fetchLabCardEvidence(corpusId, cardId as string, snapshotId, signal),
+    enabled: open && Boolean(cardId && snapshotId),
+    retry: false,
+  })
+  const canOpenSource = Boolean(onOpenSourceAnchor)
+
+  return (
+    <div className="lab-forcing">
+      <p>Устойчивость по половинам: {forcingMetricRu(splitHalfStability)}</p>
+      <p>Нормированная энтропия: {forcingMetricRu(entropyNorm)}</p>
+      {cardId ? (
+        <p>
+          <button
+            type="button"
+            className="vw-btn sm"
+            onClick={() => setOpen(true)}
+            disabled={evidenceQuery.isFetching}
+          >
+            Показать первоисточник
+          </button>
+        </p>
+      ) : (
+        <p className="ov-note">У этой карточки нет идентификатора для загрузки первоисточника.</p>
+      )}
+      {evidenceQuery.isError ? (
+        <p className="search-banner error" role="alert">
+          {mapLabErrorRu(evidenceQuery.error)}
+        </p>
+      ) : null}
+      {evidenceQuery.data ? (
+        evidenceQuery.data.items.length === 0 ? (
+          <p className="ov-note">Закреплённых фрагментов для этой карточки нет.</p>
+        ) : (
+          <ul>
+            {evidenceQuery.data.items.map((anchor, index) => (
+              <li key={`${anchor.message_id}:${anchor.revision_id}:${index}`}>
+                <HighlightedLabExcerpt anchor={anchor} />
+                <button
+                  type="button"
+                  className="ov-link"
+                  disabled={!canOpenSource}
+                  title={
+                    canOpenSource
+                      ? undefined
+                      : 'Открыть первоисточник сейчас нельзя: переход к источнику в этом окне не подключён.'
+                  }
+                  onClick={() =>
+                    onOpenSourceAnchor?.({
+                      corpusId,
+                      snapshotId,
+                      messageId: anchor.message_id,
+                      revisionId: anchor.revision_id,
+                      startCodepoint: anchor.span_start,
+                      endCodepoint: anchor.span_end,
+                    })
+                  }
+                >
+                  Открыть в контексте
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
+    </div>
+  )
+}
+
+function LabForcingList({
+  corpusId,
+  snapshotId,
+  items,
+  onOpenSourceAnchor,
+}: {
+  corpusId: string
+  snapshotId: string
+  items: Array<{
+    id: string | null
+    split_half_stability?: number | null
+    entropy_norm?: number | null
+  }>
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
+}) {
+  if (items.length === 0) return null
+  return (
+    <>
+      {items.map((item, index) => (
+        <LabCardForcing
+          key={item.id ?? `forcing-${index}`}
+          corpusId={corpusId}
+          snapshotId={snapshotId}
+          cardId={item.id}
+          splitHalfStability={item.split_half_stability}
+          entropyNorm={item.entropy_norm}
+          onOpenSourceAnchor={onOpenSourceAnchor}
+        />
+      ))}
+    </>
+  )
+}
+
 export function ExperimentalLabWorkbench({
   corpusId,
   snapshotId,
+  onOpenSourceAnchor,
 }: {
   corpusId: string
   snapshotId?: string
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }) {
   const settingsQuery = useQuery({
     queryKey: ['experimental-lab-settings', corpusId],
@@ -235,6 +405,7 @@ export function ExperimentalLabWorkbench({
       corpusId={corpusId}
       snapshotId={snapshotId}
       settings={settingsQuery.data}
+      onOpenSourceAnchor={onOpenSourceAnchor}
     />
   )
 }
@@ -305,10 +476,12 @@ function LabEnabledWorkbench({
   corpusId,
   snapshotId: snapshotIdProp,
   settings,
+  onOpenSourceAnchor,
 }: {
   corpusId: string
   snapshotId?: string
   settings: LabSettingsRead
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }) {
   const client = useQueryClient()
   const mountedRef = useRef(true)
@@ -637,6 +810,14 @@ function LabEnabledWorkbench({
               }))}
             />
           ) : null}
+          {numbersRevealed && (e1.data?.items ?? []).length ? (
+            <LabForcingList
+              corpusId={corpusId}
+              snapshotId={resolvedSnapshotId}
+              items={e1.data?.items ?? []}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+            />
+          ) : null}
         </MethodSection>
       ) : null}
 
@@ -665,6 +846,14 @@ function LabEnabledWorkbench({
                   <UnavailableBadge key="st" state={item.state} />,
                 ],
               }))}
+            />
+          ) : null}
+          {numbersRevealed && (e2.data?.items ?? []).length ? (
+            <LabForcingList
+              corpusId={corpusId}
+              snapshotId={resolvedSnapshotId}
+              items={e2.data?.items ?? []}
+              onOpenSourceAnchor={onOpenSourceAnchor}
             />
           ) : null}
         </MethodSection>
@@ -702,6 +891,14 @@ function LabEnabledWorkbench({
                   <UnavailableBadge key="st" state={item.state} />,
                 ],
               }))}
+            />
+          ) : null}
+          {numbersRevealed && (e3.data?.items ?? []).length ? (
+            <LabForcingList
+              corpusId={corpusId}
+              snapshotId={resolvedSnapshotId}
+              items={e3.data?.items ?? []}
+              onOpenSourceAnchor={onOpenSourceAnchor}
             />
           ) : null}
         </MethodSection>
@@ -750,6 +947,14 @@ function LabEnabledWorkbench({
                   <UnavailableBadge key="st" state={item.state} />,
                 ],
               }))}
+            />
+          ) : null}
+          {numbersRevealed && (e4.data?.items ?? []).length ? (
+            <LabForcingList
+              corpusId={corpusId}
+              snapshotId={resolvedSnapshotId}
+              items={e4.data?.items ?? []}
+              onOpenSourceAnchor={onOpenSourceAnchor}
             />
           ) : null}
         </MethodSection>
