@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ...models import SnapshotMessageReactor, SnapshotToneFact
 from ...tone.facts import play_cues
 from ...tone.reactions import person_reactions
-from ...tone.signs import person_expression
+from ...tone.signs import build_sign_snapshot_index, person_expression
 from .observables import CodedTurn, SnapshotCoding
 
 HUMOUR_FAMILIES = (
@@ -69,9 +69,17 @@ def extract_humour_day_rows(
             [turn.message_id for turn in coding.turns],
         )
         # Consume tone person surfaces so humour stays aligned with named reactions.
+        sign_index = build_sign_snapshot_index(
+            session, coding.corpus_id, coding.snapshot_id
+        )
         for person_id in sorted(coding.by_person):
             person_expression(
-                session, coding.corpus_id, coding.snapshot_id, person_id, limit=1
+                session,
+                coding.corpus_id,
+                coding.snapshot_id,
+                person_id,
+                limit=1,
+                index=sign_index,
             )
             person_reactions(session, coding.corpus_id, coding.snapshot_id, person_id)
     for person_id in sorted(coding.by_person):

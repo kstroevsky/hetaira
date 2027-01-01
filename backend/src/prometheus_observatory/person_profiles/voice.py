@@ -23,7 +23,7 @@ from ..models import (
 )
 from ..person_rules.harmless import is_harmless
 from ..tone.reactions import person_reactions
-from ..tone.signs import person_expression
+from ..tone.signs import SignSnapshotIndex, build_sign_snapshot_index, person_expression
 from .gate import (
     EvidenceRef,
     PersonActivity,
@@ -202,6 +202,8 @@ def person_p9(
     corpus_id: str,
     snapshot_id: str,
     participant_id: str,
+    *,
+    index: SignSnapshotIndex | None = None,
 ) -> dict[str, Any]:
     """P-9: tone signs only. Off when tone facts are absent. PROF-05 strips shares."""
     participant = session.get(Participant, participant_id)
@@ -211,7 +213,9 @@ def person_p9(
         return {"state": "off", "reason": "profile_off", "items": []}
     if not tone_facts_exist(session, corpus_id, snapshot_id):
         return {"state": "off", "reason": "tone_absent", "items": []}
-    expression = person_expression(session, corpus_id, snapshot_id, participant_id)
+    expression = person_expression(
+        session, corpus_id, snapshot_id, participant_id, index=index
+    )
     reactions = person_reactions(session, corpus_id, snapshot_id, participant_id)
     items: list[dict[str, Any]] = []
     for raw in expression.get("items") or []:
@@ -308,8 +312,14 @@ def compute_voice_findings(
     ]
     activity_by_id = {item.participant_id: item for item in activities}
 
+    sign_index = None
+    if tone_facts_exist(session, scan.corpus_id, scan.snapshot_id):
+        sign_index = build_sign_snapshot_index(session, scan.corpus_id, scan.snapshot_id)
     p9_by_person = {
-        person: person_p9(session, scan.corpus_id, scan.snapshot_id, person) for person in visible
+        person: person_p9(
+            session, scan.corpus_id, scan.snapshot_id, person, index=sign_index
+        )
+        for person in visible
     }
 
     for person in visible:

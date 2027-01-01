@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import lgamma
 from typing import Any
@@ -77,7 +78,151 @@ def _isolated_uses(session: Session, corpus_id: str, snapshot_id: str):
             CorpusSnapshot.corpus_id == corpus_id,
             Conversation.corpus_id == corpus_id,
         )
+        .order_by(
+            Message.sent_at,
+            SnapshotSignUse.message_id,
+            SnapshotSignUse.sign_key,
+            SnapshotSignUse.ordinal,
+        )
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SignUseRecord:
+    corpus_id: str
+    snapshot_id: str
+    sender_id: str | None
+    message_id: str
+    sign_key: str
+    sign_kind: str
+    after_class: str
+    talk_id: str
+    activity_day: int
+    sent_at: datetime
+    ordinal: int
+    start_codepoint: int
+    end_codepoint: int
+
+
+@dataclass(frozen=True, slots=True)
+class SignSnapshotIndex:
+    corpus_id: str
+    snapshot_id: str
+    rows: tuple[SignUseRecord, ...]
+    participant_ids: frozenset[str]
+    hidden_ids: frozenset[str]
+
+
+def _profile_off_ids(session: Session, corpus_id: str) -> frozenset[str]:
+    rows = session.execute(
+        select(PersonProfileSettings.participant_id).where(
+            PersonProfileSettings.corpus_id == corpus_id,
+            PersonProfileSettings.profile_off.is_(True),
+        )
+    ).all()
+    return frozenset(row[0] for row in rows)
+
+
+def build_sign_snapshot_index(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> SignSnapshotIndex:
+    """Load snapshot sign uses once as scalar tuples in FORM-04 order."""
+    rows = tuple(
+        SignUseRecord(
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            sender_id=sender_id,
+            message_id=message_id,
+            sign_key=sign_key,
+            sign_kind=sign_kind,
+            after_class=after_class,
+            talk_id=talk_id,
+            activity_day=int(activity_day),
+            sent_at=sent_at,
+            ordinal=int(ordinal),
+            start_codepoint=int(start_codepoint),
+            end_codepoint=int(end_codepoint),
+        )
+        for (
+            sign_key,
+            message_id,
+            ordinal,
+            sender_id,
+            after_class,
+            sent_at,
+            sign_kind,
+            talk_id,
+            activity_day,
+            start_codepoint,
+            end_codepoint,
+        ) in session.execute(
+            select(
+                SnapshotSignUse.sign_key,
+                SnapshotSignUse.message_id,
+                SnapshotSignUse.ordinal,
+                Participant.id,
+                SnapshotToneFact.after_class,
+                Message.sent_at,
+                SnapshotSignUse.sign_kind,
+                SnapshotToneFact.talk_id,
+                SnapshotToneFact.activity_day,
+                SnapshotSignUse.start_codepoint,
+                SnapshotSignUse.end_codepoint,
+            )
+            .join(
+                SnapshotToneFact,
+                (SnapshotToneFact.snapshot_id == SnapshotSignUse.snapshot_id)
+                & (SnapshotToneFact.message_id == SnapshotSignUse.message_id),
+            )
+            .join(Message, Message.id == SnapshotSignUse.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotSignUse.snapshot_id)
+            .outerjoin(
+                Participant,
+                (Participant.id == Message.sender_id)
+                & (Participant.corpus_id == corpus_id),
+            )
+            .where(
+                SnapshotSignUse.snapshot_id == snapshot_id,
+                SnapshotSignUse.corpus_id == corpus_id,
+                SnapshotToneFact.corpus_id == corpus_id,
+                CorpusSnapshot.corpus_id == corpus_id,
+                Conversation.corpus_id == corpus_id,
+            )
+            .order_by(
+                Message.sent_at,
+                SnapshotSignUse.message_id,
+                SnapshotSignUse.sign_key,
+                SnapshotSignUse.ordinal,
+            )
+        )
+    )
+    participant_ids = frozenset(
+        session.scalars(select(Participant.id).where(Participant.corpus_id == corpus_id))
+    )
+    hidden_ids = frozenset(excluded_participants(session, corpus_id)) | _profile_off_ids(
+        session, corpus_id
+    )
+    return SignSnapshotIndex(
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        rows=rows,
+        participant_ids=participant_ids,
+        hidden_ids=hidden_ids,
+    )
+
+
+def _bound_sign_index(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    index: SignSnapshotIndex | None,
+) -> SignSnapshotIndex:
+    if index is None:
+        return build_sign_snapshot_index(session, corpus_id, snapshot_id)
+    if index.corpus_id != corpus_id or index.snapshot_id != snapshot_id:
+        raise ValueError("sign snapshot index does not match corpus/snapshot")
+    return index
 
 
 def _person_uses(
@@ -94,7 +239,7 @@ def _person_uses(
     return rows
 
 
-def _outcome_table(facts: list[SnapshotToneFact]) -> dict[str, int]:
+def _outcome_table(facts: list[SnapshotToneFact] | list[SignUseRecord]) -> dict[str, int]:
     counts: dict[str, int] = defaultdict(int)
     for fact in facts:
         counts[fact.after_class] += 1
@@ -118,32 +263,33 @@ def expected_share_e(
     snapshot_id: str,
     participant_id: str,
     sign_key: str,
+    *,
+    index: SignSnapshotIndex | None = None,
 ) -> dict[str, float]:
     """FORM-04 expected share ``e``. ``chat_share`` on the seam is this value."""
+    bound = _bound_sign_index(session, corpus_id, snapshot_id, index)
     keys = list(OUTCOME_KEYS)
-    others_sign: dict[str, list[SnapshotToneFact]] = defaultdict(list)
-    others_all: dict[str, list[SnapshotToneFact]] = defaultdict(list)
-    person_all: list[SnapshotToneFact] = []
-    person_sign: list[SnapshotToneFact] = []
+    others_sign: dict[str, list[SignUseRecord]] = defaultdict(list)
+    others_all: dict[str, list[SignUseRecord]] = defaultdict(list)
+    person_all: list[SignUseRecord] = []
     seen_person_messages: set[str] = set()
     seen_other_messages: dict[str, set[str]] = defaultdict(set)
-    for use, fact, sender_id in _isolated_uses(session, corpus_id, snapshot_id):
+    for row in bound.rows:
+        sender_id = row.sender_id
         if sender_id is None:
             continue
         if sender_id == participant_id:
-            if fact.message_id not in seen_person_messages:
-                person_all.append(fact)
-                seen_person_messages.add(fact.message_id)
-            if use.sign_key == sign_key:
-                person_sign.append(fact)
+            if row.message_id not in seen_person_messages:
+                person_all.append(row)
+                seen_person_messages.add(row.message_id)
             continue
-        if fact.message_id not in seen_other_messages[sender_id]:
-            others_all[sender_id].append(fact)
-            seen_other_messages[sender_id].add(fact.message_id)
-        if use.sign_key == sign_key:
-            others_sign[sender_id].append(fact)
+        if row.message_id not in seen_other_messages[sender_id]:
+            others_all[sender_id].append(row)
+            seen_other_messages[sender_id].add(row.message_id)
+        if row.sign_key == sign_key:
+            others_sign[sender_id].append(row)
 
-    def capped_share(groups: dict[str, list[SnapshotToneFact]], cap: int) -> dict[str, float]:
+    def capped_share(groups: dict[str, list[SignUseRecord]], cap: int) -> dict[str, float]:
         pooled: dict[str, float] = defaultdict(float)
         weight_sum = 0.0
         for _person, facts in groups.items():
@@ -171,14 +317,15 @@ def expected_share_e(
     chat_sign: dict[str, int] = defaultdict(int)
     chat_all: dict[str, int] = defaultdict(int)
     seen_chat: set[str] = set()
-    for use, fact, sender_id in _isolated_uses(session, corpus_id, snapshot_id):
+    for row in bound.rows:
+        sender_id = row.sender_id
         if sender_id is None:
             continue
-        if fact.message_id not in seen_chat:
-            chat_all[fact.after_class] += 1
-            seen_chat.add(fact.message_id)
-        if use.sign_key == sign_key:
-            chat_sign[fact.after_class] += 1
+        if row.message_id not in seen_chat:
+            chat_all[row.after_class] += 1
+            seen_chat.add(row.message_id)
+        if row.sign_key == sign_key:
+            chat_sign[row.after_class] += 1
     for candidate in (
         m_k,
         _normalize(dict(chat_sign), keys),
@@ -501,44 +648,55 @@ def person_expression(
     snapshot_id: str,
     participant_id: str,
     limit: int = 5,
+    *,
+    index: SignSnapshotIndex | None = None,
 ) -> dict[str, Any]:
-    if _profile_off(session, corpus_id, participant_id):
-        return {"items": [], "reason": "profile_off"}
-    participant = session.get(Participant, participant_id)
-    if participant is None or participant.corpus_id != corpus_id:
-        return {"items": [], "reason": "not_found"}
-    grouped: dict[tuple[str, str], list[tuple[SnapshotSignUse, SnapshotToneFact]]] = (
-        defaultdict(list)
-    )
-    for use, fact in _person_uses(session, corpus_id, snapshot_id, participant_id):
-        grouped[(use.sign_key, use.sign_kind)].append((use, fact))
+    if index is None:
+        if _profile_off(session, corpus_id, participant_id):
+            return {"items": [], "reason": "profile_off"}
+        participant = session.get(Participant, participant_id)
+        if participant is None or participant.corpus_id != corpus_id:
+            return {"items": [], "reason": "not_found"}
+        bound = build_sign_snapshot_index(session, corpus_id, snapshot_id)
+    else:
+        bound = _bound_sign_index(session, corpus_id, snapshot_id, index)
+        if participant_id in bound.hidden_ids:
+            return {"items": [], "reason": "profile_off"}
+        if participant_id not in bound.participant_ids:
+            return {"items": [], "reason": "not_found"}
+    grouped: dict[tuple[str, str], list[SignUseRecord]] = defaultdict(list)
+    person_rows: list[SignUseRecord] = []
+    for row in bound.rows:
+        if row.sender_id != participant_id:
+            continue
+        person_rows.append(row)
+        grouped[(row.sign_key, row.sign_kind)].append(row)
     items: list[dict[str, Any]] = []
     saw_floor = False
     for (sign_key, sign_kind), rows in grouped.items():
         uses = len(rows)
-        talks = {fact.talk_id for _use, fact in rows}
-        days = {fact.activity_day for _use, fact in rows}
+        talks = {row.talk_id for row in rows}
+        days = {row.activity_day for row in rows}
         if uses < MIN_USES or len(talks) < MIN_TALKS or len(days) < MIN_DAYS:
             continue
         saw_floor = True
         if sign_kind in SENSITIVE_KINDS and not is_harmless(sign_key):
             continue
-        expected = expected_share_e(session, corpus_id, snapshot_id, participant_id, sign_key)
+        expected = expected_share_e(
+            session, corpus_id, snapshot_id, participant_id, sign_key, index=bound
+        )
         person_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         expected_by_person: dict[str, dict[str, float]] = {}
-        for use, fact, sender_id in _isolated_uses(session, corpus_id, snapshot_id):
-            if sender_id is None or use.sign_key != sign_key:
+        for row in bound.rows:
+            if row.sender_id is None or row.sign_key != sign_key:
                 continue
-            person_counts[sender_id][fact.after_class] += 1
+            person_counts[row.sender_id][row.after_class] += 1
         for person in person_counts:
             expected_by_person[person] = expected_share_e(
-                session, corpus_id, snapshot_id, person, sign_key
+                session, corpus_id, snapshot_id, person, sign_key, index=bound
             )
         kappa = choose_kappa(person_counts, expected_by_person)
-        counts = dict(
-            person_counts.get(participant_id)
-            or _outcome_table([fact for _use, fact in rows])
-        )
+        counts = dict(person_counts.get(participant_id) or _outcome_table(rows))
         gate = form04_otherwise(
             counts,
             expected,
@@ -547,10 +705,7 @@ def person_expression(
         )
         if not gate["passes"]:
             continue
-        person_share = uses / max(
-            sum(1 for _use, _fact in _person_uses(session, corpus_id, snapshot_id, participant_id)),
-            1,
-        )
+        person_share = uses / max(len(person_rows), 1)
         items.append(
             {
                 "sign_key": sign_key,
@@ -566,11 +721,11 @@ def person_expression(
                 "certainty": "estimated",
                 "evidence": [
                     {
-                        "message_id": use.message_id,
-                        "start": use.start_codepoint,
-                        "end": use.end_codepoint,
+                        "message_id": row.message_id,
+                        "start": row.start_codepoint,
+                        "end": row.end_codepoint,
                     }
-                    for use, _fact in rows[:5]
+                    for row in rows[:5]
                 ],
             }
         )

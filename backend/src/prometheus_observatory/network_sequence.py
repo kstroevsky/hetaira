@@ -37,6 +37,7 @@ from .models import (
     AnalysisTask,
     AnalyticalArtifact,
     Annotation,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -643,7 +644,7 @@ class NetworkSequenceService:
             for event in replies
             if event["source"]["sender_id"] and event["target"]["sender_id"]
         )
-        proposition_senders = self._proposition_senders()
+        proposition_senders = self._proposition_senders(corpus_id, snapshot_id)
         argument = Counter()
         for relation in self.session.scalars(
             select(PropositionRelation).where(
@@ -2141,14 +2142,37 @@ class NetworkSequenceService:
             "fit_eligibility": fit_eligibility,
         }
 
-    def _proposition_senders(self) -> dict[str, str | None]:
+    def _proposition_senders(
+        self, corpus_id: str, snapshot_id: str
+    ) -> dict[str, str | None]:
         return {
-            proposition.id: message.sender_id
-            for proposition, message in self.session.execute(
-                select(PropositionMention, Message)
+            proposition_id: sender_id
+            for proposition_id, sender_id in self.session.execute(
+                select(PropositionMention.id, Participant.id)
                 .join(Utterance, Utterance.id == PropositionMention.utterance_id)
                 .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
                 .join(Message, Message.id == MessageRevision.message_id)
+                .join(
+                    SnapshotMessageRevision,
+                    (SnapshotMessageRevision.message_id == Message.id)
+                    & (SnapshotMessageRevision.revision_id == MessageRevision.id)
+                    & (SnapshotMessageRevision.snapshot_id == snapshot_id),
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    CorpusSnapshot,
+                    CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id,
+                )
+                .outerjoin(
+                    Participant,
+                    (Participant.id == Message.sender_id)
+                    & (Participant.corpus_id == corpus_id),
+                )
+                .where(
+                    Conversation.corpus_id == corpus_id,
+                    CorpusSnapshot.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
             )
         }
 

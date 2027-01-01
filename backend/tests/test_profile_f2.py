@@ -9,7 +9,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -63,6 +63,7 @@ from prometheus_observatory.person_profiles.voice import (
 )
 from prometheus_observatory.person_rules.harmless import is_harmless
 from prometheus_observatory.tone.facts import build_tone_facts
+from prometheus_observatory.tone.signs import build_sign_snapshot_index, person_expression
 
 
 def _session() -> Session:
@@ -1400,4 +1401,83 @@ def test_f2_shared_tables_match_standalone_dyads_on_45_day_archive(tmp_path: Pat
     assert any(row["state"] != "little_data" for row in shared)
     assert drifted
     assert all(row["state"] == "little_data" for row in drifted)
+    session.close()
+
+
+def _p9_floor_archive(days: int = 12) -> list[dict]:
+    base = datetime(2025, 2, 3, 11, 0, tzinfo=UTC)
+    messages: list[dict] = []
+    msg_id = 1
+    people = [("Анна", "u1"), ("Борис", "u2"), ("Вера", "u3"), ("Глеб", "u4")]
+    texts = {
+        "Анна": "наш стенд снова)",
+        "Борис": "ахаха вот это да",
+        "Вера": "тоже стенд)",
+        "Глеб": "обычный ответ про стенд",
+    }
+    for day in range(days):
+        when = base + timedelta(days=day)
+        for turn in range(2):
+            for index, (name, uid) in enumerate(people):
+                messages.append(
+                    _msg(
+                        msg_id,
+                        when + timedelta(minutes=turn * 4 + index),
+                        name,
+                        uid,
+                        texts[name],
+                    )
+                )
+                msg_id += 1
+    return messages
+
+
+def test_p9_shared_sign_index_matches_standalone_and_caps_queries(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id, run, scan = _prepare(session, tmp_path, _p9_floor_archive())
+    build_tone_facts(session, corpus.id, snapshot_id)
+    session.flush()
+    people = list(
+        session.scalars(select(Participant).where(Participant.corpus_id == corpus.id))
+    )
+    index = build_sign_snapshot_index(session, corpus.id, snapshot_id)
+    for person in people:
+        standalone = person_expression(session, corpus.id, snapshot_id, person.id)
+        shared = person_expression(
+            session, corpus.id, snapshot_id, person.id, index=index
+        )
+        assert shared == standalone
+        p9_standalone = person_p9(session, corpus.id, snapshot_id, person.id)
+        p9_shared = person_p9(session, corpus.id, snapshot_id, person.id, index=index)
+        assert p9_shared["items"] == p9_standalone["items"]
+        assert p9_shared["reason"] == p9_standalone["reason"]
+
+    sql_count = 0
+    sign_scans = 0
+
+    def _count(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        nonlocal sql_count, sign_scans
+        sql_count += 1
+        if "snapshot_sign_uses" in statement.lower():
+            sign_scans += 1
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", _count)
+    try:
+        for person in people:
+            person_expression(
+                session, corpus.id, snapshot_id, person.id, index=index
+            )
+    finally:
+        event.remove(bind, "before_cursor_execute", _count)
+    assert sign_scans == 0
+    assert sql_count == 0
+
+    sign_scans = 0
+    event.listen(bind, "before_cursor_execute", _count)
+    try:
+        compute_voice_findings(session, scan, run_id=run["id"])
+    finally:
+        event.remove(bind, "before_cursor_execute", _count)
+    assert sign_scans <= 2
     session.close()

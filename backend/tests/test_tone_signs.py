@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
-from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
+from prometheus_observatory.models import ExcludedPerson, Message, ParticipantIdentity, new_id
 from prometheus_observatory.models_profiles import PersonProfileSettings
+from prometheus_observatory.models_tone import SnapshotSignUse
 from prometheus_observatory.tone.facts import build_tone_facts
 from prometheus_observatory.tone.signs import (
+    build_sign_snapshot_index,
     choose_kappa,
     expected_share_e,
     form04_otherwise,
@@ -277,3 +280,168 @@ def test_excluded_participant_signs_are_suppressed(db_session: Session) -> None:
     acts = person_acts(db_session, archive.corpus.id, archive.snapshot.id, person.id)
     assert blocked["reason"] == "profile_off"
     assert acts["reason"] == "profile_off"
+
+
+def _floor_passing_rows(
+    people: tuple[str, ...] = ("Аня", "Борис", "Вера", "Глеб"),
+) -> list[dict]:
+    rows: list[dict] = []
+    start = datetime(2024, 3, 1, 12, 0, tzinfo=UTC)
+    external = 1
+    texts = {
+        "Аня": "наш стенд снова)",
+        "Борис": "ахаха вот это да",
+        "Вера": "тоже стенд)",
+        "Глеб": "обычный ответ про стенд",
+    }
+    for day in range(12):
+        moment = start + timedelta(days=day)
+        for turn in range(2):
+            for offset, name in enumerate(people):
+                rows.append(
+                    {
+                        "sender": name,
+                        "text": texts.get(name, f"{name} пишет стенд)"),
+                        "external_id": str(external),
+                        "sent_at": moment + timedelta(minutes=turn * 4 + offset),
+                    }
+                )
+                external += 1
+    return rows
+
+
+def test_person_expression_shared_index_matches_standalone(db_session: Session) -> None:
+    people = ("Аня", "Борис", "Вера", "Глеб")
+    archive = build_tone_archive(
+        db_session, rows=_floor_passing_rows(people), people=people, chat_id="chat-index-parity"
+    )
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    index = build_sign_snapshot_index(db_session, archive.corpus.id, archive.snapshot.id)
+    for person in archive.participants.values():
+        standalone = person_expression(
+            db_session, archive.corpus.id, archive.snapshot.id, person.id, limit=5
+        )
+        shared = person_expression(
+            db_session,
+            archive.corpus.id,
+            archive.snapshot.id,
+            person.id,
+            limit=5,
+            index=index,
+        )
+        assert shared == standalone
+        for item in standalone.get("items") or []:
+            expected_standalone = expected_share_e(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                person.id,
+                item["sign_key"],
+            )
+            expected_shared = expected_share_e(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                person.id,
+                item["sign_key"],
+                index=index,
+            )
+            assert expected_shared == expected_standalone
+            assert item["chat_share"] == expected_standalone
+
+
+def test_person_expression_evidence_order_survives_shuffled_inserts(
+    db_session: Session,
+) -> None:
+    people = ("Аня", "Борис", "Вера")
+    archive = build_tone_archive(
+        db_session, rows=_floor_passing_rows(people), people=people, chat_id="chat-order"
+    )
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    person = archive.participants["Аня"]
+    first = person_expression(
+        db_session, archive.corpus.id, archive.snapshot.id, person.id, limit=5
+    )
+    uses = list(
+        db_session.scalars(
+            select(SnapshotSignUse).where(
+                SnapshotSignUse.corpus_id == archive.corpus.id,
+                SnapshotSignUse.snapshot_id == archive.snapshot.id,
+            )
+        )
+    )
+    copies = [
+        SnapshotSignUse(
+            snapshot_id=row.snapshot_id,
+            message_id=row.message_id,
+            sign_key=row.sign_key,
+            ordinal=row.ordinal,
+            corpus_id=row.corpus_id,
+            revision_id=row.revision_id,
+            sign_kind=row.sign_kind,
+            place=row.place,
+            run_length=row.run_length,
+            start_codepoint=row.start_codepoint,
+            end_codepoint=row.end_codepoint,
+            sign_version=row.sign_version,
+        )
+        for row in uses
+    ]
+    for row in uses:
+        db_session.delete(row)
+    db_session.flush()
+    copies.sort(key=lambda row: (row.sign_key, row.ordinal, row.message_id), reverse=True)
+    db_session.add_all(copies)
+    db_session.commit()
+    second = person_expression(
+        db_session, archive.corpus.id, archive.snapshot.id, person.id, limit=5
+    )
+    assert second == first
+    sent_at = {
+        message.id: message.sent_at
+        for message in db_session.scalars(
+            select(Message).where(Message.conversation_id == archive.conversation.id)
+        )
+    }
+    for item in first.get("items") or []:
+        evidence_ids = [row["message_id"] for row in item["evidence"]]
+        ordered = sorted(
+            evidence_ids,
+            key=lambda message_id: (sent_at[message_id], message_id),
+        )
+        assert evidence_ids == ordered[: len(evidence_ids)]
+
+
+def test_person_expression_shared_index_query_count_is_constant(
+    db_session: Session,
+) -> None:
+    people = ("Аня", "Борис", "Вера", "Глеб")
+    archive = build_tone_archive(
+        db_session, rows=_floor_passing_rows(people), people=people, chat_id="chat-qcap"
+    )
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    index = build_sign_snapshot_index(db_session, archive.corpus.id, archive.snapshot.id)
+    sql_count = 0
+
+    def _count(*_args: object) -> None:
+        nonlocal sql_count
+        sql_count += 1
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", _count)
+    try:
+        for person in archive.participants.values():
+            person_expression(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                person.id,
+                limit=5,
+                index=index,
+            )
+    finally:
+        event.remove(bind, "before_cursor_execute", _count)
+    assert sql_count == 0
