@@ -747,3 +747,80 @@ def test_html_wrapper_classes_outrank_webp_and_webm_suffixes(tmp_path: Path) -> 
         "video_file",
         "sticker",
     ]
+
+
+def test_tombstone_source_with_native_reply_to_does_not_fabricate_atlas_edge(
+    db_session: Session,
+) -> None:
+    start = datetime(2024, 5, 3, 10, 0, tzinfo=UTC)
+    corpus = Corpus(name="Вымышленный тон", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.flush()
+    snapshot = CorpusSnapshot(
+        corpus_id=corpus.id,
+        source_hash="e" * 64,
+        manifest_hash="f" * 64,
+        message_count=2,
+        label="tone-tombstone-source",
+    )
+    conversation = Conversation(
+        corpus_id=corpus.id,
+        platform="telegram",
+        source_namespace="invented",
+        external_id="chat-w4-tombstone-source",
+        title="Вымышленный чат",
+    )
+    anya = Participant(corpus_id=corpus.id, display_name="Аня", pseudonym="аня")
+    boris = Participant(corpus_id=corpus.id, display_name="Борис", pseudonym="борис")
+    db_session.add_all([snapshot, conversation, anya, boris])
+    db_session.flush()
+
+    for sender, ext_id, body, sent_at, reply_to, tombstone in (
+        (anya, "10", "Живое сообщение.", start, None, False),
+        (boris, "11", "", start + timedelta(minutes=1), "10", True),
+    ):
+        msg = Message(
+            id=new_id(),
+            conversation_id=conversation.id,
+            external_id=ext_id,
+            sender_id=sender.id,
+            sent_at=sent_at,
+            source_local_timestamp=sent_at.strftime("%Y-%m-%dT%H:%M:%S"),
+            resolved_timestamp=sent_at,
+            reply_to_external_id=reply_to,
+            message_type="deleted_message" if tombstone else "message",
+            source_tombstone=tombstone,
+            raw_metadata={},
+        )
+        rev = MessageRevision(
+            message_id=msg.id,
+            text=body,
+            text_hash=text_hash(body),
+            language="ru",
+        )
+        db_session.add_all([msg, rev])
+        db_session.flush()
+        db_session.add(
+            SnapshotMessageRevision(
+                snapshot_id=snapshot.id,
+                message_id=msg.id,
+                revision_id=rev.id,
+            )
+        )
+    db_session.commit()
+
+    atlas = AtlasService(db_session)
+    listed = atlas.list_pairs(corpus.id, snapshot_id=snapshot.id)
+    assert listed["pairs"] == []
+    edges = atlas._snapshot_explicit_replies_meta(
+        snapshot.id,
+        atlas._snapshot_turn_meta(corpus.id, snapshot.id)[0],
+    )
+    assert edges == []
+    pair = atlas.get_pair_atlas(
+        corpus.id,
+        anya.id,
+        boris.id,
+        snapshot_id=snapshot.id,
+    )
+    assert pair["engagement"]["total_directed_replies"] == 0

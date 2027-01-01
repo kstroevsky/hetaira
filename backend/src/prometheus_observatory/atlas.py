@@ -1392,7 +1392,7 @@ class AtlasService:
                 tgt_id = by_conv_ext.get((meta.conversation_id, meta.reply_to_external_id))
                 if not tgt_id or tgt_id == meta.id:
                     continue
-                if turn_meta[tgt_id].source_tombstone:
+                if meta.source_tombstone or turn_meta[tgt_id].source_tombstone:
                     continue
                 edges.add((meta.id, tgt_id))
         return sorted(edges)
@@ -1659,6 +1659,7 @@ class AtlasService:
                 src_msg2.reply_to_external_id.is_not(None),
                 src_msg2.reply_to_external_id != "",
                 src_part2.id != tgt_part2.id,
+                src_msg2.source_tombstone.is_(False),
                 tgt_msg2.source_tombstone.is_(False),
             )
         )
