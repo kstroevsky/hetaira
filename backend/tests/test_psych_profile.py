@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import subprocess
 import sys
+import time
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -37,6 +41,7 @@ from prometheus_observatory.models import (
     TraitResult,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.person_profiles.gate import BOOTSTRAP_90, seed_bytes
 from prometheus_observatory.person_profiles.psych.caps import (
     DAYS_IN_FLOOR,
     DAYS_OUT_FLOOR,
@@ -46,9 +51,17 @@ from prometheus_observatory.person_profiles.psych.caps import (
 from prometheus_observatory.person_profiles.psych.density import compute_density_rows
 from prometheus_observatory.person_profiles.psych.discourse import SCHEMES
 from prometheus_observatory.person_profiles.psych.ipc import (
+    _axes,
+    _bootstrap_axes,
     _ignore_rate,
+    _ipc_bootstrap_stats,
+    _parent_present_on_draw,
     _person_raw,
+    _raw_on_draw,
+    circular_mean,
+    circular_wedge,
     coding_with_resampled_person,
+    compute_ipc_person_rows,
     ipc_population,
     octant_of,
     wedge_octants,
@@ -1157,6 +1170,316 @@ def test_ipc_bootstrap_resamples_ignore_rate_and_missing_ignore() -> None:
     assert _ignore_rate(lonely, "anna") is None
     raw = _person_raw(lonely)
     assert raw["anna"]["ignores_direct_address"] is None
+
+
+_IPC_FIXTURE_PEOPLE = tuple(f"p{i}" for i in range(8))
+
+
+def _ipc_fixture_turn(
+    index: int,
+    participant_id: str,
+    day: int,
+    *,
+    reply_to: str | None = None,
+    acts: tuple[str, ...] = (),
+    word_count: int = 4,
+) -> CodedTurn:
+    when = datetime(2025, 1, 1, 10, 0, tzinfo=UTC) + timedelta(days=day, minutes=index)
+    return CodedTurn(
+        message_id=f"m{index}",
+        revision_id=f"r{index}",
+        participant_id=participant_id,
+        conversation_id="c1",
+        external_id=str(index),
+        reply_to_external_id=reply_to,
+        sent_at=when,
+        day=day,
+        text="текст",
+        own="текст",
+        talk_id="t1",
+        kinds=0,
+        acts=frozenset(acts),
+        nouns=(),
+        word_count=word_count,
+        is_question="help_question" in acts,
+    )
+
+
+def _ipc_coding_from_turns(turns: list[CodedTurn]) -> SnapshotCoding:
+    by_person: dict[str, list[CodedTurn]] = {pid: [] for pid in _IPC_FIXTURE_PEOPLE}
+    for turn in turns:
+        by_person[turn.participant_id].append(turn)
+    return SnapshotCoding(
+        corpus_id="corp",
+        snapshot_id="snap",
+        h0=0,
+        turns=tuple(turns),
+        unresolved=(),
+        by_person=by_person,
+        first_day={pid: 0 for pid in _IPC_FIXTURE_PEOPLE},
+    )
+
+
+def _ipc_background_turns() -> tuple[list[CodedTurn], int]:
+    turns: list[CodedTurn] = []
+    index = 0
+    for day in range(20):
+        for pid in _IPC_FIXTURE_PEOPLE:
+            acts: list[str] = []
+            if (day + int(pid[1])) % 3 == 0:
+                acts.append("direct")
+            if (day + int(pid[1])) % 4 == 0:
+                acts.append("thanks")
+            if (day + int(pid[1])) % 5 == 0:
+                acts.append("repair")
+            turns.append(_ipc_fixture_turn(index, pid, day, acts=tuple(acts)))
+            index += 1
+    return turns, index
+
+
+def _reference_bootstrap_axes(
+    coding: SnapshotCoding,
+    person_id: str,
+    population: list[str],
+    run_id: str,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    turns = coding.by_person.get(person_id, [])
+    days = sorted({turn.day for turn in turns})
+    raw = _person_raw(coding)
+    agency, communion = _axes(raw, person_id, population)
+    theta = math.atan2(communion, agency)
+    if len(days) < 2:
+        return agency, agency, agency, communion, communion, communion, theta, theta, theta
+    rng = np.random.Generator(
+        np.random.PCG64(int.from_bytes(seed_bytes(run_id, person_id, "ipc")[:8], "big"))
+    )
+    samples_a = np.empty(BOOTSTRAP_90, dtype=float)
+    samples_c = np.empty(BOOTSTRAP_90, dtype=float)
+    samples_t = np.empty(BOOTSTRAP_90, dtype=float)
+    by_day: dict[int, list[CodedTurn]] = defaultdict(list)
+    for turn in turns:
+        by_day[turn.day].append(turn)
+    for draw in range(BOOTSTRAP_90):
+        picked = [days[int(i)] for i in rng.integers(0, len(days), size=len(days))]
+        fake_turns = [turn for day in picked for turn in by_day[day]]
+        fake = coding_with_resampled_person(coding, person_id, fake_turns)
+        fake_raw = _person_raw(fake)
+        a, c = _axes(fake_raw, person_id, population)
+        samples_a[draw] = a
+        samples_c[draw] = c
+        samples_t[draw] = math.atan2(c, a)
+    a_low = float(np.quantile(samples_a, 0.05, method="linear"))
+    a_high = float(np.quantile(samples_a, 0.95, method="linear"))
+    c_low = float(np.quantile(samples_c, 0.05, method="linear"))
+    c_high = float(np.quantile(samples_c, 0.95, method="linear"))
+    t_low, t_high = circular_wedge(samples_t, circular_mean(samples_t))
+    return agency, a_low, a_high, communion, c_low, c_high, theta, t_low, t_high
+
+
+def _assert_bootstrap_close(
+    got: tuple[float, ...], expected: tuple[float, ...], *, label: str
+) -> None:
+    assert len(got) == len(expected)
+    for left, right in zip(got, expected, strict=True):
+        assert math.isclose(left, right, abs_tol=1e-11, rel_tol=0.0), (
+            f"{label}: {got} != {expected}"
+        )
+
+
+def _assert_draw_raw_close(
+    coding: SnapshotCoding, person_id: str, picked: list[int]
+) -> dict[str, dict[str, float | None]]:
+    by_day: dict[int, list[CodedTurn]] = defaultdict(list)
+    for turn in coding.by_person[person_id]:
+        by_day[turn.day].append(turn)
+    fake_turns = [turn for day in picked for turn in by_day[day]]
+    expected = _person_raw(coding_with_resampled_person(coding, person_id, fake_turns))
+    multiplicity: dict[int, int] = {}
+    for day in picked:
+        multiplicity[day] = multiplicity.get(day, 0) + 1
+    got = _raw_on_draw(
+        _ipc_bootstrap_stats(coding), person_id, set(multiplicity), multiplicity
+    )
+    for pid, blob in expected.items():
+        for key, value in blob.items():
+            if key in {"days", "messages"}:
+                continue
+            observed = got[pid][key]
+            if value is None or observed is None:
+                assert observed is value, f"{person_id} {picked} {pid} {key}"
+                continue
+            assert math.isclose(float(observed), float(value), abs_tol=1e-11, rel_tol=0.0), (
+                f"{person_id} {picked} {pid} {key}: {observed} != {value}"
+            )
+    return expected
+
+
+def _assert_fixture_bootstrap_parity(coding: SnapshotCoding, person_id: str) -> None:
+    raw = _person_raw(coding)
+    population = ipc_population(raw)
+    assert len(population) >= 8
+    expected = _reference_bootstrap_axes(coding, person_id, population, "ipc-eq")
+    got = _bootstrap_axes(coding, person_id, population, "ipc-eq")
+    _assert_bootstrap_close(got, expected, label=person_id)
+
+
+def test_ipc_bootstrap_self_reply_help_matches_turn_resampling() -> None:
+    turns, index = _ipc_background_turns()
+    help_id = str(index)
+    turns.append(_ipc_fixture_turn(index, "p0", 0, acts=("help_question",)))
+    index += 1
+    turns.append(_ipc_fixture_turn(index, "p0", 1, reply_to=help_id))
+    coding = _ipc_coding_from_turns(turns)
+    raw = _person_raw(coding)
+    assert raw["p0"]["answers_help"] is not None and raw["p0"]["answers_help"] > 0.0
+    p0_days = sorted({turn.day for turn in coding.by_person["p0"]})
+    omitted = _assert_draw_raw_close(coding, "p0", [day for day in p0_days if day != 0])
+    kept = _assert_draw_raw_close(coding, "p0", p0_days)
+    duplicated = _assert_draw_raw_close(
+        coding, "p0", ([0, 0] + [day for day in p0_days if day != 0])[: len(p0_days)]
+    )
+    assert omitted["p0"]["answers_help"] == 0.0
+    assert kept["p0"]["answers_help"] is not None and kept["p0"]["answers_help"] > 0.0
+    assert duplicated["p0"]["answers_help"] is not None
+    _assert_fixture_bootstrap_parity(coding, "p0")
+
+
+def test_ipc_bootstrap_cross_person_help_matches_turn_resampling() -> None:
+    turns, index = _ipc_background_turns()
+    help_id = str(index)
+    turns.append(_ipc_fixture_turn(index, "p0", 2, acts=("help_question",)))
+    index += 1
+    turns.append(_ipc_fixture_turn(index, "p1", 3, reply_to=help_id))
+    coding = _ipc_coding_from_turns(turns)
+    raw = _person_raw(coding)
+    assert raw["p1"]["answers_help"] is not None and raw["p1"]["answers_help"] > 0.0
+    p0_days = sorted({turn.day for turn in coding.by_person["p0"]})
+    omitted = _assert_draw_raw_close(coding, "p0", [day for day in p0_days if day != 2])
+    duplicated = _assert_draw_raw_close(
+        coding, "p0", ([2, 2] + [day for day in p0_days if day != 2])[: len(p0_days)]
+    )
+    assert omitted["p1"]["answers_help"] == 0.0
+    assert duplicated["p1"]["answers_help"] == raw["p1"]["answers_help"]
+    _assert_fixture_bootstrap_parity(coding, "p0")
+    _assert_fixture_bootstrap_parity(coding, "p1")
+
+
+def test_ipc_bootstrap_missing_parent_help_stays_zero() -> None:
+    turns, index = _ipc_background_turns()
+    turns.append(_ipc_fixture_turn(index, "p1", 4, reply_to="missing-parent"))
+    coding = _ipc_coding_from_turns(turns)
+    raw = _person_raw(coding)
+    assert raw["p1"]["answers_help"] == 0.0
+    assert _parent_present_on_draw(None, None, "p0", {0, 1, 2, 3, 4}) is False
+    p0_days = sorted({turn.day for turn in coding.by_person["p0"]})
+    drawn = _assert_draw_raw_close(coding, "p0", p0_days)
+    omitted = _assert_draw_raw_close(coding, "p0", p0_days[1:] + p0_days[:1])
+    assert drawn["p1"]["answers_help"] == 0.0
+    assert omitted["p1"]["answers_help"] == 0.0
+    _assert_fixture_bootstrap_parity(coding, "p0")
+    _assert_fixture_bootstrap_parity(coding, "p1")
+
+
+def test_ipc_bootstrap_zero_ignore_opportunities_stay_none() -> None:
+    turns, index = _ipc_background_turns()
+    parent_id = str(index)
+    turns.append(_ipc_fixture_turn(index, "p0", 5))
+    index += 1
+    turns.append(_ipc_fixture_turn(index, "p2", 5, reply_to=parent_id))
+    coding = _ipc_coding_from_turns(turns)
+    raw = _person_raw(coding)
+    assert raw["p7"]["ignores_direct_address"] is None
+    assert raw["p0"]["ignores_direct_address"] == 1.0
+    p0_days = sorted({turn.day for turn in coding.by_person["p0"]})
+    omitted_parent = _assert_draw_raw_close(coding, "p0", [day for day in p0_days if day != 5])
+    kept = _assert_draw_raw_close(coding, "p0", p0_days)
+    assert omitted_parent["p0"]["ignores_direct_address"] is None
+    assert kept["p0"]["ignores_direct_address"] == 1.0
+    assert kept["p7"]["ignores_direct_address"] is None
+    _assert_fixture_bootstrap_parity(coding, "p0")
+    _assert_fixture_bootstrap_parity(coding, "p7")
+
+
+def test_ipc_bootstrap_ignore_uses_presence_for_pstar_and_multiplicity_for_others() -> None:
+    turns, index = _ipc_background_turns()
+    p1_d7 = str(index)
+    turns.append(_ipc_fixture_turn(index, "p1", 7))
+    index += 1
+    turns.append(_ipc_fixture_turn(index, "p0", 7, reply_to=p1_d7))
+    index += 1
+    p1_d8 = str(index)
+    turns.append(_ipc_fixture_turn(index, "p1", 8))
+    index += 1
+    p0_ask = str(index)
+    turns.append(_ipc_fixture_turn(index, "p0", 8, reply_to=p1_d8))
+    index += 1
+    turns.append(_ipc_fixture_turn(index, "p1", 8, reply_to=p0_ask))
+    coding = _ipc_coding_from_turns(turns)
+    p0_days = sorted({turn.day for turn in coding.by_person["p0"]})
+    mixed = ([7, 7, 8] + [day for day in p0_days if day not in {7, 8}])[: len(p0_days)]
+    drawn = _assert_draw_raw_close(coding, "p0", mixed)
+    assert drawn["p1"]["ignores_direct_address"] == 2.0 / 3.0
+    duplicated = _assert_draw_raw_close(
+        coding,
+        "p0",
+        ([7, 7] + [day for day in p0_days if day not in {7, 8}])[: len(p0_days)],
+    )
+    assert duplicated["p1"]["ignores_direct_address"] == 1.0
+    _assert_fixture_bootstrap_parity(coding, "p0")
+
+
+def test_ipc_bootstrap_rng_stream_matches_reference_day_draws() -> None:
+    turns, _index = _ipc_background_turns()
+    coding = _ipc_coding_from_turns(turns)
+    person_id = "p0"
+    days = sorted({turn.day for turn in coding.by_person[person_id]})
+    rng = np.random.Generator(
+        np.random.PCG64(int.from_bytes(seed_bytes("ipc-eq", person_id, "ipc")[:8], "big"))
+    )
+    reference = [
+        [days[int(i)] for i in rng.integers(0, len(days), size=len(days))]
+        for _ in range(BOOTSTRAP_90)
+    ]
+    replay = np.random.Generator(
+        np.random.PCG64(int.from_bytes(seed_bytes("ipc-eq", person_id, "ipc")[:8], "big"))
+    )
+    replayed = [
+        [days[int(i)] for i in replay.integers(0, len(days), size=len(days))]
+        for _ in range(BOOTSTRAP_90)
+    ]
+    assert replayed == reference
+    _assert_fixture_bootstrap_parity(coding, person_id)
+
+
+def test_ipc_day_bootstrap_p10_n2000_under_two_seconds() -> None:
+    people = tuple(f"p{i}" for i in range(10))
+    turns: list[CodedTurn] = []
+    by_person: dict[str, list[CodedTurn]] = {pid: [] for pid in people}
+    for index in range(2000):
+        pid = people[index % 10]
+        day = (index // 10) % 40
+        reply_to = str(index - 10) if index >= 10 else None
+        acts = ("help_question",) if index % 17 == 0 else ()
+        turn = _ipc_fixture_turn(index, pid, day, reply_to=reply_to, acts=acts)
+        turns.append(turn)
+        by_person[pid].append(turn)
+    coding = SnapshotCoding(
+        corpus_id="corp",
+        snapshot_id="snap",
+        h0=0,
+        turns=tuple(turns),
+        unresolved=(),
+        by_person=by_person,
+        first_day={pid: 0 for pid in people},
+    )
+    raw = _person_raw(coding)
+    population = ipc_population(raw)
+    started = time.perf_counter()
+    _bootstrap_axes(coding, "p0", population, "run-bench")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2.0, f"IPC day-bootstrap took {elapsed:.3f}s"
+    rows = compute_ipc_person_rows(coding, run_id="run-bench")
+    assert len(rows) == 10
 
 
 def test_ipc_turn_octant_agency_maps_to_pa() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,17 @@ AGENCY_POS = ("initiates", "directs", "disagrees_with_reason")
 AGENCY_NEG = ("asks_permission", "yields")
 COMMUNION_POS = ("thanks", "repairs", "answers_help")
 COMMUNION_NEG = ("ignores_direct_address", "targeted_ridicule")
+_ADDITIVE_FLAG_KEYS = (
+    "initiates",
+    "directs",
+    "disagrees_with_reason",
+    "asks_permission",
+    "yields",
+    "thanks",
+    "repairs",
+    "targeted_ridicule",
+)
+_RATE_KEYS = AGENCY_POS + AGENCY_NEG + COMMUNION_POS + COMMUNION_NEG
 
 
 def _wrap_pi(angle: float) -> float:
@@ -247,11 +259,264 @@ def coding_with_resampled_person(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _HelpAnswerRow:
+    speaker: str
+    child_day: int
+    parent_speaker: str | None
+    parent_day: int | None
+    parent_is_help: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _IgnoreEvent:
+    addressee: str
+    addresser: str
+    parent_day: int
+    addresser_day: int
+    reply_days: frozenset[int]
+
+
+@dataclass(slots=True)
+class _IpcBootstrapStats:
+    people: tuple[str, ...]
+    n_by_person_day: dict[str, dict[int, int]]
+    flags_by_person_day: dict[str, dict[int, dict[str, int]]]
+    n_by_person: dict[str, int]
+    flags_by_person: dict[str, dict[str, int]]
+    answers_help_by_person: dict[str, int]
+    help_rows_by_speaker: dict[str, list[_HelpAnswerRow]]
+    help_rows_by_parent: dict[str, list[_HelpAnswerRow]]
+    ignore_by_addressee: dict[str, list[_IgnoreEvent]]
+
+
+def _parent_present_on_draw(
+    parent_speaker: str | None,
+    parent_day: int | None,
+    resampled_person: str,
+    presence: set[int],
+) -> bool:
+    if parent_speaker is None:
+        return False
+    if parent_speaker == resampled_person:
+        return parent_day in presence
+    return True
+
+
+def _ipc_bootstrap_stats(coding: SnapshotCoding) -> _IpcBootstrapStats:
+    by_external = {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
+    people = tuple(coding.by_person)
+    n_by_person_day: dict[str, dict[int, int]] = {pid: defaultdict(int) for pid in people}
+    flags_by_person_day: dict[str, dict[int, dict[str, int]]] = {
+        pid: defaultdict(lambda: {key: 0 for key in _ADDITIVE_FLAG_KEYS}) for pid in people
+    }
+    n_by_person = {pid: 0 for pid in people}
+    flags_by_person = {pid: {key: 0 for key in _ADDITIVE_FLAG_KEYS} for pid in people}
+    answers_help_by_person = {pid: 0 for pid in people}
+    help_rows_by_speaker: dict[str, list[_HelpAnswerRow]] = {pid: [] for pid in people}
+    help_rows_by_parent: dict[str, list[_HelpAnswerRow]] = defaultdict(list)
+    replies_by_parent_message: dict[str, list[CodedTurn]] = defaultdict(list)
+
+    for turn in coding.turns:
+        parent = None
+        if turn.reply_to_external_id:
+            parent = by_external.get((turn.conversation_id, turn.reply_to_external_id))
+        if parent is not None:
+            replies_by_parent_message[parent.message_id].append(turn)
+        flags = _turn_flags(turn, parent)
+        speaker = turn.participant_id
+        if speaker in n_by_person:
+            n_by_person[speaker] += 1
+            n_by_person_day[speaker][turn.day] += 1
+            day_flags = flags_by_person_day[speaker][turn.day]
+            person_flags = flags_by_person[speaker]
+            for key in _ADDITIVE_FLAG_KEYS:
+                value = flags[key]
+                day_flags[key] += value
+                person_flags[key] += value
+            answers_help_by_person[speaker] += flags["answers_help"]
+        parent_speaker = parent.participant_id if parent is not None else None
+        parent_day = parent.day if parent is not None else None
+        parent_is_help = parent is not None and "help_question" in parent.acts
+        row = _HelpAnswerRow(
+            speaker=speaker,
+            child_day=turn.day,
+            parent_speaker=parent_speaker,
+            parent_day=parent_day,
+            parent_is_help=parent_is_help,
+        )
+        if speaker in help_rows_by_speaker:
+            help_rows_by_speaker[speaker].append(row)
+        if parent_speaker is not None:
+            help_rows_by_parent[parent_speaker].append(row)
+
+    ignore_by_addressee: dict[str, list[_IgnoreEvent]] = {pid: [] for pid in people}
+    for turn in coding.turns:
+        parent = None
+        if turn.reply_to_external_id:
+            parent = by_external.get((turn.conversation_id, turn.reply_to_external_id))
+        if parent is None:
+            continue
+        addressee = parent.participant_id
+        if turn.participant_id == addressee:
+            continue
+        if addressee not in ignore_by_addressee:
+            continue
+        reply_days = frozenset(
+            reply.day
+            for reply in replies_by_parent_message.get(turn.message_id, [])
+            if reply.participant_id == addressee
+        )
+        ignore_by_addressee[addressee].append(
+            _IgnoreEvent(
+                addressee=addressee,
+                addresser=turn.participant_id,
+                parent_day=parent.day,
+                addresser_day=turn.day,
+                reply_days=reply_days,
+            )
+        )
+
+    return _IpcBootstrapStats(
+        people=people,
+        n_by_person_day={pid: dict(days) for pid, days in n_by_person_day.items()},
+        flags_by_person_day={
+            pid: {day: dict(flags) for day, flags in days.items()}
+            for pid, days in flags_by_person_day.items()
+        },
+        n_by_person=n_by_person,
+        flags_by_person=flags_by_person,
+        answers_help_by_person=answers_help_by_person,
+        help_rows_by_speaker=help_rows_by_speaker,
+        help_rows_by_parent=dict(help_rows_by_parent),
+        ignore_by_addressee=ignore_by_addressee,
+    )
+
+
+def _answers_help_count_on_draw(
+    stats: _IpcBootstrapStats,
+    person_id: str,
+    resampled_person: str,
+    presence: set[int],
+    multiplicity: dict[int, int],
+) -> int:
+    total = 0
+    if person_id == resampled_person:
+        for row in stats.help_rows_by_speaker.get(person_id, []):
+            weight = multiplicity.get(row.child_day, 0)
+            if weight == 0 or not row.parent_is_help:
+                continue
+            if _parent_present_on_draw(
+                row.parent_speaker, row.parent_day, resampled_person, presence
+            ):
+                total += weight
+        return total
+    total = stats.answers_help_by_person.get(person_id, 0)
+    for row in stats.help_rows_by_parent.get(resampled_person, []):
+        if row.speaker != person_id or not row.parent_is_help:
+            continue
+        if not _parent_present_on_draw(
+            row.parent_speaker, row.parent_day, resampled_person, presence
+        ):
+            total -= 1
+    return total
+
+
+def _ignore_rate_on_draw(
+    stats: _IpcBootstrapStats,
+    person_id: str,
+    resampled_person: str,
+    presence: set[int],
+    multiplicity: dict[int, int],
+) -> float | None:
+    addressed = 0
+    ignored = 0
+    for event in stats.ignore_by_addressee.get(person_id, []):
+        if person_id == resampled_person:
+            if event.parent_day not in presence:
+                continue
+            weight = 1
+            answered = any(day in presence for day in event.reply_days)
+        else:
+            if event.addresser == resampled_person:
+                weight = multiplicity.get(event.addresser_day, 0)
+                if weight == 0:
+                    continue
+            else:
+                weight = 1
+            answered = bool(event.reply_days)
+        addressed += weight
+        if not answered:
+            ignored += weight
+    if addressed == 0:
+        return None
+    return ignored / addressed
+
+
+def _rates_on_draw(
+    stats: _IpcBootstrapStats,
+    person_id: str,
+    resampled_person: str,
+    presence: set[int],
+    multiplicity: dict[int, int],
+) -> dict[str, float | None]:
+    totals = {key: 0.0 for key in _RATE_KEYS}
+    if person_id == resampled_person:
+        n = 0
+        day_counts = stats.n_by_person_day.get(person_id, {})
+        day_flags = stats.flags_by_person_day.get(person_id, {})
+        for day, weight in multiplicity.items():
+            n += day_counts.get(day, 0) * weight
+            flags = day_flags.get(day)
+            if flags is None:
+                continue
+            for key in _ADDITIVE_FLAG_KEYS:
+                totals[key] += flags[key] * weight
+        totals["answers_help"] = float(
+            _answers_help_count_on_draw(
+                stats, person_id, resampled_person, presence, multiplicity
+            )
+        )
+    else:
+        n = stats.n_by_person.get(person_id, 0)
+        flags = stats.flags_by_person.get(person_id, {})
+        for key in _ADDITIVE_FLAG_KEYS:
+            totals[key] = float(flags.get(key, 0))
+        totals["answers_help"] = float(
+            _answers_help_count_on_draw(
+                stats, person_id, resampled_person, presence, multiplicity
+            )
+        )
+    denom = float(max(n, 1))
+    rates: dict[str, float | None] = {
+        key: totals[key] / denom for key in totals if key != "ignores_direct_address"
+    }
+    rates["ignores_direct_address"] = _ignore_rate_on_draw(
+        stats, person_id, resampled_person, presence, multiplicity
+    )
+    return rates
+
+
+def _raw_on_draw(
+    stats: _IpcBootstrapStats,
+    resampled_person: str,
+    presence: set[int],
+    multiplicity: dict[int, int],
+) -> dict[str, dict[str, float | None]]:
+    return {
+        person_id: _rates_on_draw(
+            stats, person_id, resampled_person, presence, multiplicity
+        )
+        for person_id in stats.people
+    }
+
+
 def _bootstrap_axes(
     coding: SnapshotCoding,
     person_id: str,
     population: list[str],
     run_id: str,
+    stats: _IpcBootstrapStats | None = None,
 ) -> tuple[float, float, float, float, float, float, float, float, float]:
     turns = coding.by_person.get(person_id, [])
     days = sorted({turn.day for turn in turns})
@@ -266,14 +531,13 @@ def _bootstrap_axes(
     samples_a = np.empty(BOOTSTRAP_90, dtype=float)
     samples_c = np.empty(BOOTSTRAP_90, dtype=float)
     samples_t = np.empty(BOOTSTRAP_90, dtype=float)
-    by_day: dict[int, list[CodedTurn]] = defaultdict(list)
-    for turn in turns:
-        by_day[turn.day].append(turn)
+    draw_stats = stats if stats is not None else _ipc_bootstrap_stats(coding)
     for draw in range(BOOTSTRAP_90):
         picked = [days[int(i)] for i in rng.integers(0, len(days), size=len(days))]
-        fake_turns = [turn for day in picked for turn in by_day[day]]
-        fake = coding_with_resampled_person(coding, person_id, fake_turns)
-        fake_raw = _person_raw(fake)
+        multiplicity: dict[int, int] = {}
+        for day in picked:
+            multiplicity[day] = multiplicity.get(day, 0) + 1
+        fake_raw = _raw_on_draw(draw_stats, person_id, set(multiplicity), multiplicity)
         a, c = _axes(fake_raw, person_id, population)
         samples_a[draw] = a
         samples_c[draw] = c
@@ -290,6 +554,7 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
     raw = _person_raw(coding)
     population = ipc_population(raw)
     little_pop = len(population) < IPC_POP_MIN
+    stats = _ipc_bootstrap_stats(coding)
     rows: list[dict[str, Any]] = []
     for person_id in sorted(coding.by_person):
         days = int(raw[person_id]["days"] or 0)
@@ -299,7 +564,7 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
             if turn.participant_id != person_id
         }
         agency, a_low, a_high, communion, c_low, c_high, theta, t_low, t_high = _bootstrap_axes(
-            coding, person_id, population if not little_pop else [], run_id
+            coding, person_id, population if not little_pop else [], run_id, stats=stats
         )
         wedge = wedge_octants(t_low, t_high)
         octant = octant_of(theta) if len(wedge) <= 2 else None
