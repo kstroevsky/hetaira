@@ -4,6 +4,8 @@
  * send ranking query keys and never put chat text into URLs.
  */
 
+import { requestJson } from './httpClient'
+
 const RANKING_QUERY_KEYS = new Set([
   'sort',
   'order',
@@ -852,40 +854,6 @@ function query(params: Record<string, string | undefined>): string {
   return encoded ? `?${encoded}` : ''
 }
 
-function formatFastApiDetail(detail: unknown): string | null {
-  if (typeof detail === 'string' && detail) return detail
-  if (Array.isArray(detail) && detail.length > 0) {
-    const formatted = detail
-      .map((item) => {
-        if (!item || typeof item !== 'object') return ''
-        const row = item as { loc?: Array<string | number>; msg?: string }
-        const loc = Array.isArray(row.loc) ? row.loc.join('.') : ''
-        const msg = typeof row.msg === 'string' ? row.msg : ''
-        return loc && msg ? `${loc}: ${msg}` : msg || loc
-      })
-      .filter(Boolean)
-      .join('; ')
-    return formatted || null
-  }
-  if (detail && typeof detail === 'object' && 'message' in detail) {
-    const message = (detail as { message?: unknown }).message
-    if (typeof message === 'string' && message) return message
-  }
-  return null
-}
-
-async function readErrorMessage(response: Response): Promise<string> {
-  const fallback = `HTTP ${response.status}`
-  const raw = await response.text()
-  if (!raw) return fallback
-  try {
-    const parsed = JSON.parse(raw) as { detail?: unknown }
-    return formatFastApiDetail(parsed.detail) ?? raw
-  } catch {
-    return raw
-  }
-}
-
 const PROFILE_ERROR_RU: Record<string, string> = {
   profile_run_not_found: 'Профиль ещё не рассчитан.',
   psych_run_not_found: 'Наблюдаемый психопрофиль ещё не рассчитан.',
@@ -920,15 +888,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       throw new Error('sort_forbidden')
     }
   }
-  const headers = new Headers(init?.headers)
-  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json')
-  }
-  const response = await fetch(url, init ? { ...init, headers } : undefined)
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response))
-  }
-  return response.json() as Promise<T>
+  return requestJson<T>(url, init, { trimStrings: false })
 }
 
 export const QUESTIONNAIRE_SPECS: Record<

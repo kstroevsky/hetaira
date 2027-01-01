@@ -732,6 +732,81 @@ it('parses live /tone/change fraction strings and shows FORM-12b without NaN', a
   expect(container.textContent).not.toContain('Границы Мански: нет оценки')
 })
 
+it('picks stance partners from the corpus roster when participants are listed', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/participants') && url.includes('snapshot_id=snapshot-1')) {
+        return json({
+          corpus_id: CORPUS,
+          snapshot_id: SNAPSHOT,
+          participants: [
+            {
+              id: 'person-a',
+              display_name: 'Анна',
+              initials: 'А',
+              snapshot_message_count: 3,
+              linked_accounts_count: 1,
+              live_claim_count: 0,
+            },
+            {
+              id: 'person-b',
+              display_name: 'Борис',
+              initials: 'Б',
+              snapshot_message_count: 2,
+              linked_accounts_count: 1,
+              live_claim_count: 0,
+            },
+          ],
+        })
+      }
+      if (url.includes('/tone/compute/status')) {
+        return json({
+          corpus_id: CORPUS,
+          snapshot_id: SNAPSHOT,
+          facts_ready: true,
+          watermark: null,
+          llm_queue: { total: 0, by_status: {} },
+          model_lane: { enabled: false },
+        })
+      }
+      if (url.includes('/tone/stance')) {
+        if (!url.includes('src=') || !url.includes('dst=')) {
+          return json(envelope({ state: 'unavailable', reason: 'pair_required' }))
+        }
+        return json(
+          envelope({
+            state: 'ok',
+            hard_pos: 2,
+            hard_neg: 1,
+            weak_pos: 3,
+            weak_neg: 0,
+            unresolved: 1,
+          }),
+        )
+      }
+      return json({ detail: `unmocked ${url}` }, 404)
+    }),
+  )
+  const { container, getByRole, getByLabelText } = renderPage()
+  await waitFor(() => {
+    expect(container.textContent).toContain('Расширенные слои')
+  })
+  fireEvent.click(getByRole('tab', { name: 'Расширенные слои' }))
+  fireEvent.click(getByRole('tab', { name: 'Позиция пары' }))
+  const first = await waitFor(() => {
+    const control = getByLabelText('Первый участник')
+    expect(control.tagName).toBe('SELECT')
+    return control
+  })
+  fireEvent.change(first, { target: { value: 'person-a' } })
+  fireEvent.change(getByLabelText('Второй участник'), { target: { value: 'person-b' } })
+  await waitFor(() => {
+    expect(container.textContent).toContain('Жёсткое согласие: 2')
+  })
+})
+
 it('shows honest stance pair_required copy and pair counts after both ids are entered', async () => {
   stubToneFetch()
   const { container, getByRole, getByLabelText } = renderPage()

@@ -163,6 +163,149 @@ const WORKBENCH_QUERY_PREFIXES = [
   'specification-families',
 ] as const
 
+/** Person-projection prefixes already invalidated by `invalidateAfterIdentityMutation`. */
+const IDENTITY_PERSON_PROJECTION_PREFIXES = [
+  'unresolved-senders',
+  'participant-account-links',
+  'corpus-participants',
+  'group-portrait',
+  'participant-portrait',
+  'participant-slice-compare',
+  'relationship-pairs',
+  'relationship-pair-atlas',
+  'continuing-threads',
+  'idea-history',
+  'live-claims',
+  'archive-search-facets',
+  'scoped-source',
+  'microscope',
+  'conversation-graph',
+  'workspace',
+  'corpus-messages',
+  'bootstrap',
+  'observatory',
+  'recalculation-status',
+  'saved-investigations',
+  'saved-investigation',
+  'saved-investigation-diff',
+  'participant-identity',
+] as const
+
+/** IndexedDB persistable snapshot roots whose corpus id sits in queryKey[1]. */
+const PERSISTABLE_CORPUS_ROOTS = new Set([
+  'group-portrait',
+  'participant-portrait',
+  'participant-slice-compare',
+  'corpus-participants',
+  'relationship-pairs',
+  'relationship-pair-atlas',
+  'archive-search-facets',
+])
+
+/** Wave 4/6 prefixes that must drop a newly excluded or restored person. */
+export const EXCLUSION_QUERY_PREFIXES = [
+  'profile-settings',
+  'person-profile',
+  'profile-runs',
+  'visibility-policy',
+  'community-attributes',
+  'person-facts',
+  'fact-review-queue',
+  'person-stories',
+  'narrative-portrait',
+  'recognition-trials',
+  'participant-portrait',
+  'participant-slice-compare',
+  'corpus-participants',
+  'psych-settings',
+  'psych-tier1',
+  'psych-tier2',
+  'psych-lore',
+  'psych-questionnaires',
+  'psych-consents',
+  'psych-idio',
+  'psych-coping',
+  'psych-framing',
+  'psych-johari',
+  'psych-narrative',
+  'psych-ipc-turns',
+  'tone-compute-status',
+  'tone-overview',
+  'tone-census-shares',
+  'tone-census-sets',
+  'tone-signs',
+  'tone-dictionary',
+  'tone-phrases',
+  'tone-reactions',
+  'tone-arcs',
+  'tone-follow-ups',
+  'tone-lsm',
+  'tone-voices',
+  'tone-irony-pairs',
+  'tone-frames',
+  'tone-chills',
+  'tone-shapes',
+  'tone-shifts',
+  'tone-stickers',
+  'tone-cascades',
+  'tone-stance',
+  'tone-challenge-packet',
+  'tone-change',
+  'cpie-queue',
+  'cpie-aliases',
+  'cpie-merges',
+  'cpie-nil',
+  'multiplex-edges',
+  'multiplex-signatures',
+  'culture-lineages',
+  'culture-lore',
+  'culture-its',
+  'experimental-lab-settings',
+  'experimental-lab',
+  'experimental-dynamics',
+  ...IDENTITY_PERSON_PROJECTION_PREFIXES.filter(
+    (prefix) =>
+      prefix !== 'corpus-participants' &&
+      prefix !== 'participant-portrait' &&
+      prefix !== 'participant-slice-compare',
+  ),
+] as const
+
+function collectExclusionCorpusIds(
+  queryClient: QueryClient,
+  corpusIds: readonly string[],
+): string[] {
+  const ids = new Set(corpusIds.filter(Boolean))
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const key = query.queryKey
+    if (
+      Array.isArray(key) &&
+      typeof key[0] === 'string' &&
+      PERSISTABLE_CORPUS_ROOTS.has(key[0]) &&
+      typeof key[1] === 'string' &&
+      key[1]
+    ) {
+      ids.add(key[1])
+    }
+  }
+  return [...ids]
+}
+
+/** Invalidate profile/tone/frontier/lab panels after an excluded person is added or removed. */
+export function invalidateAfterExclusionMutation(
+  queryClient: QueryClient,
+  corpusIds: readonly string[] = [],
+): Promise<void[]> {
+  for (const corpusId of collectExclusionCorpusIds(queryClient, corpusIds)) {
+    notifyCorpusInvalidated(queryClient, corpusId)
+  }
+  const prefixes = [...new Set(EXCLUSION_QUERY_PREFIXES)]
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['excluded-people'] }),
+    ...prefixes.map((prefix) => queryClient.invalidateQueries({ queryKey: [prefix] })),
+  ])
+}
+
 /** Invalidate all projections affected when participant identity, unresolved senders, or account links change. */
 export function invalidateAfterIdentityMutation(
   queryClient: QueryClient,

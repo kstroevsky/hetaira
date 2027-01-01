@@ -1,5 +1,7 @@
 /** Typed HTTP client for the default-off experimental laboratory (`/experimental-lab`). */
 
+import { requestJson } from './httpClient'
+
 export const LAB_CONSENT_TEXT_VERSION = 'lab-consent-ru@0.1.0'
 
 export const LAB_SUBMODULE_FLAGS = [
@@ -275,51 +277,7 @@ function querySuffix(params: Record<string, string | undefined>): string {
 }
 
 async function labRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers)
-  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json')
-  }
-  const response = await fetch(url, init ? { ...init, headers } : undefined)
-  if (!response.ok) {
-    let message = `HTTP ${response.status}`
-    const raw = await response.text()
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as {
-          detail?:
-            | { code?: string; message?: string }
-            | string
-            | Array<{ loc?: Array<string | number>; msg?: string }>
-        }
-        if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
-          const formatted = parsed.detail
-            .map((item) => {
-              const loc = Array.isArray(item.loc) ? item.loc.join('.') : ''
-              const msg = typeof item.msg === 'string' ? item.msg : ''
-              return loc && msg ? `${loc}: ${msg}` : msg || loc
-            })
-            .filter(Boolean)
-            .join('; ')
-          if (formatted) message = formatted
-        } else if (
-          parsed.detail &&
-          typeof parsed.detail === 'object' &&
-          'message' in parsed.detail &&
-          parsed.detail.message
-        ) {
-          message = parsed.detail.message
-        } else if (typeof parsed.detail === 'string') {
-          message = parsed.detail
-        } else {
-          message = raw
-        }
-      } catch {
-        message = raw
-      }
-    }
-    throw new Error(message)
-  }
-  return response.json() as Promise<T>
+  return requestJson<T>(url, init, { trimStrings: false })
 }
 
 const LAB_ERROR_RU: Record<string, string> = {

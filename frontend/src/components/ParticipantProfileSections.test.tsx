@@ -886,6 +886,112 @@ describe('ParticipantProfileSections', () => {
     })
   }, 15_000)
 
+  it('shows public-domain IPIP-50 prompts, local JSON import, and scored bands', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/psych/consents')) {
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          items: [
+            {
+              id: 'cns-1',
+              instrument: 'ipip50_ru',
+              granted_at: '2026-01-01T00:00:00Z',
+              withdrawn_at: null,
+              active: true,
+            },
+          ],
+          active_consent_id: 'cns-1',
+        })
+      }
+      if (url.includes('/questionnaires') && (!init?.method || init.method === 'GET')) {
+        return json({
+          corpus_id: 'corp-1',
+          participant_id: 'p-1',
+          items: [
+            {
+              id: 'q-saved',
+              instrument: 'ipip50_ru',
+              scores: { extraversion: 3.4, agreeableness: 4.1 },
+              bands: {
+                extraversion: { score: 3.4, low: 3.1, high: 3.7, sem: 0.18 },
+                agreeableness: { score: 4.1, low: 3.8, high: 4.4, sem: 0.18 },
+              },
+              alpha_used: 0.79,
+            },
+          ],
+        })
+      }
+      if (url.includes('/profile-settings')) return json(SETTINGS)
+      if (url.includes('/visibility-policy')) return json(POLICY)
+      if (url.includes('/profile')) return json(profilePayload())
+      if (url.includes('/psych/settings')) {
+        return json({
+          corpus_id: 'corp-1',
+          tier2_on: false,
+          llm_act_coding_on: false,
+          moral_discourse_others_on: false,
+        })
+      }
+      return json({
+        items: [],
+        trials: [],
+        sentences: [],
+        stories: [],
+        loops: [],
+        competing: [],
+        density: [],
+        caps: [],
+        discourse: [],
+        discourse_hits: [],
+        pairs: [],
+        ipc_pairs: [],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(
+      <ParticipantProfileSections corpusId="corp-1" participantId="p-1" snapshotId="snap-1" />,
+    )
+    fireEvent.click(await screen.findByRole('tab', { name: 'Наблюдаемая психология' }))
+    expect(await screen.findByText(/диапазоны баллов, не тип/)).toBeTruthy()
+    expect(screen.getByText(/опубликованная α 0.79/)).toBeTruthy()
+    expect(screen.getByText(/экстраверсия: 3.40/)).toBeTruthy()
+    expect(screen.getByText(/диапазон \[3.10; 3.70\]/)).toBeTruthy()
+    expect(screen.getByText(/IPIP-50, маркеры Большой пятёрки: диапазоны баллов, не тип/)).toBeTruthy()
+    expect(screen.getAllByText(/± стандартная ошибка 0.18/).length).toBeGreaterThan(0)
+    fireEvent.change(screen.getByLabelText('Инструмент'), { target: { value: 'ipip50_ru' } })
+    expect(await screen.findByText(/Вы - душа любой вечеринки/)).toBeTruthy()
+    expect(screen.getByText(/общественном достоянии/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Инструмент'), { target: { value: 'bfi2_ru' } })
+    expect(await screen.findByText(/защищены авторским правом/)).toBeTruthy()
+    const oversized = new File(['{}'], 'too-big.json', { type: 'application/json' })
+    Object.defineProperty(oversized, 'size', { value: 1_048_577 })
+    fireEvent.change(screen.getByLabelText('Локальный JSON с формулировками пунктов'), {
+      target: { files: [oversized] },
+    })
+    expect((await screen.findByRole('alert')).textContent ?? '').toContain('Файл больше 1 МиБ')
+    fireEvent.change(screen.getByLabelText('Инструмент'), { target: { value: 'hexaco_ru' } })
+    expect(screen.queryByText(/Файл больше 1 МиБ/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('Инструмент'), { target: { value: 'bfi2_ru' } })
+    const file = new File(
+      [
+        JSON.stringify({
+          items: Array.from({ length: 60 }, (_, index) => `Локальный пункт ${index + 1}`),
+        }),
+      ],
+      'local-prompts.json',
+      { type: 'application/json' },
+    )
+    fireEvent.change(screen.getByLabelText('Локальный JSON с формулировками пунктов'), {
+      target: { files: [file] },
+    })
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toContain('Локальный пункт 1')
+      expect(document.body.textContent ?? '').toContain('Локальный пункт 60')
+    })
+    expect(screen.getByLabelText('Пункт 1')).toBeTruthy()
+  })
+
   it('shows a Russian run-starter when the profile or psych run is missing', async () => {
     const fetchMock = mockFetch((url, init) => {
       if (url.includes('/profile-runs') && init?.method === 'POST') {

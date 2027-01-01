@@ -30,6 +30,7 @@ import {
   type ToneCensusShare,
 } from '../api/toneClient'
 import { ChallengePacketPanel } from './ChallengePacketPanel'
+import { ParticipantRosterSelect } from './ParticipantRosterSelect'
 import { EpistemicMark } from './ui/EpistemicMarks'
 import { Tabs } from './ui/Tabs'
 
@@ -1101,20 +1102,22 @@ export function HowWeSpeak({ corpusId, snapshotId, annotationSetId }: HowWeSpeak
                     Слой позиции читается только для выбранной пары участников. Без пары сервер
                     возвращает недоступность, а не нулевую позицию.
                   </p>
-                  <label>
-                    Первый участник
-                    <input
-                      value={stanceSrc}
-                      onChange={(event) => setStanceSrc(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Второй участник
-                    <input
-                      value={stanceDst}
-                      onChange={(event) => setStanceDst(event.target.value)}
-                    />
-                  </label>
+                  <ParticipantRosterSelect
+                    corpusId={corpusId}
+                    snapshotId={snapshotId}
+                    value={stanceSrc}
+                    onChange={setStanceSrc}
+                    label="Первый участник"
+                    excludeIds={stanceDst.trim() ? [stanceDst.trim()] : []}
+                  />
+                  <ParticipantRosterSelect
+                    corpusId={corpusId}
+                    snapshotId={snapshotId}
+                    value={stanceDst}
+                    onChange={setStanceDst}
+                    label="Второй участник"
+                    excludeIds={stanceSrc.trim() ? [stanceSrc.trim()] : []}
+                  />
                   {stanceQuery.isLoading ? <p>Загружаем позицию пары…</p> : null}
                   {stanceQuery.isError ? (
                     <p role="alert">Позиция пары недоступна для этого снимка.</p>

@@ -1,5 +1,7 @@
 /** Typed Chat-Tone and Anti-Barnum HTTP client. snapshot_id is always explicit. */
 
+import { readErrorMessage, requestJson } from './httpClient'
+
 export type ToneCodepointSpan = {
   message_id: string
   revision_id: string
@@ -424,28 +426,6 @@ export function sliceByCodepointsAsUtf16(text: string, start: number, end: numbe
   return text.slice(utf16OffsetFromCodepoint(text, start), utf16OffsetFromCodepoint(text, end))
 }
 
-function formatFastApiDetail(detail: unknown): string | null {
-  if (typeof detail === 'string' && detail.trim()) return detail
-  if (Array.isArray(detail) && detail.length > 0) {
-    const formatted = detail
-      .map((item) => {
-        if (!item || typeof item !== 'object') return ''
-        const row = item as { loc?: Array<string | number>; msg?: string }
-        const loc = Array.isArray(row.loc) ? row.loc.join('.') : ''
-        const msg = typeof row.msg === 'string' ? row.msg : ''
-        return loc && msg ? `${loc}: ${msg}` : msg || loc
-      })
-      .filter(Boolean)
-      .join('; ')
-    return formatted || null
-  }
-  if (detail && typeof detail === 'object' && 'message' in detail) {
-    const message = (detail as { message?: unknown }).message
-    if (typeof message === 'string' && message.trim()) return message
-  }
-  return null
-}
-
 const TONE_ERROR_RU: Record<string, string> = {
   run_not_found: 'Расчёт тона ещё не выполнен.',
   profile_off: 'Профиль участника скрыт.',
@@ -499,27 +479,11 @@ export function mapToneErrorRu(error: unknown): string {
 }
 
 export async function readToneErrorMessage(response: Response): Promise<string> {
-  const fallback = `HTTP ${response.status}`
-  const text = await response.text()
-  if (!text) return fallback
-  try {
-    const parsed = JSON.parse(text) as { detail?: unknown }
-    return formatFastApiDetail(parsed.detail) ?? text
-  } catch {
-    return text
-  }
+  return readErrorMessage(response, { trimStrings: true })
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers)
-  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json')
-  }
-  const response = await fetch(url, init ? { ...init, headers } : undefined)
-  if (!response.ok) {
-    throw new Error(await readToneErrorMessage(response))
-  }
-  return response.json() as Promise<T>
+  return requestJson<T>(url, init, { trimStrings: true })
 }
 
 function tonePath(corpusId: string, suffix: string): string {

@@ -24,6 +24,7 @@ import {
   type MultiplexLayer,
 } from '../api/profilesClient'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ParticipantRosterSelect } from './ParticipantRosterSelect'
 
 type CommunityFrontierPanelsProps = {
   corpusId: string
@@ -336,19 +337,18 @@ export function CommunityFrontierPanels({
                   · говорящий {item.speaker_id} · упоминаний {item.mention_count} · энтропия{' '}
                   {item.entropy}
                 </span>
-                <label>
-                  Идентификатор участника для подтверждения{' '}
-                  <input
-                    value={targets[item.id] ?? ''}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value
-                      setTargets((current) => ({
-                        ...current,
-                        [item.id]: value,
-                      }))
-                    }}
-                  />
-                </label>
+                <ParticipantRosterSelect
+                  corpusId={corpusId}
+                  snapshotId={snapshotId}
+                  value={targets[item.id] ?? ''}
+                  onChange={(participantId) => {
+                    setTargets((current) => ({
+                      ...current,
+                      [item.id]: participantId,
+                    }))
+                  }}
+                  label={`Идентификатор участника для подтверждения: ${item.surface_nfc} (${item.id})`}
+                />
                 <button
                   type="button"
                   className="vw-btn sm"

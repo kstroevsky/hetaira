@@ -102,9 +102,83 @@ describe('CommunityFrontierPanels', () => {
       expect(screen.getByText('Саша')).toBeTruthy()
     })
     expect((document.body.textContent ?? '').includes('автосвязывание отключено')).toBe(true)
-    fireEvent.change(screen.getByLabelText('Идентификатор участника для подтверждения'), {
-      target: { value: 'p-9' },
+    fireEvent.change(
+      screen.getByLabelText('Идентификатор участника для подтверждения: Саша (q-1)'),
+      {
+        target: { value: 'p-9' },
+      },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).includes('/cpie/disambiguation-queue/q-1/resolve') &&
+            (call[1] as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true)
     })
+  })
+
+  it('confirms a CPIE target from the corpus roster when participants are listed', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/participants') && url.includes('snapshot_id=snap-1')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          participants: [
+            {
+              id: 'p-9',
+              display_name: 'Саша К.',
+              initials: 'С',
+              snapshot_message_count: 5,
+              linked_accounts_count: 1,
+              live_claim_count: 0,
+            },
+          ],
+        })
+      }
+      if (url.includes('/cpie/disambiguation-queue/q-1/resolve') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        expect(body).toMatchObject({
+          snapshot_id: 'snap-1',
+          kind: 'member',
+          target_id: 'p-9',
+        })
+        return json({ id: 'q-1', status: 'decided', decided_kind: 'member' })
+      }
+      if (url.includes('/cpie/disambiguation-queue')) {
+        return json({
+          corpus_id: 'corp-1',
+          snapshot_id: 'snap-1',
+          items: [
+            {
+              id: 'q-1',
+              surface_nfc: 'Саша',
+              speaker_id: 'p-2',
+              mention_count: 4,
+              entropy: 0.61,
+              leverage: 2.4,
+              status: 'open',
+              decided_kind: null,
+              decided_target_id: null,
+            },
+          ],
+        })
+      }
+      return json({ items: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderWithQuery(<CommunityFrontierPanels corpusId="corp-1" snapshotId="snap-1" />)
+    const picker = await waitFor(() => {
+      const control = screen.getByLabelText(
+        'Идентификатор участника для подтверждения: Саша (q-1)',
+      )
+      expect(control.tagName).toBe('SELECT')
+      return control
+    })
+    fireEvent.change(picker, { target: { value: 'p-9' } })
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
     await waitFor(() => {
       expect(

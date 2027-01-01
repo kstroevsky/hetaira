@@ -48,8 +48,14 @@ import {
   type PersonFinding,
   type PersonMeasure,
   type PsychInstrument,
+  type PsychQuestionnaireRead,
 } from '../api/profilesClient'
+import {
+  IPIP50_RU_PUBLIC_DOMAIN_NOTICE,
+  ipip50RuPrompt,
+} from '../data/ipip50Ru'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ParticipantRosterSelect } from './ParticipantRosterSelect'
 
 type ParticipantProfileSectionsProps = {
   corpusId: string
@@ -185,6 +191,184 @@ function partnerIdsFromTier1(
     if (typeof row.partner_id === 'string' && row.partner_id) ids.add(row.partner_id)
   }
   return [...ids]
+}
+
+const COPYRIGHTED_INSTRUMENTS = new Set<PsychInstrument>([
+  'bfi2_ru',
+  'hexaco_ru',
+  'pvq_ru',
+  'pvqrr_ru',
+])
+
+const LOCAL_PROMPT_FILE_MAX_BYTES = 1_048_576
+
+const INSTRUMENT_TITLES_RU: Record<string, string> = {
+  ipip50_ru: 'IPIP-50, маркеры Большой пятёрки',
+  bfi2_ru: 'BFI-2',
+  hexaco_ru: 'HEXACO',
+  pvq_ru: 'PVQ, портретный опросник ценностей',
+  pvqrr_ru: 'PVQ-RR, пересмотренный портретный опросник ценностей',
+}
+
+function instrumentTitleRu(instrument: string): string {
+  return INSTRUMENT_TITLES_RU[instrument] ?? instrument
+}
+
+const SCALE_LABELS_RU: Record<string, string> = {
+  extraversion: 'экстраверсия',
+  agreeableness: 'доброжелательность',
+  conscientiousness: 'добросовестность',
+  emotional_stability: 'эмоциональная стабильность',
+  intellect: 'интеллект / воображение',
+  negative_emotionality: 'негативная эмоциональность',
+  open_mindedness: 'открытость опыту',
+  sociability: 'общительность',
+  assertiveness: 'настойчивость',
+  energy_level: 'энергичность',
+  compassion: 'сострадание',
+  respectfulness: 'уважительность',
+  trust: 'доверие',
+  organization: 'организованность',
+  productiveness: 'продуктивность',
+  responsibility: 'ответственность',
+  anxiety: 'тревожность',
+  depression: 'подавленность',
+  emotional_volatility: 'эмоциональная изменчивость',
+  intellectual_curiosity: 'интеллектуальное любопытство',
+  aesthetic_sensitivity: 'эстетическая чувствительность',
+  creative_imagination: 'творческое воображение',
+  honesty_humility: 'честность — скромность',
+  emotionality: 'эмоциональность',
+  openness: 'открытость',
+  sincerity: 'искренность',
+  fairness: 'справедливость',
+  greed_avoidance: 'избегание жадности',
+  modesty: 'скромность',
+  fearfulness: 'боязливость',
+  dependence: 'зависимость',
+  sentimentality: 'сентиментальность',
+  social_self_esteem: 'социальная самооценка',
+  social_boldness: 'социальная смелость',
+  liveliness: 'живость',
+  forgiveness: 'прощение',
+  gentleness: 'мягкость',
+  flexibility: 'гибкость',
+  patience: 'терпение',
+  diligence: 'усердие',
+  perfectionism: 'перфекционизм',
+  prudence: 'осмотрительность',
+  aesthetic_appreciation: 'эстетическая оценка',
+  inquisitiveness: 'любознательность',
+  creativity: 'креативность',
+  unconventionality: 'неконвенциональность',
+  altruism: 'альтруизм',
+  self_direction: 'самостоятельность',
+  stimulation: 'стимуляция',
+  hedonism: 'гедонизм',
+  achievement: 'достижение',
+  power: 'власть',
+  security: 'безопасность',
+  conformity: 'конформность',
+  tradition: 'традиция',
+  benevolence: 'благожелательность',
+  universalism: 'универсализм',
+  self_direction_thought: 'самостоятельность мысли',
+  self_direction_action: 'самостоятельность действия',
+  power_dominance: 'власть — доминирование',
+  power_resources: 'власть — ресурсы',
+  face: 'репутация',
+  security_personal: 'личная безопасность',
+  security_societal: 'общественная безопасность',
+  conformity_rules: 'конформность правилам',
+  conformity_interpersonal: 'межличностная конформность',
+  humility: 'смирение',
+  universalism_nature: 'универсализм — природа',
+  universalism_concern: 'универсализм — забота',
+  universalism_tolerance: 'универсализм — терпимость',
+  benevolence_care: 'благожелательность — забота',
+  benevolence_dependability: 'благожелательность — надёжность',
+}
+
+function scaleLabelRu(key: string): string {
+  return SCALE_LABELS_RU[key] ?? key
+}
+
+function asBand(value: unknown): { low?: number; high?: number; sem?: number; score?: number } | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  const low = typeof row.low === 'number' ? row.low : undefined
+  const high = typeof row.high === 'number' ? row.high : undefined
+  const sem = typeof row.sem === 'number' ? row.sem : undefined
+  const score = typeof row.score === 'number' ? row.score : undefined
+  if (low === undefined && high === undefined && sem === undefined && score === undefined) return null
+  return { low, high, sem, score }
+}
+
+function formatScore(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
+function parseLocalQuestionnairePrompts(
+  raw: unknown,
+  expectedCount: number,
+): string[] | null {
+  const collected: string[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) collected.push(item.trim())
+      else if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
+        const text = (item as { text: string }).text.trim()
+        if (text) collected.push(text)
+      }
+    }
+  } else if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>
+    if (Array.isArray(record.items)) {
+      return parseLocalQuestionnairePrompts(record.items, expectedCount)
+    }
+    if (Array.isArray(record.prompts)) {
+      return parseLocalQuestionnairePrompts(record.prompts, expectedCount)
+    }
+    for (let index = 1; index <= expectedCount; index += 1) {
+      const value = record[String(index)]
+      if (typeof value !== 'string' || !value.trim()) return null
+      collected.push(value.trim())
+    }
+  }
+  return collected.length === expectedCount ? collected : null
+}
+
+function QuestionnaireScoreCard({ row }: { row: PsychQuestionnaireRead }) {
+  const keys = Object.keys(row.scores ?? {})
+  return (
+    <article className="ov-sec" aria-label={`Баллы ${instrumentTitleRu(row.instrument)}`}>
+      <p>
+        {instrumentTitleRu(row.instrument)}: диапазоны баллов, не тип
+        {typeof row.alpha_used === 'number' ? ` · опубликованная α ${row.alpha_used}` : ''}
+      </p>
+      {keys.length === 0 ? (
+        <p className="ov-note">Сервер не вернул шкалы для этой записи.</p>
+      ) : (
+        <ul>
+          {keys.map((key) => {
+            const score = row.scores[key]
+            const band = asBand(row.bands?.[key])
+            return (
+              <li key={key}>
+                {scaleLabelRu(key)}: {typeof score === 'number' ? formatScore(score) : '—'}
+                {band?.low !== undefined && band.high !== undefined
+                  ? ` · диапазон [${formatScore(band.low)}; ${formatScore(band.high)}]`
+                  : ''}
+                {band?.sem !== undefined
+                  ? ` · ± стандартная ошибка ${formatScore(band.sem)}`
+                  : ''}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </article>
+  )
 }
 
 function FindingBlock({
@@ -343,7 +527,8 @@ export function ParticipantProfileSections({
   const [answers, setAnswers] = useState<Record<number, number>>({})
   const [trialChoice, setTrialChoice] = useState<string>('')
   const [partnerId, setPartnerId] = useState('')
-  const [partnerDraft, setPartnerDraft] = useState('')
+  const [importedPrompts, setImportedPrompts] = useState<Partial<Record<string, string[]>>>({})
+  const [promptImportError, setPromptImportError] = useState<string | null>(null)
   const snapshotReady = snapshotId.trim().length > 0
   const itemCount =
     instrument === 'hexaco_ru' ? hexacoCount : QUESTIONNAIRE_SPECS[instrument].itemCount
@@ -1429,6 +1614,7 @@ export function ParticipantProfileSections({
                       onChange={(event) => {
                         setInstrument(event.currentTarget.value as PsychInstrument)
                         setAnswers({})
+                        setPromptImportError(null)
                       }}
                     >
                       {INSTRUMENTS.map((item) => (
@@ -1453,16 +1639,86 @@ export function ParticipantProfileSections({
                       </select>
                     </label>
                   ) : null}
+                  {instrument === 'ipip50_ru' ? (
+                    <p className="ov-note">{IPIP50_RU_PUBLIC_DOMAIN_NOTICE}</p>
+                  ) : null}
+                  {COPYRIGHTED_INSTRUMENTS.has(instrument) ? (
+                    <div>
+                      <p className="ov-note">
+                        Тексты пунктов BFI-2, HEXACO-60/100 и PVQ / PVQ-RR защищены авторским правом
+                        и не входят в эту сборку. Если у вас есть лицензированные локальные
+                        формулировки, загрузите JSON только в этом браузере: файл не отправляется на
+                        сервер и не сохраняется в репозитории. Без файла остаются номера пунктов.
+                      </p>
+                      <label>
+                        Локальный JSON с формулировками пунктов{' '}
+                        <input
+                          type="file"
+                          accept="application/json"
+                          aria-label="Локальный JSON с формулировками пунктов"
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0]
+                            event.currentTarget.value = ''
+                            if (!file) return
+                            if (file.size > LOCAL_PROMPT_FILE_MAX_BYTES) {
+                              setPromptImportError(
+                                'Файл больше 1 МиБ. Выберите меньший JSON; файл остаётся только в браузере.',
+                              )
+                              return
+                            }
+                            const reader = new FileReader()
+                            reader.onload = () => {
+                              try {
+                                const parsed = parseLocalQuestionnairePrompts(
+                                  JSON.parse(String(reader.result ?? '')) as unknown,
+                                  itemCount,
+                                )
+                                if (!parsed) {
+                                  setPromptImportError(
+                                    `Нужен JSON с ${itemCount} непустыми формулировками. Файл остаётся только в браузере.`,
+                                  )
+                                  return
+                                }
+                                setImportedPrompts((current) => ({
+                                  ...current,
+                                  [`${instrument}:${itemCount}`]: parsed,
+                                }))
+                                setPromptImportError(null)
+                              } catch {
+                                setPromptImportError(
+                                  'Не удалось прочитать JSON. Файл остаётся только в браузере.',
+                                )
+                              }
+                            }
+                            reader.onerror = () => {
+                              setPromptImportError(
+                                'Не удалось прочитать JSON. Файл остаётся только в браузере.',
+                              )
+                            }
+                            reader.readAsText(file)
+                          }}
+                        />
+                      </label>
+                      {promptImportError ? (
+                        <p className="search-banner error" role="alert">
+                          {promptImportError}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="ov-note">
                     Ответьте на все {itemCount} пунктов шкалы {scale.min}–{scale.max}.
                   </p>
                   <ol>
                     {Array.from({ length: itemCount }, (_, index) => {
                       const item = index + 1
+                      const imported = importedPrompts[`${instrument}:${itemCount}`]?.[index]
+                      const prompt =
+                        instrument === 'ipip50_ru' ? ipip50RuPrompt(item) : imported ?? null
                       return (
                         <li key={item}>
                           <label>
-                            Пункт {item}{' '}
+                            {prompt ? `${prompt} ` : `Пункт ${item} `}
                             <select
                               aria-label={`Пункт ${item}`}
                               value={answers[item] ?? ''}
@@ -1514,7 +1770,7 @@ export function ParticipantProfileSections({
               <ul>
                 {(questionnairesQuery.data?.items ?? []).map((row) => (
                   <li key={row.id}>
-                    {row.instrument}: диапазоны баллов, не тип
+                    <QuestionnaireScoreCard row={row} />
                   </li>
                 ))}
               </ul>
@@ -1644,37 +1900,16 @@ export function ParticipantProfileSections({
               )}
 
               <h5>Ходы IPC</h5>
-              <label>
-                Собеседник{' '}
-                <select
-                  aria-label="Собеседник для ходов IPC"
-                  value={partnerId}
-                  onChange={(event) => setPartnerId(event.currentTarget.value)}
-                >
-                  <option value="">не выбран</option>
-                  {knownPartners.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Или укажите идентификатор{' '}
-                <input
-                  aria-label="Идентификатор собеседника IPC"
-                  value={partnerDraft}
-                  onChange={(event) => setPartnerDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="vw-btn sm"
-                disabled={!partnerDraft.trim()}
-                onClick={() => setPartnerId(partnerDraft.trim())}
-              >
-                Показать ходы
-              </button>
+              <ParticipantRosterSelect
+                corpusId={corpusId}
+                snapshotId={snapshotId}
+                value={partnerId}
+                onChange={setPartnerId}
+                label="Собеседник"
+                ariaLabel="Собеседник для ходов IPC"
+                excludeIds={[participantId]}
+                extraOptions={knownPartners.map((id) => ({ id, label: id }))}
+              />
               {!partnerId ? (
                 <p className="ov-note">Выберите собеседника, чтобы загрузить ходы IPC.</p>
               ) : null}
