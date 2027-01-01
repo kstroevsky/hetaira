@@ -2268,6 +2268,7 @@ function AppWorkspace() {
               corpusId={corpus.id}
               snapshotId={effectiveScopeSnapshotId || undefined}
               onOpenEvidence={openEvidence}
+              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
               onOpenGuide={handleOpenGuide}
               page={overviewPage}
               onPageChange={(next) => {
@@ -2479,6 +2480,7 @@ function AppWorkspace() {
             snapshotId={effectiveScopeSnapshotId || undefined}
             onOpenMethod={handleNavChange}
             onOpenGuide={() => handleOpenGuide('signs')}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
           />
           </LazyViewBoundary>
         ) : activeNav === 'Как читать' ? (
