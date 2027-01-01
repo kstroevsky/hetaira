@@ -19,10 +19,12 @@ from ..models import (
     SnapshotMessageRevision,
 )
 from ..models_profiles import PersonProfileSettings
+from ..models_shared import ComputeWatermark
 from ..models_tone import SnapshotToneFact
 from ..shared_rules.own_words import own_text
 from ..snapshot_facts import OWN_WORDS_COLUMNS, _as_utc
 from ..text import text_hash
+from .compute import RULES_VERSION_TONE_FACTS, degradation_plan
 from .tokens import nfc, split_tokens, word_tokens
 
 EPSILON = 1e-6
@@ -158,6 +160,8 @@ FUNCTION_CLASSES: dict[str, frozenset[str]] = {
         }
     ),
 }
+CLASS_KEYS = tuple(FUNCTION_CLASSES)
+RateVector = tuple[float, float, float, float, float, float, float]
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
@@ -190,6 +194,95 @@ def lsm_score(prev: str, reply: str) -> float:
         r_c = right[name]
         parts.append(abs(p_c - r_c) / (p_c + r_c + EPSILON))
     return 1.0 - (sum(parts) / len(parts))
+
+
+def class_rate_vector(text: str) -> RateVector:
+    rates = class_rates(text)
+    values = tuple(float(rates[name]) for name in CLASS_KEYS)
+    return values  # type: ignore[return-value]
+
+
+def lsm_from_vectors(left: RateVector, right: RateVector) -> float:
+    parts = [abs(p_c - r_c) / (p_c + r_c + EPSILON) for p_c, r_c in zip(left, right, strict=True)]
+    return 1.0 - (sum(parts) / len(parts))
+
+
+def _precompute_rate_cache(rows: list[dict[str, Any]]) -> dict[str, RateVector]:
+    cache: dict[str, RateVector] = {}
+    for row in rows:
+        message_id = str(row["message_id"])
+        if message_id not in cache:
+            cache[message_id] = class_rate_vector(str(row["text"]))
+    return cache
+
+
+def _lsm_scale_plan(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    row_count: int,
+    llm_available: bool,
+) -> dict[str, Any]:
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    count = max(int(row_count), 0)
+    watermark_forces_drop = False
+    if snapshot is not None and snapshot.corpus_id == corpus_id:
+        count = max(count, int(snapshot.message_count or 0))
+        watermark = session.scalar(
+            select(ComputeWatermark).where(
+                ComputeWatermark.corpus_id == corpus_id,
+                ComputeWatermark.snapshot_id == snapshot_id,
+                ComputeWatermark.lane == "tone_facts",
+                ComputeWatermark.rules_version == RULES_VERSION_TONE_FACTS,
+            )
+        )
+        if watermark is not None:
+            if watermark.status in {"partial", "bounded"}:
+                watermark_forces_drop = True
+            checkpoint = watermark.checkpoint
+            if isinstance(checkpoint, dict):
+                membership = checkpoint.get("membership")
+                if isinstance(membership, int):
+                    count = max(count, membership)
+                stored = checkpoint.get("degradation")
+                if isinstance(stored, dict) and stored.get("drop_t1_shuffles") is True:
+                    watermark_forces_drop = True
+    plan = dict(degradation_plan(count, llm_available=llm_available))
+    if watermark_forces_drop and plan["drop_t1_shuffles"] is not True:
+        plan["drop_t1_shuffles"] = True
+        if plan["status"] == "done":
+            plan["status"] = "partial"
+    return plan
+
+
+def _degraded_lsm_envelope(
+    *,
+    pairs: list[dict[str, Any]],
+    days: set[int],
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    observed = float(sum(item["lsm"] for item in pairs) / len(pairs)) if pairs else None
+    return {
+        "status": "hidden",
+        "shown": False,
+        "reason": "shuffle_unavailable",
+        "form": "FORM-20",
+        "pair_count": len(pairs),
+        "day_count": len(days),
+        "mean_lsm": observed,
+        "observed_mean_unshuffled": observed,
+        "unshuffled": True,
+        "form20_decision": False,
+        "person_ranking": None,
+        "emotional_contagion": False,
+        "null_senders_excluded": True,
+        "profile_off_excluded": True,
+        "dyads": [],
+        "degradation": plan,
+        "function_classes": sorted(FUNCTION_CLASSES),
+        "particles_preserved": True,
+    }
 
 
 def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
@@ -281,10 +374,26 @@ def linguistic_style_matching(
     snapshot_id: str,
     *,
     seed: int = 20,
+    drop_t1_shuffles: bool | None = None,
+    llm_available: bool = False,
 ) -> dict[str, Any]:
     rows = _rows(session, corpus_id, snapshot_id)
     by_id = {row["message_id"]: row for row in rows}
     blocked = _profile_off_ids(session, corpus_id)
+    rate_cache = _precompute_rate_cache(rows)
+    plan = _lsm_scale_plan(
+        session,
+        corpus_id,
+        snapshot_id,
+        row_count=len(rows),
+        llm_available=llm_available,
+    )
+    if drop_t1_shuffles is True:
+        plan = {**plan, "drop_t1_shuffles": True}
+        if plan["status"] == "done":
+            plan["status"] = "partial"
+    elif drop_t1_shuffles is False:
+        plan = {**plan, "drop_t1_shuffles": False}
     pairs: list[dict[str, Any]] = []
     for reply in rows:
         prev_id = reply["answers_message_id"]
@@ -300,12 +409,15 @@ def linguistic_style_matching(
                 "prev_sender": prev["sender_id"],
                 "reply_sender": reply["sender_id"],
                 "activity_day": reply["activity_day"],
-                "lsm": lsm_score(prev["text"], reply["text"]),
-                "prev_text": prev["text"],
-                "reply_text": reply["text"],
+                "lsm": lsm_from_vectors(
+                    rate_cache[str(prev["message_id"])],
+                    rate_cache[str(reply["message_id"])],
+                ),
             }
         )
     days = {item["activity_day"] for item in pairs}
+    if plan["drop_t1_shuffles"] is True:
+        return _degraded_lsm_envelope(pairs=pairs, days=days, plan=plan)
     if len(days) < DAY_FLOOR or not pairs:
         return {
             "status": "hidden",
@@ -329,10 +441,15 @@ def linguistic_style_matching(
     for _ in range(SHUFFLE_DRAWS):
         scores: list[float] = []
         for day_pairs in by_day.values():
-            replies = [item["reply_text"] for item in day_pairs]
+            replies = [item["reply_id"] for item in day_pairs]
             order = rng.permutation(len(replies))
             for item, index in zip(day_pairs, order, strict=True):
-                scores.append(lsm_score(item["prev_text"], replies[int(index)]))
+                scores.append(
+                    lsm_from_vectors(
+                        rate_cache[str(item["prev_id"])],
+                        rate_cache[str(replies[int(index)])],
+                    )
+                )
         if scores:
             null_means.append(float(sum(scores) / len(scores)))
     if not null_means:
