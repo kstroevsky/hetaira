@@ -4,12 +4,14 @@ import hashlib
 import json
 import math
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from scipy.optimize import minimize
-from sqlalchemy import select
+from scipy.stats import beta as beta_dist
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
@@ -33,6 +35,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
+    Conversation,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -43,6 +46,7 @@ from .models import (
     RiskSet,
     SnapshotMessageRevision,
     new_id,
+    now_utc,
 )
 from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .object_store import ContentAddressedStore
@@ -57,6 +61,169 @@ from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "statistical-synthesis@0.9.0"
 STATISTICAL_POPULATION_SELECTOR_VERSION = "statistical-synthesis-message-population@1"
+SCAN_BATCH = 1000
+INSERT_BATCH = 1000
+MMCTEST_ALGORITHM = "mmctest_gandy_hahn_2014"
+MMCTEST_VERSION = "mmctest-gandy-hahn-2014@1"
+
+
+def _fetch_scalar_rows(
+    session: Session, statement: Any, *, batch_size: int = SCAN_BATCH
+) -> list[Any]:
+    result = session.execute(statement.execution_options(yield_per=batch_size))
+    rows: list[Any] = []
+    while True:
+        chunk = result.fetchmany(batch_size)
+        if not chunk:
+            break
+        rows.extend(chunk)
+    return rows
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    for start in range(0, len(rows), INSERT_BATCH):
+        session.execute(insert(model), rows[start : start + INSERT_BATCH])
+
+
+def _clopper_pearson_interval(successes: int, trials: int, rho: float) -> tuple[float, float]:
+    if trials <= 0:
+        return 0.0, 1.0
+    rho = min(max(rho, 1e-16), 0.5)
+    if successes <= 0:
+        return 0.0, float(1.0 - rho ** (1.0 / trials))
+    if successes >= trials:
+        return float(rho ** (1.0 / trials)), 1.0
+    lower = float(beta_dist.ppf(rho, successes, trials - successes + 1))
+    upper = float(beta_dist.ppf(1.0 - rho, successes + 1, trials - successes))
+    return lower, upper
+
+
+def _reject_holm(p_values: Sequence[float], alpha: float) -> set[int]:
+    order = sorted(range(len(p_values)), key=lambda index: (p_values[index], index))
+    rejected: set[int] = set()
+    family_size = len(p_values)
+    for rank, index in enumerate(order, start=1):
+        if p_values[index] <= alpha / (family_size - rank + 1):
+            rejected.add(index)
+        else:
+            break
+    return rejected
+
+
+def _reject_bh(p_values: Sequence[float], alpha: float) -> set[int]:
+    order = sorted(range(len(p_values)), key=lambda index: (p_values[index], index))
+    family_size = len(p_values)
+    cutoff = 0
+    for rank, index in enumerate(order, start=1):
+        if p_values[index] <= (rank / family_size) * alpha:
+            cutoff = rank
+    return set(order[:cutoff])
+
+
+def _reject_bonferroni(p_values: Sequence[float], alpha: float) -> set[int]:
+    threshold = alpha / max(len(p_values), 1)
+    return {index for index, value in enumerate(p_values) if value <= threshold}
+
+
+def mmctest_screen(
+    member_ids: Sequence[str],
+    observed: Sequence[float],
+    world_statistics: Sequence[Sequence[float]],
+    *,
+    procedure: Literal["holm", "bh_fdr", "bonferroni"] = "holm",
+    alpha: float = 0.05,
+    epsilon: float = 0.01,
+    b_max: int | None = None,
+    r: float = 10_000.0,
+    delta0: int = 10,
+    growth: float = 1.25,
+) -> dict[str, Any]:
+    """Opt-in Gandy & Hahn (2014) MMCTest screening; decision-only, never a p-value path."""
+    if len(member_ids) != len(observed):
+        raise ValueError("member_ids and observed must have the same length")
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+    if not 0 < epsilon < 1:
+        raise ValueError("epsilon must be between 0 and 1")
+    if procedure not in {"holm", "bh_fdr", "bonferroni"}:
+        raise ValueError("procedure must be holm, bh_fdr, or bonferroni")
+    family_size = len(member_ids)
+    draw_cap = len(world_statistics) if b_max is None else min(b_max, len(world_statistics))
+    if family_size == 0:
+        return {
+            "rejected": [],
+            "non_rejected": [],
+            "undecided": [],
+            "algorithm": MMCTEST_ALGORITHM,
+            "algorithm_version": MMCTEST_VERSION,
+            "procedure": procedure,
+            "alpha": alpha,
+            "epsilon": epsilon,
+            "realized_draws": 0,
+            "truncated": False,
+        }
+
+    reject = {
+        "holm": _reject_holm,
+        "bh_fdr": _reject_bh,
+        "bonferroni": _reject_bonferroni,
+    }[procedure]
+    exceedances = [0] * family_size
+    draws = 0
+    delta = max(int(delta0), 1)
+    lowers = [0.0] * family_size
+    uppers = [1.0] * family_size
+    rejected_idx: set[int] = set()
+    potential_idx: set[int] = set(range(family_size))
+
+    def _spend(step: int) -> float:
+        if step <= 0:
+            return 0.0
+        return (step / (step + r)) * epsilon
+
+    while (potential_idx - rejected_idx) and draws < draw_cap:
+        batch = min(delta, draw_cap - draws)
+        for world in world_statistics[draws : draws + batch]:
+            if len(world) != family_size:
+                raise ValueError("each world must score every family member")
+            for index, statistic in enumerate(world):
+                if float(statistic) >= float(observed[index]):
+                    exceedances[index] += 1
+        previous = draws
+        draws += batch
+        eta_now = _spend(draws)
+        eta_prev = _spend(previous)
+        rho = (eta_now - eta_prev) / (2.0 * family_size)
+        for index in range(family_size):
+            lower, upper = _clopper_pearson_interval(exceedances[index], draws, rho)
+            lowers[index] = max(lowers[index], lower)
+            uppers[index] = min(uppers[index], upper)
+        rejected_idx = reject(uppers, alpha)
+        potential_idx = reject(lowers, alpha)
+        delta = max(int(growth * delta), delta + 1)
+
+    rejected = sorted(member_ids[index] for index in rejected_idx)
+    non_rejected = sorted(
+        member_ids[index] for index in range(family_size) if index not in potential_idx
+    )
+    undecided = sorted(
+        member_ids[index]
+        for index in range(family_size)
+        if index in potential_idx and index not in rejected_idx
+    )
+    return {
+        "rejected": rejected,
+        "non_rejected": non_rejected,
+        "undecided": undecided,
+        "algorithm": MMCTEST_ALGORITHM,
+        "algorithm_version": MMCTEST_VERSION,
+        "procedure": procedure,
+        "alpha": alpha,
+        "epsilon": epsilon,
+        "realized_draws": draws,
+        "truncated": bool(undecided) and draws >= draw_cap,
+        "decision_only": True,
+    }
 
 
 class StatisticalSynthesisService:
@@ -258,27 +425,32 @@ class StatisticalSynthesisService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="population_manifest",
-                source_id=population_manifest.id,
-                target_type="analytical_artifact",
-                target_id=artifact.id,
-                relation="USES_POPULATION_MANIFEST",
-                run_id=run.id,
-            )
-        )
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="opportunity_set",
-                source_id=opportunity_set.id,
-                target_type="analytical_artifact",
-                target_id=artifact.id,
-                relation="USES_OPPORTUNITY_SET",
-                run_id=run.id,
-            )
+        created_at = now_utc()
+        _core_insert(
+            self.session,
+            DerivationEdge,
+            [
+                {
+                    "id": new_id(),
+                    "source_type": "population_manifest",
+                    "source_id": population_manifest.id,
+                    "target_type": "analytical_artifact",
+                    "target_id": artifact.id,
+                    "relation": "USES_POPULATION_MANIFEST",
+                    "run_id": run.id,
+                    "created_at": created_at,
+                },
+                {
+                    "id": new_id(),
+                    "source_type": "opportunity_set",
+                    "source_id": opportunity_set.id,
+                    "target_type": "analytical_artifact",
+                    "target_id": artifact.id,
+                    "relation": "USES_OPPORTUNITY_SET",
+                    "run_id": run.id,
+                    "created_at": created_at,
+                },
+            ],
         )
         task.status = "completed"
         task.progress = 1
@@ -365,22 +537,34 @@ class StatisticalSynthesisService:
         )
 
     def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
-        return {
-            message.id: {
-                "id": message.id,
-                "conversation_id": message.conversation_id,
-                "sender_id": message.sender_id,
-                "sent_at": message.resolved_timestamp,
-                "text": revision.text,
-                "revision_id": revision.id,
-            }
-            for message, revision in self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
-                .order_by(Message.resolved_timestamp, Message.id)
+        snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+        statement = (
+            select(
+                Message.id,
+                Message.conversation_id,
+                Message.sender_id,
+                Message.resolved_timestamp,
+                MessageRevision.text,
+                MessageRevision.id.label("revision_id"),
             )
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+        if snapshot is not None:
+            statement = statement.where(Conversation.corpus_id == snapshot.corpus_id)
+        return {
+            row.id: {
+                "id": row.id,
+                "conversation_id": row.conversation_id,
+                "sender_id": row.sender_id,
+                "sent_at": row.resolved_timestamp,
+                "text": row.text,
+                "revision_id": row.revision_id,
+            }
+            for row in _fetch_scalar_rows(self.session, statement)
         }
 
     def _events(
@@ -573,22 +757,29 @@ class StatisticalSynthesisService:
 
         tests_by_member: dict[str, dict[str, Any]] = {}
         raw_p_by_member: dict[str, float | None] = {}
-        for member_id, member in family_members.items():
+        member_items = list(family_members.items())
+        member_keys = [
+            (member.metadata["source_id"], member.metadata["target_id"])
+            for _member_id, member in member_items
+        ]
+        key_index = {key: index for index, key in enumerate(member_keys)}
+        draw_count = len(sample.worlds)
+        null_counts = np.zeros((draw_count, len(member_keys)), dtype=np.int64)
+        sender_ids = [event.sender_id for event in sample.events]
+        for draw_index, world in enumerate(sample.worlds):
+            world_counts = Counter(zip(sender_ids, world, strict=True))
+            for key, value in world_counts.items():
+                column = key_index.get(key)
+                if column is not None:
+                    null_counts[draw_index, column] = value
+        for column, (member_id, member) in enumerate(member_items):
             source = member.metadata["source_id"]
             target = member.metadata["target_id"]
             count = observed.get((source, target), 0)
-            null = [
-                float(
-                    sum(
-                        event.sender_id == source and receiver_id == target
-                        for event, receiver_id in zip(sample.events, world, strict=True)
-                    )
-                )
-                for world in sample.worlds
-            ]
+            null = [float(value) for value in null_counts[:, column]]
             mean = sum(null) / len(null)
             sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
-            extreme = sum(value >= count for value in null)
+            extreme = int(np.count_nonzero(null_counts[:, column] >= count))
             raw_p = (extreme + 1) / (len(null) + 1)
             raw_p_by_member[member_id] = raw_p
             tests_by_member[member_id] = {
