@@ -40,8 +40,16 @@ from ..models import (
 from ..profiles.resolver import mention_events
 from ..shared_rules.own_words import activity_day, quietest_hour
 from ..shared_rules.talks import group_talks
-from ..tone.reactions import pair_semantics
-from ..tone.stance import pair_signs
+from ..tone.reactions import (
+    ReactionPairContext,
+    build_reaction_pair_context,
+    pair_semantics,
+)
+from ..tone.stance import (
+    StanceSnapshotContext,
+    build_stance_snapshot_context,
+    pair_signs,
+)
 from ..tone.voice import owner_readings
 
 SEAM_VERSION = "tone-to-profiles@0.3.0"
@@ -466,6 +474,7 @@ def _build_l3(
     hidden: frozenset[str],
     h0: int,
     rows: list[_Msg],
+    context: ReactionPairContext | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     if not _l3_available(session, corpus_id, snapshot_id):
         return "unavailable", []
@@ -473,6 +482,7 @@ def _build_l3(
     clusters = _cluster_members(session, corpus_id)
     edges = []
     named_pairs = sorted(_named_reaction_pairs(session, corpus_id, snapshot_id, hidden))
+    reaction_context = context or build_reaction_pair_context(session, corpus_id, snapshot_id)
     for reactor_id, author_id in named_pairs:
         n_named = 0
         state = "shown"
@@ -480,7 +490,14 @@ def _build_l3(
             for dst_raw in _raw_members(clusters, author_id):
                 if src_raw == dst_raw:
                     continue
-                payload = pair_semantics(session, corpus_id, snapshot_id, src_raw, dst_raw)
+                payload = pair_semantics(
+                    session,
+                    corpus_id,
+                    snapshot_id,
+                    src_raw,
+                    dst_raw,
+                    context=reaction_context,
+                )
                 named = int(payload.get("n_named") or 0)
                 if named <= 0 or payload.get("state") == "profile_off":
                     continue
@@ -586,12 +603,14 @@ def _build_l5(
     hidden: frozenset[str],
     rows: list[_Msg],
     h0: int,
+    context: StanceSnapshotContext | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     if not _hard_readings_exist(session, corpus_id, snapshot_id):
         return "unavailable", []
     days = _person_days(rows, h0)
     clusters = _cluster_members(session, corpus_id)
     edges = []
+    stance_context = context or build_stance_snapshot_context(session, corpus_id, snapshot_id)
     for src_id, dst_id in sorted(_interacting_pairs(rows)):
         if src_id in hidden or dst_id in hidden:
             continue
@@ -605,7 +624,14 @@ def _build_l5(
             for dst_raw in _raw_members(clusters, dst_id):
                 if src_raw == dst_raw:
                     continue
-                payload = pair_signs(session, corpus_id, snapshot_id, src_raw, dst_raw)
+                payload = pair_signs(
+                    session,
+                    corpus_id,
+                    snapshot_id,
+                    src_raw,
+                    dst_raw,
+                    context=stance_context,
+                )
                 hard_pos += int(payload.get("hard_pos") or 0)
                 hard_neg += int(payload.get("hard_neg") or 0)
                 weak_pos += int(payload.get("weak_pos") or 0)
@@ -858,9 +884,23 @@ def build_multiplex(session: Session, corpus_id: str, snapshot_id: str) -> dict[
     volume_of = _person_volume(rows)
     l1 = _build_l1(rows, h0)
     l2 = _build_l2(rows, h0)
-    l3_state, l3 = _build_l3(session, corpus_id, snapshot_id, hidden, h0, rows)
+    reaction_context = (
+        build_reaction_pair_context(session, corpus_id, snapshot_id)
+        if _l3_available(session, corpus_id, snapshot_id)
+        else None
+    )
+    stance_context = (
+        build_stance_snapshot_context(session, corpus_id, snapshot_id)
+        if _hard_readings_exist(session, corpus_id, snapshot_id)
+        else None
+    )
+    l3_state, l3 = _build_l3(
+        session, corpus_id, snapshot_id, hidden, h0, rows, context=reaction_context
+    )
     l4 = _build_l4(session, corpus_id, snapshot_id, hidden, h0, rows)
-    l5_state, l5 = _build_l5(session, corpus_id, snapshot_id, hidden, rows, h0)
+    l5_state, l5 = _build_l5(
+        session, corpus_id, snapshot_id, hidden, rows, h0, context=stance_context
+    )
     layer_states = {
         LAYER_REPLY: "available",
         LAYER_COPRESENCE: "available",

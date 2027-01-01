@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
@@ -44,8 +44,11 @@ from prometheus_observatory.person_profiles.multiplex import (
 from prometheus_observatory.person_profiles.person_resolver import run_person_resolve
 from prometheus_observatory.profiles.resolver import mention_events
 from prometheus_observatory.tone.facts import build_tone_facts
-from prometheus_observatory.tone.reactions import pair_semantics
-from prometheus_observatory.tone.stance import pair_signs
+from prometheus_observatory.tone.reactions import (
+    build_reaction_pair_context,
+    pair_semantics,
+)
+from prometheus_observatory.tone.stance import build_stance_snapshot_context, pair_signs
 
 START = datetime(2024, 5, 1, 12, 0, tzinfo=UTC)
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
@@ -966,4 +969,121 @@ def test_two_seed_pythonhashseed_determinism(
     )
     assert out1.strip() == out2.strip()
     assert digest
+
+
+def _count_sql(session: Session, fn):
+    engine = session.get_bind()
+    counted = {"n": 0}
+
+    def _before(*_args, **_kwargs) -> None:
+        counted["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, counted["n"]
+
+
+def test_multiplex_batch_pair_parity_and_constant_queries(db_session: Session) -> None:
+    archive = build_tone_archive(
+        db_session,
+        people=("Аня", "Борис", "Вера", "Глеб"),
+        chat_id="mx-batch",
+        rows=[
+            _msg("Аня", "Стенд живой?", "1"),
+            _msg("Борис", "Да, стенд живой.", "2", minute=1, reply_to="1"),
+            _msg("Вера", "Проверяю логи стенда.", "3", minute=2, reply_to="2"),
+            _msg("Глеб", "Срок длинный.", "4", minute=3, reply_to="3"),
+            _msg(None, "Реплика без автора.", "5", minute=4, reply_to="4"),
+            _msg("Аня", "Стенд получился хорошо.", "6", minute=5, reply_to="4"),
+        ],
+    )
+    anya = archive.participants["Аня"]
+    boris = archive.participants["Борис"]
+    vera = archive.participants["Вера"]
+    gleb = archive.participants["Глеб"]
+    _react(db_session, archive, external_id="1", reactor=boris)
+    _react(db_session, archive, external_id="2", reactor=anya)
+    _annotate(
+        db_session,
+        archive.snapshot.id,
+        archive.messages["6"].id,
+        {"label": "хорошо", "target_start": 0, "target_end": 5},
+    )
+    db_session.add(
+        PersonProfileSettings(
+            corpus_id=archive.corpus.id,
+            participant_id=gleb.id,
+            profile_off=True,
+            local_portrait_llm=False,
+            updated_at=START,
+        )
+    )
+    db_session.commit()
+    people = [anya.id, boris.id, vera.id, gleb.id]
+    reaction_ctx = build_reaction_pair_context(
+        db_session, archive.corpus.id, archive.snapshot.id
+    )
+    stance_ctx = build_stance_snapshot_context(
+        db_session, archive.corpus.id, archive.snapshot.id
+    )
+    for src in people:
+        for dst in people:
+            if src == dst:
+                continue
+            assert pair_semantics(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                src,
+                dst,
+                context=reaction_ctx,
+            ) == pair_semantics(db_session, archive.corpus.id, archive.snapshot.id, src, dst)
+            assert pair_signs(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                src,
+                dst,
+                context=stance_ctx,
+            ) == pair_signs(db_session, archive.corpus.id, archive.snapshot.id, src, dst)
+
+    def _build():
+        return build_multiplex(db_session, archive.corpus.id, archive.snapshot.id)
+
+    _summary, queries = _count_sql(db_session, _build)
+    db_session.commit()
+    assert queries <= 80, f"multiplex issued {queries} SQL queries"
+
+    bigger = build_tone_archive(
+        db_session,
+        people=("Аня", "Борис", "Вера", "Глеб", "Дима", "Егор"),
+        chat_id="mx-batch-p6",
+        rows=[
+            _msg("Аня", "Стенд живой?", "1"),
+            _msg("Борис", "Да, стенд живой.", "2", minute=1, reply_to="1"),
+            _msg("Вера", "Проверяю логи стенда.", "3", minute=2, reply_to="2"),
+            _msg("Глеб", "Срок длинный.", "4", minute=3, reply_to="3"),
+            _msg("Дима", "Смотрю ещё раз.", "5", minute=4, reply_to="4"),
+            _msg("Егор", "Стенд получился хорошо.", "6", minute=5, reply_to="5"),
+        ],
+    )
+    _react(db_session, bigger, external_id="1", reactor=bigger.participants["Борис"])
+    _annotate(
+        db_session,
+        bigger.snapshot.id,
+        bigger.messages["6"].id,
+        {"label": "хорошо", "target_start": 0, "target_end": 5},
+    )
+    db_session.commit()
+    _summary2, queries2 = _count_sql(
+        db_session,
+        lambda: build_multiplex(db_session, bigger.corpus.id, bigger.snapshot.id),
+    )
+    db_session.commit()
+    assert queries2 <= queries + 5, (
+        f"multiplex queries grew with P: {queries} then {queries2}"
+    )
 

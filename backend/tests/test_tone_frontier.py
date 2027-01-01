@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
@@ -32,7 +33,12 @@ from prometheus_observatory.tone.frames import message_frames, snapshot_frame_fa
 from prometheus_observatory.tone.reactions import cascades as reaction_cascades
 from prometheus_observatory.tone.shapes import snapshot_talk_shapes, talk_shapes
 from prometheus_observatory.tone.shifts import lemma_key, snapshot_lemma_shift
-from prometheus_observatory.tone.stance import _weak_polarity, pair_signs
+from prometheus_observatory.tone.stance import (
+    _weak_polarity,
+    build_stance_snapshot_context,
+    pair_signs,
+    pair_signs_batch,
+)
 from prometheus_observatory.tone.stickers import sticker_cards, sticker_grounding
 from prometheus_observatory.tone.voice import (
     message_voices,
@@ -1100,6 +1106,117 @@ def test_act_negation_respects_clause_breaks_and_ne_tolko() -> None:
     assert "sorry" not in detect_cues("Не извини.").names
     assert "support" not in detect_cues("Совсем не поддерживаю.").names
     assert _weak_polarity("Не поддерживаю.") != "weak_pos"
+
+
+def _count_sql(session: Session, fn):
+    engine = session.get_bind()
+    counted = {"n": 0}
+
+    def _before(*_args, **_kwargs) -> None:
+        counted["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, counted["n"]
+
+
+def test_pair_signs_batch_parity_and_constant_queries(db_session: Session) -> None:
+    archive = build_tone_archive(
+        db_session,
+        people=("Аня", "Борис", "Вера"),
+        chat_id="stance-batch",
+        rows=[
+            {
+                "sender": "Аня",
+                "text": "Срок длинный.",
+                "external_id": "1",
+                "sent_at": datetime(2024, 5, 1, 12, 0, tzinfo=UTC),
+            },
+            {
+                "sender": "Борис",
+                "text": "Не согласен с этим сроком.",
+                "external_id": "2",
+                "reply_to": "1",
+                "sent_at": datetime(2024, 5, 1, 12, 1, tzinfo=UTC),
+            },
+            {
+                "sender": None,
+                "text": "Реплика без автора.",
+                "external_id": "3",
+                "reply_to": "2",
+                "sent_at": datetime(2024, 5, 1, 12, 2, tzinfo=UTC),
+            },
+            {
+                "sender": "Вера",
+                "text": "Согласен, стенд получился хорошо.",
+                "external_id": "4",
+                "reply_to": "2",
+                "sent_at": datetime(2024, 5, 1, 12, 3, tzinfo=UTC),
+            },
+            {
+                "sender": "Аня",
+                "text": "Стенд получился хорошо.",
+                "external_id": "5",
+                "reply_to": "4",
+                "sent_at": datetime(2024, 5, 1, 12, 4, tzinfo=UTC),
+            },
+        ],
+    )
+    db_session.commit()
+    people = [
+        archive.participants["Аня"].id,
+        archive.participants["Борис"].id,
+        archive.participants["Вера"].id,
+    ]
+    standalone = {
+        (src, dst): pair_signs(db_session, archive.corpus.id, archive.snapshot.id, src, dst)
+        for src in people
+        for dst in people
+        if src != dst
+    }
+    context = build_stance_snapshot_context(
+        db_session, archive.corpus.id, archive.snapshot.id
+    )
+    batched = pair_signs_batch(
+        db_session, archive.corpus.id, archive.snapshot.id, context=context
+    )
+    for src in people:
+        for dst in people:
+            if src == dst:
+                continue
+            expected = standalone[(src, dst)]
+            got = pair_signs(
+                db_session,
+                archive.corpus.id,
+                archive.snapshot.id,
+                src,
+                dst,
+                context=context,
+            )
+            assert got == expected
+            assert batched[(src, dst)] == expected
+            assert set(got) == {
+                "hard_pos",
+                "hard_neg",
+                "weak_pos",
+                "weak_neg",
+                "unresolved",
+                "state",
+            }
+
+    def _all_pairs():
+        ctx = build_stance_snapshot_context(
+            db_session, archive.corpus.id, archive.snapshot.id
+        )
+        return pair_signs_batch(
+            db_session, archive.corpus.id, archive.snapshot.id, context=ctx
+        )
+
+    _payload, queries = _count_sql(db_session, _all_pairs)
+    assert queries <= 20, f"all-pairs pair_signs issued {queries} SQL queries"
 
 
 def test_talk_chill_uses_last_two_interpolated_bins() -> None:

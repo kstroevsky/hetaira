@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import event as sa_event
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
@@ -32,10 +33,19 @@ from prometheus_observatory.tone.cascades import cascades
 from prometheus_observatory.tone.chill import reply_opportunities
 from prometheus_observatory.tone.facts import build_tone_facts, play_cues
 from prometheus_observatory.tone.frames import message_frames
+from prometheus_observatory.tone.reactions import (
+    build_reaction_pair_context,
+    pair_semantics,
+    pair_semantics_batch,
+    person_reactions,
+)
 from prometheus_observatory.tone.reactions import cascades as reaction_cascades
-from prometheus_observatory.tone.reactions import pair_semantics, person_reactions
 from prometheus_observatory.tone.signs import person_acts, person_expression
-from prometheus_observatory.tone.stance import pair_signs
+from prometheus_observatory.tone.stance import (
+    build_stance_snapshot_context,
+    pair_signs,
+    pair_signs_batch,
+)
 from prometheus_observatory.tone.voice import message_voices
 
 SEAM = "tone-to-profiles@0.3.0"
@@ -535,3 +545,51 @@ def test_excluded_pair_signs_are_unavailable(db_session: Session) -> None:
     )
     assert signs["state"] == "unavailable"
     assert signs["weak_pos"] == 0
+
+
+def _count_sql(session: Session, fn):
+    engine = session.get_bind()
+    counted = {"n": 0}
+
+    def _before(*_args, **_kwargs) -> None:
+        counted["n"] += 1
+
+    sa_event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", _before)
+    return result, counted["n"]
+
+
+def test_batch_pair_contract_parity_and_query_budget(db_session: Session) -> None:
+    archive = build_tone_archive(db_session, chat_id="seam-batch")
+    corpus_id, snapshot_id = archive.corpus.id, archive.snapshot.id
+    people = [person.id for person in archive.participants.values()]
+    reaction_ctx = build_reaction_pair_context(db_session, corpus_id, snapshot_id)
+    stance_ctx = build_stance_snapshot_context(db_session, corpus_id, snapshot_id)
+    batched_semantics = pair_semantics_batch(
+        db_session, corpus_id, snapshot_id, context=reaction_ctx
+    )
+    batched_signs = pair_signs_batch(
+        db_session, corpus_id, snapshot_id, context=stance_ctx
+    )
+    for src in people:
+        for dst in people:
+            if src == dst:
+                continue
+            standalone_sem = pair_semantics(db_session, corpus_id, snapshot_id, src, dst)
+            standalone_signs = pair_signs(db_session, corpus_id, snapshot_id, src, dst)
+            assert batched_semantics[(src, dst)] == standalone_sem
+            assert batched_signs[(src, dst)] == standalone_signs
+            assert set(standalone_sem) == PAIR_SEMANTICS_KEYS
+            assert set(standalone_signs) == PAIR_SIGNS_KEYS
+
+    def _all_pairs():
+        sem_ctx = build_reaction_pair_context(db_session, corpus_id, snapshot_id)
+        st_ctx = build_stance_snapshot_context(db_session, corpus_id, snapshot_id)
+        pair_semantics_batch(db_session, corpus_id, snapshot_id, context=sem_ctx)
+        pair_signs_batch(db_session, corpus_id, snapshot_id, context=st_ctx)
+
+    _payload, queries = _count_sql(db_session, _all_pairs)
+    assert queries <= 40, f"batch pair contract issued {queries} SQL queries"

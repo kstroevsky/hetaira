@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -82,21 +84,146 @@ def _weak_polarity(own: str) -> str | None:
     return None
 
 
+_EMPTY_SIGNS = {
+    "hard_pos": 0,
+    "hard_neg": 0,
+    "weak_pos": 0,
+    "weak_neg": 0,
+    "unresolved": 0,
+    "state": "unavailable",
+}
+_OK_ZERO_SIGNS = {**_EMPTY_SIGNS, "state": "ok"}
+
+
+def _participant_ids(session: Session, corpus_id: str) -> set[str]:
+    return {
+        str(item)
+        for item in session.scalars(
+            select(Participant.id).where(Participant.corpus_id == corpus_id)
+        )
+    }
+
+
+def _row_sign_bucket(row: Any, reading: dict[str, Any] | None) -> str:
+    if reading:
+        label = _q3_label(reading)
+        if label in HARD_POS:
+            return "hard_pos"
+        if label in HARD_NEG:
+            return "hard_neg"
+        if _has_target_span(reading) and label in HARD_POS | HARD_NEG:
+            return "hard_pos" if label in HARD_POS else "hard_neg"
+        if label in UNRESOLVED_Q3 or not label:
+            return "unresolved"
+    weak = _weak_polarity(row.own)
+    if weak == "weak_pos":
+        return "weak_pos"
+    if weak == "weak_neg":
+        return "weak_neg"
+    return "unresolved"
+
+
+def _index_directed_pair_signs(
+    rows: list[Any], readings: dict[str, dict[str, Any]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    by_external = {(row.conversation_id, row.external_id): row for row in rows}
+    ordered = sorted(rows, key=lambda item: (item.conversation_id, item.sent_at, item.message_id))
+    previous_by_conv: dict[str, Any] = {}
+    counts: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+        lambda: {**_OK_ZERO_SIGNS}
+    )
+    for row in ordered:
+        prior = previous_by_conv.get(row.conversation_id)
+        previous_by_conv[row.conversation_id] = row
+        if row.sender_id is None:
+            continue
+        destinations: set[str] = set()
+        if row.reply_to:
+            target = by_external.get((row.conversation_id, row.reply_to))
+            if target is not None and target.sender_id is not None:
+                destinations.add(target.sender_id)
+        if prior is not None and prior.sender_id is not None:
+            destinations.add(prior.sender_id)
+        destinations.discard(row.sender_id)
+        if not destinations:
+            continue
+        bucket = _row_sign_bucket(row, readings.get(row.message_id))
+        for dst_id in destinations:
+            counts[(row.sender_id, dst_id)][bucket] += 1
+    return dict(counts)
+
+
+@dataclass(frozen=True, slots=True)
+class StanceSnapshotContext:
+    """Request-scoped directed stance matrix for in-memory ``pair_signs`` lookups."""
+
+    corpus_id: str
+    snapshot_id: str
+    snapshot_ok: bool
+    participant_ids: frozenset[str]
+    hidden_ids: frozenset[str]
+    pair_counts: dict[tuple[str, str], dict[str, Any]]
+
+
+def build_stance_snapshot_context(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> StanceSnapshotContext:
+    """Load ownership, hide-sets, rows, and owner readings once per snapshot."""
+    snapshot_ok = _snapshot_ok(session, corpus_id, snapshot_id)
+    if not snapshot_ok:
+        return StanceSnapshotContext(
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            snapshot_ok=False,
+            participant_ids=frozenset(),
+            hidden_ids=frozenset(),
+            pair_counts={},
+        )
+    participant_ids = frozenset(_participant_ids(session, corpus_id))
+    hidden_ids = frozenset(_hidden_ids(session, corpus_id))
+    rows = load_rows(session, corpus_id, snapshot_id)
+    readings = owner_readings(session, corpus_id, snapshot_id, "tone_of_thing")
+    return StanceSnapshotContext(
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        snapshot_ok=True,
+        participant_ids=participant_ids,
+        hidden_ids=hidden_ids,
+        pair_counts=_index_directed_pair_signs(rows, readings),
+    )
+
+
+def _pair_signs_from_context(
+    context: StanceSnapshotContext, src_id: str, dst_id: str
+) -> dict[str, Any]:
+    if not context.snapshot_ok:
+        return dict(_EMPTY_SIGNS)
+    if src_id not in context.participant_ids or dst_id not in context.participant_ids:
+        return dict(_EMPTY_SIGNS)
+    if src_id in context.hidden_ids or dst_id in context.hidden_ids:
+        return dict(_EMPTY_SIGNS)
+    if src_id == dst_id:
+        return dict(_OK_ZERO_SIGNS)
+    found = context.pair_counts.get((src_id, dst_id))
+    if found is None:
+        return dict(_OK_ZERO_SIGNS)
+    return dict(found)
+
+
 def pair_signs(
     session: Session,
     corpus_id: str,
     snapshot_id: str,
     src_id: str,
     dst_id: str,
+    *,
+    context: StanceSnapshotContext | None = None,
 ) -> dict[str, Any]:
-    empty = {
-        "hard_pos": 0,
-        "hard_neg": 0,
-        "weak_pos": 0,
-        "weak_neg": 0,
-        "unresolved": 0,
-        "state": "unavailable",
-    }
+    if context is not None:
+        if context.corpus_id != corpus_id or context.snapshot_id != snapshot_id:
+            return dict(_EMPTY_SIGNS)
+        return _pair_signs_from_context(context, src_id, dst_id)
+    empty = dict(_EMPTY_SIGNS)
     if not _snapshot_ok(session, corpus_id, snapshot_id):
         return empty
     if not _person_ok(session, corpus_id, src_id) or not _person_ok(session, corpus_id, dst_id):
@@ -107,55 +234,30 @@ def pair_signs(
     if src_id == dst_id:
         return {**empty, "state": "ok"}
     rows = load_rows(session, corpus_id, snapshot_id)
-    by_external = {(row.conversation_id, row.external_id): row for row in rows}
     readings = owner_readings(session, corpus_id, snapshot_id, "tone_of_thing")
-    counts = {
-        "hard_pos": 0,
-        "hard_neg": 0,
-        "weak_pos": 0,
-        "weak_neg": 0,
-        "unresolved": 0,
-        "state": "ok",
+    indexed = _index_directed_pair_signs(rows, readings)
+    found = indexed.get((src_id, dst_id))
+    if found is None:
+        return dict(_OK_ZERO_SIGNS)
+    return dict(found)
+
+
+def pair_signs_batch(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    pairs: list[tuple[str, str]] | None = None,
+    *,
+    context: StanceSnapshotContext | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Score directed stance pairs from one request-scoped snapshot context."""
+    ctx = context or build_stance_snapshot_context(session, corpus_id, snapshot_id)
+    if pairs is None:
+        people = sorted(ctx.participant_ids)
+        pairs = [(src, dst) for src in people for dst in people if src != dst]
+    return {
+        (src, dst): pair_signs(
+            session, corpus_id, snapshot_id, src, dst, context=ctx
+        )
+        for src, dst in pairs
     }
-    ordered = sorted(rows, key=lambda item: (item.conversation_id, item.sent_at, item.message_id))
-    previous_by_conv: dict[str, Any] = {}
-    for row in ordered:
-        prior = previous_by_conv.get(row.conversation_id)
-        previous_by_conv[row.conversation_id] = row
-        if row.sender_id is None or row.sender_id != src_id:
-            continue
-        addressed = False
-        if row.reply_to:
-            target = by_external.get((row.conversation_id, row.reply_to))
-            if target is not None and target.sender_id == dst_id:
-                addressed = True
-        if prior is not None and prior.sender_id == dst_id:
-            addressed = True
-        if not addressed:
-            continue
-        reading = readings.get(row.message_id)
-        if reading:
-            label = _q3_label(reading)
-            if label in HARD_POS:
-                counts["hard_pos"] += 1
-                continue
-            if label in HARD_NEG:
-                counts["hard_neg"] += 1
-                continue
-            if _has_target_span(reading) and label in HARD_POS | HARD_NEG:
-                if label in HARD_POS:
-                    counts["hard_pos"] += 1
-                else:
-                    counts["hard_neg"] += 1
-                continue
-            if label in UNRESOLVED_Q3 or not label:
-                counts["unresolved"] += 1
-                continue
-        weak = _weak_polarity(row.own)
-        if weak == "weak_pos":
-            counts["weak_pos"] += 1
-        elif weak == "weak_neg":
-            counts["weak_neg"] += 1
-        else:
-            counts["unresolved"] += 1
-    return counts

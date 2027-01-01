@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.experimental_lab.frontier_archetypes import (
@@ -25,6 +25,7 @@ from prometheus_observatory.experimental_lab.frontier_balance import (
 )
 from prometheus_observatory.experimental_lab.frontier_balance import (
     _edges_from_day_counts,
+    compute_signed_balance,
     count_triads,
     day_bootstrap_balance_ci,
     day_hard_pair_counts,
@@ -86,7 +87,10 @@ from prometheus_observatory.models_profiles import (
     SignedTriadDiagnostic,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
-from prometheus_observatory.tone.stance import pair_signs
+from prometheus_observatory.tone.stance import (
+    build_stance_snapshot_context,
+    pair_signs,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 PYTHON = sys.executable
@@ -1022,3 +1026,62 @@ def test_unstable_archetypes_write_zero_weights(
     assert weights == []
     assert payload["people"] == []
     assert all(row.state in {"unstable", "unavailable"} for row in corners)
+
+
+def _count_sql(session: Session, fn):
+    engine = session.get_bind()
+    counted = {"n": 0}
+
+    def _before(*_args, **_kwargs) -> None:
+        counted["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, counted["n"]
+
+
+def test_signed_balance_batch_parity_and_constant_queries(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Баланс batch")
+    db_session.add(corpus)
+    db_session.commit()
+    snapshot_id = _import_json(
+        db_session,
+        tmp_path,
+        corpus,
+        _prior_speaker_balance_archive(),
+        chat_id="balance-batch",
+        filename="balance-batch.json",
+    )
+    anna = _person(db_session, corpus.id, "Анна")
+    boris = _person(db_session, corpus.id, "Борис")
+    vera = _person(db_session, corpus.id, "Вера")
+    people = sorted([anna.id, boris.id, vera.id])
+    context = build_stance_snapshot_context(db_session, corpus.id, snapshot_id)
+    for src in people:
+        for dst in people:
+            if src == dst:
+                continue
+            assert pair_signs(
+                db_session, corpus.id, snapshot_id, src, dst, context=context
+            ) == pair_signs(db_session, corpus.id, snapshot_id, src, dst)
+    _enable(db_session, corpus.id, signed_balance=True)
+
+    def _graph():
+        return signed_graph(db_session, corpus.id, snapshot_id, people)
+
+    _edges, graph_queries = _count_sql(db_session, _graph)
+    assert graph_queries <= 20, f"signed_graph issued {graph_queries} SQL queries"
+
+    def _balance():
+        return compute_signed_balance(db_session, corpus.id, snapshot_id, new_id())
+
+    _written, balance_queries = _count_sql(db_session, _balance)
+    db_session.commit()
+    assert balance_queries <= 40, (
+        f"compute_signed_balance issued {balance_queries} SQL queries"
+    )

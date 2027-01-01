@@ -37,7 +37,7 @@ from prometheus_observatory.models import (
     SnapshotMessageReactor,
     SnapshotMessageRevision,
 )
-from prometheus_observatory.models_profiles import PersonProfileSettings
+from prometheus_observatory.models_profiles import PersonProfileSettings, PortraitTrial
 from prometheus_observatory.models_tone import (
     ReactionGlossEntry,
     SnapshotReactionEvent,
@@ -294,6 +294,41 @@ def _profile_off(session: Session, corpus_id: str, participant_id: str) -> bool:
     return bool(row is not None and row.profile_off)
 
 
+def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
+    off_ids = {
+        str(item)
+        for item in session.scalars(
+            select(PersonProfileSettings.participant_id).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.profile_off.is_(True),
+            )
+        )
+    }
+    return off_ids | set(excluded_participants(session, corpus_id))
+
+
+def _reserved_ids(session: Session, corpus_id: str, snapshot_id: str) -> set[str]:
+    return {
+        str(item)
+        for item in session.scalars(
+            select(PortraitTrial.participant_id).where(
+                PortraitTrial.corpus_id == corpus_id,
+                PortraitTrial.snapshot_id == snapshot_id,
+                PortraitTrial.state == "reserved",
+            )
+        )
+    }
+
+
+def _participant_ids(session: Session, corpus_id: str) -> set[str]:
+    return {
+        str(item)
+        for item in session.scalars(
+            select(Participant.id).where(Participant.corpus_id == corpus_id)
+        )
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class _Msg:
     message_id: str
@@ -466,24 +501,60 @@ def _evidence_belongs(session: Session, corpus_id: str, evidence: object) -> boo
     return True
 
 
+def _corpus_revision_pairs(session: Session, corpus_id: str) -> set[tuple[str, str]]:
+    return {
+        (str(message_id), str(revision_id))
+        for message_id, revision_id in session.execute(
+            select(Message.id, MessageRevision.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(MessageRevision, MessageRevision.message_id == Message.id)
+            .where(
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+            )
+        )
+    }
+
+
+def _evidence_belongs_pairs(pairs: set[tuple[str, str]], evidence: object) -> bool:
+    if not isinstance(evidence, list) or not evidence:
+        return False
+    for span in evidence:
+        if not isinstance(span, Mapping):
+            return False
+        message_id = span.get("message_id")
+        revision_id = span.get("revision_id")
+        if not isinstance(message_id, str) or not isinstance(revision_id, str):
+            return False
+        if (message_id, revision_id) not in pairs:
+            return False
+    return True
+
+
 def _active_glosses(
     session: Session, corpus_id: str
 ) -> tuple[dict[str, ReactionGlossEntry], dict[tuple[str, str], ReactionGlossEntry]]:
     community: dict[str, ReactionGlossEntry] = {}
     personal: dict[tuple[str, str], ReactionGlossEntry] = {}
-    for row in session.scalars(
-        select(ReactionGlossEntry).where(
-            ReactionGlossEntry.corpus_id == corpus_id,
-            ReactionGlossEntry.status == "active",
+    rows = list(
+        session.scalars(
+            select(ReactionGlossEntry).where(
+                ReactionGlossEntry.corpus_id == corpus_id,
+                ReactionGlossEntry.status == "active",
+            )
         )
-    ):
-        if not _evidence_belongs(session, corpus_id, row.evidence):
+    )
+    if not rows:
+        return community, personal
+    pairs = _corpus_revision_pairs(session, corpus_id)
+    people = _participant_ids(session, corpus_id)
+    for row in rows:
+        if not _evidence_belongs_pairs(pairs, row.evidence):
             continue
         if row.participant_id is None:
             community[row.sign_key] = row
             continue
-        person = session.get(Participant, row.participant_id)
-        if person is None or person.corpus_id != corpus_id:
+        if row.participant_id not in people:
             continue
         personal[(row.sign_key, row.participant_id)] = row
     return community, personal
@@ -834,17 +905,12 @@ def _next_turn_text(
     return nxt.own, None if fact is None else fact.cues
 
 
-def _move_from_text_bits(
-    session: Session, corpus_id: str, snapshot_id: str, message_id: str, bits: int
-) -> str:
+def _move_from_bits(bits: int, next_text: str, next_cues: int | None) -> str:
     # Bits 4–5 are ignored here on purpose (DEF-11, REJ-03).
     if _bit(bits, BIT_NEXT_LAUGH):
         return "laugh_along"
-    next_text, next_cues = ("", None)
-    if _bit(bits, BIT_SELF_REPLY):
-        next_text, next_cues = _next_turn_text(session, corpus_id, snapshot_id, message_id)
-        if _has_laugh(next_text, next_cues):
-            return "laugh_along"
+    if _bit(bits, BIT_SELF_REPLY) and _has_laugh(next_text, next_cues):
+        return "laugh_along"
     if _bit(bits, BIT_NEXT_SUPPORT):
         return "support"
     if _bit(bits, BIT_NEXT_AGREE):
@@ -863,6 +929,55 @@ def _move_from_text_bits(
     ):
         return "backchannel"
     return "unclear"
+
+
+def _move_from_text_bits(
+    session: Session, corpus_id: str, snapshot_id: str, message_id: str, bits: int
+) -> str:
+    next_text, next_cues = ("", None)
+    if _bit(bits, BIT_SELF_REPLY):
+        next_text, next_cues = _next_turn_text(session, corpus_id, snapshot_id, message_id)
+    return _move_from_bits(bits, next_text, next_cues)
+
+
+def _assign_move_loaded(
+    *,
+    message_id: str,
+    reaction_key: str,
+    reactor_external_id: str,
+    participant_id: str | None,
+    grounding_bits: int,
+    owner: Mapping[tuple[str, str, str], str],
+    community: Mapping[str, ReactionGlossEntry],
+    personal: Mapping[tuple[str, str], ReactionGlossEntry],
+    messages: Mapping[str, _Msg],
+    facts: Mapping[str, SnapshotToneFact],
+    next_of: Mapping[str, str | None],
+) -> str:
+    reading = owner.get((message_id, reaction_key, reactor_external_id))
+    if reading is None and participant_id:
+        reading = owner.get((message_id, reaction_key, participant_id))
+    if reading is not None:
+        return reading
+    if participant_id:
+        personal_row = personal.get((reaction_key, participant_id))
+        if personal_row is not None:
+            if personal_row.ironic_flag:
+                return "ironize"
+            mapped = _gloss_move(personal_row.gloss)
+            if mapped is not None:
+                return mapped
+    community_row = community.get(reaction_key)
+    if community_row is not None and community_row.ironic_flag:
+        return "ironize"
+    next_text, next_cues = ("", None)
+    if _bit(grounding_bits, BIT_SELF_REPLY):
+        nxt = _next_message(messages, next_of, message_id)
+        if nxt is not None:
+            next_text = nxt.own
+            fact = facts.get(nxt.message_id)
+            next_cues = None if fact is None else fact.cues
+    return _move_from_bits(grounding_bits, next_text, next_cues)
 
 
 def _level0() -> list[float]:
@@ -962,7 +1077,7 @@ def _named_events(
 ) -> tuple[list[_NamedEvent], dict[str, _Msg]]:
     messages = _load_messages(session, corpus_id, snapshot_id)
     facts = _facts(session, corpus_id, snapshot_id)
-    talk_of, day_of, _next_of = _talks_and_days(messages, facts)
+    talk_of, day_of, next_of = _talks_and_days(messages, facts)
     events = {
         (row.message_id, row.reaction_key): row
         for row in session.scalars(
@@ -972,6 +1087,8 @@ def _named_events(
             )
         )
     }
+    owner = _owner_moves(session, corpus_id, snapshot_id)
+    community, personal = _active_glosses(session, corpus_id)
     named: list[_NamedEvent] = []
     for row in session.scalars(
         select(SnapshotMessageReactor).where(
@@ -989,15 +1106,18 @@ def _named_events(
             if target is not None
             else "all"
         )
-        move = assign_reaction_move(
-            session,
-            corpus_id,
-            snapshot_id,
+        move = _assign_move_loaded(
             message_id=row.message_id,
             reaction_key=row.reaction_key,
             reactor_external_id=row.reactor_external_id,
             participant_id=row.participant_id,
             grounding_bits=bits,
+            owner=owner,
+            community=community,
+            personal=personal,
+            messages=messages,
+            facts=facts,
+            next_of=next_of,
         )
         named.append(
             _NamedEvent(
@@ -1187,21 +1307,14 @@ def _day_split_personal(
     return person_score > community_score
 
 
-def person_reactions(
-    session: Session, corpus_id: str, snapshot_id: str, participant_id: str
+def _person_reactions_from_named(
+    named: Sequence[_NamedEvent],
+    coverage: Mapping[str, int],
+    corpus_id: str,
+    snapshot_id: str,
+    participant_id: str,
 ) -> dict[str, Any]:
-    """Level-2/3 person statements, or a frozen refusal reason."""
-    _require_snapshot(session, corpus_id, snapshot_id)
-    _require_participant(session, corpus_id, participant_id)
-    if _profile_off(session, corpus_id, participant_id):
-        return {"reason": "profile_off", "items": []}
-    named, _messages = _named_events(session, corpus_id, snapshot_id)
-    mine = [
-        event
-        for event in named
-        if event.participant_id == participant_id
-    ]
-    coverage = reaction_names(session, snapshot_id)
+    mine = [event for event in named if event.participant_id == participant_id]
     if coverage["named"] == 0:
         return {"reason": "names_missing", "items": []}
     uses, talks, days = _person_minima(mine)
@@ -1269,42 +1382,111 @@ def person_reactions(
     }
 
 
-def pair_semantics(
-    session: Session,
+def person_reactions(
+    session: Session, corpus_id: str, snapshot_id: str, participant_id: str
+) -> dict[str, Any]:
+    """Level-2/3 person statements, or a frozen refusal reason."""
+    _require_snapshot(session, corpus_id, snapshot_id)
+    _require_participant(session, corpus_id, participant_id)
+    if _profile_off(session, corpus_id, participant_id):
+        return {"reason": "profile_off", "items": []}
+    named, _messages = _named_events(session, corpus_id, snapshot_id)
+    coverage = reaction_names(session, snapshot_id)
+    return _person_reactions_from_named(
+        named, coverage, corpus_id, snapshot_id, participant_id
+    )
+
+
+_PROFILE_OFF_PAIR = {
+    "level": 0,
+    "p_warm": 0.0,
+    "p_iron": 0.0,
+    "p_adv": 0.0,
+    "n_named": 0,
+    "state": "profile_off",
+}
+
+
+@dataclass(slots=True)
+class ReactionPairContext:
+    """Request-scoped named-event index for in-memory ``pair_semantics`` scoring."""
+
+    corpus_id: str
+    snapshot_id: str
+    participant_ids: frozenset[str]
+    profile_off_ids: frozenset[str]
+    hidden_ids: frozenset[str]
+    named: list[_NamedEvent]
+    messages: dict[str, _Msg]
+    coverage: dict[str, int]
+    pair_named: dict[tuple[str, str], list[_NamedEvent]]
+    reactor_events: dict[str, list[_NamedEvent]]
+
+
+def build_reaction_pair_context(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> ReactionPairContext:
+    """Load ownership, hide-sets, and named reaction events once per snapshot."""
+    _require_snapshot(session, corpus_id, snapshot_id)
+    participant_ids = frozenset(_participant_ids(session, corpus_id))
+    profile_off_ids = frozenset(_profile_off_ids(session, corpus_id))
+    hidden_ids = frozenset(profile_off_ids | _reserved_ids(session, corpus_id, snapshot_id))
+    named, messages = _named_events(session, corpus_id, snapshot_id)
+    coverage = reaction_names(session, snapshot_id)
+    pair_named: dict[tuple[str, str], list[_NamedEvent]] = defaultdict(list)
+    reactor_events: dict[str, list[_NamedEvent]] = defaultdict(list)
+    for event in named:
+        if event.participant_id is None:
+            continue
+        reactor_events[event.participant_id].append(event)
+        if event.author_id is None:
+            continue
+        pair_named[(event.participant_id, event.author_id)].append(event)
+    return ReactionPairContext(
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        participant_ids=participant_ids,
+        profile_off_ids=profile_off_ids,
+        hidden_ids=hidden_ids,
+        named=named,
+        messages=messages,
+        coverage=dict(coverage),
+        pair_named=dict(pair_named),
+        reactor_events=dict(reactor_events),
+    )
+
+
+def _score_pair_semantics(
+    *,
+    named: Sequence[_NamedEvent],
+    messages: Mapping[str, _Msg],
+    coverage: Mapping[str, int],
     corpus_id: str,
     snapshot_id: str,
     reactor_id: str,
     author_id: str,
+    dyad: Sequence[_NamedEvent] | None = None,
+    reactor_events: Sequence[_NamedEvent] | None = None,
 ) -> dict[str, Any]:
-    """Dyadic reaction semantics with pooling back to Level 2/1/0."""
-    _require_snapshot(session, corpus_id, snapshot_id)
-    _require_participant(session, corpus_id, reactor_id)
-    _require_participant(session, corpus_id, author_id)
-    if _profile_off(session, corpus_id, reactor_id) or _profile_off(
-        session, corpus_id, author_id
-    ):
-        return {
-            "level": 0,
-            "p_warm": 0.0,
-            "p_iron": 0.0,
-            "p_adv": 0.0,
-            "n_named": 0,
-            "state": "profile_off",
-        }
-    named, messages = _named_events(session, corpus_id, snapshot_id)
-    dyad = [
-        event
-        for event in named
-        if event.participant_id == reactor_id and event.author_id == author_id
-    ]
+    if dyad is None:
+        dyad = [
+            event
+            for event in named
+            if event.participant_id == reactor_id and event.author_id == author_id
+        ]
     n_named = len(dyad)
-    reactor_events = [event for event in named if event.participant_id == reactor_id]
+    if reactor_events is None:
+        reactor_events = [event for event in named if event.participant_id == reactor_id]
     uses, talks, days = _person_minima(reactor_events)
-    author_resolved = all(
-        messages.get(event.message_id) is not None
-        and messages[event.message_id].sender_id == author_id
-        for event in dyad
-    ) if dyad else False
+    author_resolved = (
+        all(
+            messages.get(event.message_id) is not None
+            and messages[event.message_id].sender_id == author_id
+            for event in dyad
+        )
+        if dyad
+        else False
+    )
     person_ready = (
         uses >= PERSON_NAMED_FLOOR
         and talks >= PERSON_TALK_FLOOR
@@ -1345,7 +1527,9 @@ def pair_semantics(
             "state": "dyad",
         }
     if person_ready:
-        card = person_reactions(session, corpus_id, snapshot_id, reactor_id)
+        card = _person_reactions_from_named(
+            named, coverage, corpus_id, snapshot_id, reactor_id
+        )
         if card.get("reason") is None and card.get("items"):
             dyad_keys = {event.reaction_key for event in dyad}
             item = next(
@@ -1386,6 +1570,78 @@ def pair_semantics(
         "p_adv": p_adv,
         "n_named": n_named,
         "state": state,
+    }
+
+
+def pair_semantics(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    reactor_id: str,
+    author_id: str,
+    *,
+    context: ReactionPairContext | None = None,
+) -> dict[str, Any]:
+    """Dyadic reaction semantics with pooling back to Level 2/1/0."""
+    if context is not None:
+        if context.corpus_id != corpus_id or context.snapshot_id != snapshot_id:
+            raise ValueError("snapshot not found")
+        if (
+            reactor_id not in context.participant_ids
+            or author_id not in context.participant_ids
+        ):
+            raise ValueError("participant not found")
+        if reactor_id in context.profile_off_ids or author_id in context.profile_off_ids:
+            return dict(_PROFILE_OFF_PAIR)
+        return _score_pair_semantics(
+            named=context.named,
+            messages=context.messages,
+            coverage=context.coverage,
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            reactor_id=reactor_id,
+            author_id=author_id,
+            dyad=context.pair_named.get((reactor_id, author_id), ()),
+            reactor_events=context.reactor_events.get(reactor_id, ()),
+        )
+    _require_snapshot(session, corpus_id, snapshot_id)
+    _require_participant(session, corpus_id, reactor_id)
+    _require_participant(session, corpus_id, author_id)
+    if _profile_off(session, corpus_id, reactor_id) or _profile_off(
+        session, corpus_id, author_id
+    ):
+        return dict(_PROFILE_OFF_PAIR)
+    named, messages = _named_events(session, corpus_id, snapshot_id)
+    coverage = reaction_names(session, snapshot_id)
+    return _score_pair_semantics(
+        named=named,
+        messages=messages,
+        coverage=coverage,
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        reactor_id=reactor_id,
+        author_id=author_id,
+    )
+
+
+def pair_semantics_batch(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    *,
+    context: ReactionPairContext | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Score directed pairs from one request-scoped reaction context."""
+    ctx = context or build_reaction_pair_context(session, corpus_id, snapshot_id)
+    if pairs is None:
+        people = sorted(ctx.participant_ids)
+        pairs = [(src, dst) for src in people for dst in people if src != dst]
+    return {
+        (src, dst): pair_semantics(
+            session, corpus_id, snapshot_id, src, dst, context=ctx
+        )
+        for src, dst in pairs
     }
 
 

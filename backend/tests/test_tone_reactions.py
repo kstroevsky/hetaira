@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -46,9 +46,11 @@ from prometheus_observatory.tone.reactions import (
     CUE_BITS,
     MOVES,
     assign_reaction_move,
+    build_reaction_pair_context,
     community_reaction_cards,
     create_reaction_gloss,
     pair_semantics,
+    pair_semantics_batch,
     person_reactions,
     populate_reaction_grounding_bits,
     supersede_reaction_gloss,
@@ -1311,3 +1313,137 @@ def test_excluded_reactor_reactions_are_suppressed(db_session: Session) -> None:
     pair = pair_semantics(db_session, corpus.id, snapshot.id, reactor.id, author.id)
     assert off["reason"] == "profile_off"
     assert pair["state"] == "profile_off"
+
+
+def _count_sql(session: Session, fn):
+    engine = session.get_bind()
+    counted = {"n": 0}
+
+    def _before(*_args, **_kwargs) -> None:
+        counted["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, counted["n"]
+
+
+def test_pair_semantics_batch_parity_and_constant_queries(db_session: Session) -> None:
+    corpus = _corpus(db_session)
+    snapshot, conversation = _snapshot(db_session, corpus)
+    author = _person(db_session, corpus, "Автор")
+    reactor = _person(db_session, corpus, "Реактор")
+    other = _person(db_session, corpus, "Другой")
+    hidden = _person(db_session, corpus, "Скрытый")
+    unresolved_target, unresolved_rev = _message(
+        db_session,
+        snapshot,
+        conversation,
+        external_id="u1",
+        sender=None,
+        sent_at=START,
+        text="Без автора",
+        reactions=[{"emoji": "👍", "count": 1}],
+    )
+    _event(
+        db_session,
+        snapshot,
+        unresolved_target,
+        unresolved_rev,
+        "👍",
+        names_listed=1,
+        names_total=1,
+    )
+    _reactor(
+        db_session,
+        snapshot,
+        unresolved_target,
+        unresolved_rev,
+        reaction_key="👍",
+        external_id="user-r",
+        participant=reactor,
+        names_listed=1,
+        names_total=1,
+    )
+    for index, sender in enumerate((author, other, hidden), start=1):
+        target, revision = _message(
+            db_session,
+            snapshot,
+            conversation,
+            external_id=str(index),
+            sender=sender,
+            sent_at=START + timedelta(minutes=index),
+            text=f"Реплика {index}",
+            reactions=[{"emoji": "👍", "count": 1}],
+        )
+        _event(db_session, snapshot, target, revision, "👍", names_listed=1, names_total=1)
+        _reactor(
+            db_session,
+            snapshot,
+            target,
+            revision,
+            reaction_key="👍",
+            external_id="user-r",
+            participant=reactor,
+            names_listed=1,
+            names_total=1,
+        )
+    db_session.add(
+        PersonProfileSettings(
+            corpus_id=corpus.id,
+            participant_id=hidden.id,
+            profile_off=True,
+            local_portrait_llm=False,
+            updated_at=START,
+        )
+    )
+    db_session.add(
+        ParticipantIdentity(
+            id=new_id(),
+            participant_id=other.id,
+            corpus_id=corpus.id,
+            platform="telegram",
+            source_namespace="telegram",
+            external_id="other-ex",
+            display_name="Другой",
+        )
+    )
+    db_session.add(ExcludedPerson(external_id="other-ex", checked_corpus_ids=[]))
+    db_session.commit()
+
+    people = [author.id, reactor.id, other.id, hidden.id]
+    standalone = {
+        (src, dst): pair_semantics(db_session, corpus.id, snapshot.id, src, dst)
+        for src in people
+        for dst in people
+        if src != dst
+    }
+    context = build_reaction_pair_context(db_session, corpus.id, snapshot.id)
+    batched = pair_semantics_batch(
+        db_session, corpus.id, snapshot.id, context=context
+    )
+    for src in people:
+        for dst in people:
+            if src == dst:
+                continue
+            expected = standalone[(src, dst)]
+            got = pair_semantics(
+                db_session, corpus.id, snapshot.id, src, dst, context=context
+            )
+            assert got == expected
+            assert batched[(src, dst)] == expected
+            assert set(got) == {"level", "p_warm", "p_iron", "p_adv", "n_named", "state"}
+    assert standalone[(reactor.id, hidden.id)]["state"] == "profile_off"
+    assert standalone[(reactor.id, other.id)]["state"] == "profile_off"
+    assert standalone[(reactor.id, author.id)]["n_named"] == 1
+
+    def _all_pairs():
+        ctx = build_reaction_pair_context(db_session, corpus.id, snapshot.id)
+        return pair_semantics_batch(
+            db_session, corpus.id, snapshot.id, context=ctx
+        )
+
+    _payload, queries = _count_sql(db_session, _all_pairs)
+    assert queries <= 20, f"all-pairs pair_semantics issued {queries} SQL queries"

@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session
 from ..models import Participant
 from ..models_profiles import LabMessageFact, SignedTriadDiagnostic
 from ..models_profiles import new_id as profile_new_id
-from ..tone.stance import HARD_NEG, HARD_POS, pair_signs
+from ..tone.stance import (
+    HARD_NEG,
+    HARD_POS,
+    StanceSnapshotContext,
+    build_stance_snapshot_context,
+    pair_signs,
+)
 from ..tone.voice import load_rows, owner_readings
 from .gate import (
     finite_or_none,
@@ -45,11 +51,17 @@ def _eligible_ids(session: Session, corpus_id: str, snapshot_id: str) -> list[st
 
 
 def hard_pair_sign(
-    session: Session, corpus_id: str, snapshot_id: str, src_id: str, dst_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    src_id: str,
+    dst_id: str,
+    *,
+    context: StanceSnapshotContext | None = None,
 ) -> tuple[int | None, dict[str, Any]]:
     """Consume pair_signs and keep only hard_pos / hard_neg. Weak cues never sign."""
-    forward = pair_signs(session, corpus_id, snapshot_id, src_id, dst_id)
-    backward = pair_signs(session, corpus_id, snapshot_id, dst_id, src_id)
+    forward = pair_signs(session, corpus_id, snapshot_id, src_id, dst_id, context=context)
+    backward = pair_signs(session, corpus_id, snapshot_id, dst_id, src_id, context=context)
     hard_pos = int(forward.get("hard_pos", 0)) + int(backward.get("hard_pos", 0))
     hard_neg = int(forward.get("hard_neg", 0)) + int(backward.get("hard_neg", 0))
     payload = {
@@ -69,13 +81,21 @@ def hard_pair_sign(
 
 
 def signed_graph(
-    session: Session, corpus_id: str, snapshot_id: str, people: list[str]
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    people: list[str],
+    *,
+    context: StanceSnapshotContext | None = None,
 ) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], dict[str, Any]], int]:
     edges: dict[tuple[str, str], int] = {}
     meta: dict[tuple[str, str], dict[str, Any]] = {}
     unresolved = 0
+    stance_context = context or build_stance_snapshot_context(session, corpus_id, snapshot_id)
     for left, right in combinations(people, 2):
-        sign, payload = hard_pair_sign(session, corpus_id, snapshot_id, left, right)
+        sign, payload = hard_pair_sign(
+            session, corpus_id, snapshot_id, left, right, context=stance_context
+        )
         key = (left, right)
         meta[key] = payload
         if sign is None:
@@ -339,14 +359,22 @@ def day_bootstrap_balance_ci(
 
 
 def directed_status_share(
-    session: Session, corpus_id: str, snapshot_id: str, people: list[str]
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    people: list[str],
+    *,
+    context: StanceSnapshotContext | None = None,
 ) -> float | None:
     directed: dict[tuple[str, str], int] = {}
+    stance_context = context or build_stance_snapshot_context(session, corpus_id, snapshot_id)
     for src in people:
         for dst in people:
             if src == dst:
                 continue
-            payload = pair_signs(session, corpus_id, snapshot_id, src, dst)
+            payload = pair_signs(
+                session, corpus_id, snapshot_id, src, dst, context=stance_context
+            )
             hard_pos = int(payload.get("hard_pos", 0))
             hard_neg = int(payload.get("hard_neg", 0))
             if hard_pos + hard_neg <= 0:
@@ -386,7 +414,10 @@ def compute_signed_balance(
         )
     )
     people = _eligible_ids(session, corpus_id, snapshot_id)
-    edges, meta, _unresolved_n = signed_graph(session, corpus_id, snapshot_id, people)
+    stance_context = build_stance_snapshot_context(session, corpus_id, snapshot_id)
+    edges, meta, _unresolved_n = signed_graph(
+        session, corpus_id, snapshot_id, people, context=stance_context
+    )
     hard_mass = sum(item["hard_pos"] + item["hard_neg"] for item in meta.values())
     counts = count_triads(people, edges)
     rate = balance_rate(counts)
@@ -416,7 +447,9 @@ def compute_signed_balance(
             draws=PERMUTATIONS,
         )
         manski_low, manski_high = manski_interval(people, edges, unresolved_pairs)
-        status_share = directed_status_share(session, corpus_id, snapshot_id, people)
+        status_share = directed_status_share(
+            session, corpus_id, snapshot_id, people, context=stance_context
+        )
     session.add(
         SignedTriadDiagnostic(
             id=profile_new_id(),
