@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,14 +13,19 @@ from ..excluded_people import excluded_participants
 from ..models import (
     ChatDictionaryEntry,
     ClaimChallengePacket,
+    Conversation,
     CultureLoreMoment,
     LabClinicalWindow,
+    Message,
+    MessageRevision,
     PersonFinding,
     PersonMeasure,
     ProfilePeerFactClaim,
     ProfileSelfFactClaim,
     PsychCapsSignature,
     PsychDensityParam,
+    SnapshotMessageRevision,
+    SnapshotTurnEmbedding,
     new_id,
 )
 from ..text import normalize_text
@@ -97,13 +103,180 @@ def _span_ref(
     revision_id: str,
     span_start: int | None = None,
     span_end: int | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"message_id": message_id, "revision_id": revision_id}
     if span_start is not None:
         payload["span_start"] = int(span_start)
     if span_end is not None:
         payload["span_end"] = int(span_end)
+    if text is not None:
+        payload["text"] = text
     return payload
+
+
+def _pinned_revision_text(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    message_id: str,
+    revision_id: str,
+) -> str | None:
+    row = session.execute(
+        select(MessageRevision.text)
+        .join(Message, Message.id == MessageRevision.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(
+            SnapshotMessageRevision,
+            (SnapshotMessageRevision.revision_id == MessageRevision.id)
+            & (SnapshotMessageRevision.message_id == Message.id)
+            & (SnapshotMessageRevision.snapshot_id == snapshot_id),
+        )
+        .where(
+            Message.id == message_id,
+            MessageRevision.id == revision_id,
+            MessageRevision.message_id == Message.id,
+            Conversation.corpus_id == corpus_id,
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    return str(row)
+
+
+def _sender_excluded(turn: SnapshotTurn, excluded_ids: set[str]) -> bool:
+    return turn.sender_id is not None and turn.sender_id in excluded_ids
+
+
+def _hydrate_span_text(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    spans: list[dict[str, Any]],
+    *,
+    redacted: bool,
+    turns: tuple[SnapshotTurn, ...] = (),
+    excluded_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    hidden = excluded_ids or set()
+    by_key = {(turn.message_id, turn.revision_id): turn for turn in turns}
+    hydrated: list[dict[str, Any]] = []
+    for span in spans:
+        item = dict(span)
+        turn = by_key.get(
+            (str(item.get("message_id") or ""), str(item.get("revision_id") or ""))
+        )
+        if turn is not None and _sender_excluded(turn, hidden):
+            continue
+        if redacted:
+            item["text"] = None
+            hydrated.append(item)
+            continue
+        text = _pinned_revision_text(
+            session,
+            corpus_id,
+            snapshot_id,
+            str(item.get("message_id") or ""),
+            str(item.get("revision_id") or ""),
+        )
+        item["text"] = text
+        hydrated.append(item)
+    return hydrated
+
+
+def _decode_embedding(blob: bytes, dimensions: int) -> list[float] | None:
+    if not blob or dimensions <= 0:
+        return None
+    expected = dimensions * 4
+    if len(blob) < expected:
+        return None
+    unpacked = struct.unpack("<" + "f" * dimensions, blob[:expected])
+    return [float(item) for item in unpacked]
+
+
+def _cosine(left: list[float], right: list[float]) -> float:
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    left_n = sum(a * a for a in left) ** 0.5
+    right_n = sum(b * b for b in right) ** 0.5
+    if left_n <= 0.0 or right_n <= 0.0:
+        return 0.0
+    return dot / (left_n * right_n)
+
+
+def _dense_counter_spans(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    turns: tuple[SnapshotTurn, ...],
+    token: str | None,
+    participant_id: str | None,
+    support: list[dict[str, Any]],
+    excluded_ids: set[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    rows = list(
+        session.scalars(
+            select(SnapshotTurnEmbedding).where(
+                SnapshotTurnEmbedding.corpus_id == corpus_id,
+                SnapshotTurnEmbedding.snapshot_id == snapshot_id,
+            )
+        )
+    )
+    if not rows:
+        return []
+    by_key = {(row.message_id, row.revision_id): row for row in rows}
+    support_keys = {(item["message_id"], item["revision_id"]) for item in support}
+    query_vecs: list[list[float]] = []
+    for key in support_keys:
+        stored = by_key.get(key)
+        if stored is None:
+            continue
+        decoded = _decode_embedding(stored.embedding_blob, int(stored.dimensions))
+        if decoded:
+            query_vecs.append(decoded)
+    if not query_vecs:
+        return []
+    dim = len(query_vecs[0])
+    centroid = [
+        sum(vec[index] for vec in query_vecs if len(vec) == dim) / len(query_vecs)
+        for index in range(dim)
+    ]
+    scored: list[tuple[float, SnapshotTurn]] = []
+    turn_by_key = {(turn.message_id, turn.revision_id): turn for turn in turns}
+    for key, stored in by_key.items():
+        if key in support_keys:
+            continue
+        turn = turn_by_key.get(key)
+        if turn is None or not turn.text:
+            continue
+        if turn.sender_id is None or turn.sender_id in excluded_ids:
+            continue
+        if participant_id is not None and turn.sender_id != participant_id:
+            continue
+        if token and _turn_fits(turn, token):
+            continue
+        decoded = _decode_embedding(stored.embedding_blob, int(stored.dimensions))
+        if not decoded:
+            continue
+        scored.append((_cosine(centroid, decoded), turn))
+    scored.sort(key=lambda item: (-item[0], item[1].message_id, item[1].revision_id))
+    found: list[dict[str, Any]] = []
+    for _score, turn in scored:
+        found.append(
+            _span_ref(
+                message_id=turn.message_id,
+                revision_id=turn.revision_id,
+                span_start=0,
+                span_end=min(len(turn.text), 24) if turn.text else 0,
+            )
+        )
+        if len(found) >= limit:
+            break
+    return found
 
 
 def _as_refs(raw: Any) -> tuple[dict[str, Any], ...]:
@@ -408,13 +581,17 @@ def _load_tone_card(session: Session, claim_id: str) -> LoadedClaim | None:
 
 
 def _validate_refs(
-    refs: tuple[dict[str, Any], ...], turns: tuple[SnapshotTurn, ...]
+    refs: tuple[dict[str, Any], ...],
+    turns: tuple[SnapshotTurn, ...],
+    *,
+    excluded_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    hidden = excluded_ids or set()
     allowed = {(turn.message_id, turn.revision_id): turn for turn in turns}
     kept: list[dict[str, Any]] = []
     for ref in refs:
         turn = allowed.get((ref["message_id"], ref["revision_id"]))
-        if turn is None:
+        if turn is None or _sender_excluded(turn, hidden):
             continue
         kept.append(dict(ref))
     kept.sort(key=lambda row: (row["message_id"], row["revision_id"], row.get("span_start", -1)))
@@ -435,13 +612,17 @@ def _search_spans(
     participant_id: str | None,
     want_fit: bool,
     limit: int,
+    excluded_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
+    hidden = excluded_ids or set()
     needle = normalize_text(token).casefold() if token else ""
     found: list[dict[str, Any]] = []
     coverage = 0
     seen_days: set[str] = set()
     for turn in turns:
         coverage += 1
+        if _sender_excluded(turn, hidden):
+            continue
         if participant_id is not None and turn.sender_id != participant_id:
             continue
         hay = turn.text.casefold()
@@ -777,20 +958,24 @@ def build_challenge_packet(
         suppressed = True
         suppress_reason = "reserved"
 
-    support = _validate_refs(claim.support_refs, turns)
-    search_coverage = len(turns)
+    visible_turns = tuple(
+        turn for turn in turns if not _sender_excluded(turn, excluded)
+    )
+    support = _validate_refs(claim.support_refs, visible_turns, excluded_ids=excluded)
+    search_coverage = len(visible_turns)
     if not support and claim.metric_mode == "token":
         searched, search_coverage = _search_spans(
-            turns,
+            visible_turns,
             token=claim.token,
             participant_id=claim.participant_id,
             want_fit=True,
             limit=3,
+            excluded_ids=excluded,
         )
         support = searched
     stored_counters = _genuine_counter_refs(
-        _validate_refs(claim.counter_refs, turns),
-        turns,
+        _validate_refs(claim.counter_refs, visible_turns, excluded_ids=excluded),
+        visible_turns,
         token=claim.token,
         support=support,
         metric_mode=claim.metric_mode,
@@ -798,15 +983,29 @@ def build_challenge_packet(
     searched_against: list[dict[str, Any]] = []
     if claim.metric_mode == "token":
         searched_against, search_coverage = _search_spans(
-            turns,
+            visible_turns,
             token=claim.token,
             participant_id=claim.participant_id,
             want_fit=False,
             limit=2,
+            excluded_ids=excluded,
         )
     else:
         search_coverage = len(turns)
-    contradict_spans = _merge_spans(stored_counters, searched_against, limit=2)
+    dense_against = _dense_counter_spans(
+        session,
+        corpus_id,
+        snapshot_id,
+        turns=visible_turns,
+        token=claim.token,
+        participant_id=claim.participant_id,
+        support=support,
+        excluded_ids=excluded,
+        limit=2,
+    )
+    contradict_spans = _merge_spans(
+        stored_counters, searched_against, dense_against, limit=2
+    )
     if contradict_spans:
         contradict: dict[str, Any] = {
             "status": "found",
@@ -891,12 +1090,31 @@ def build_challenge_packet(
         specificity = _redacted_specificity()
         halves = _redacted_split_half()
         base = _redacted_base_rate(suppress_reason)
-    elif specificity["is_barnum_generic"]:
-        state = "barnum_warning"
-    elif not support or not halves["stable"]:
-        state = "weak_evidence"
     else:
-        state = "ready"
+        support = _hydrate_span_text(
+            session,
+            corpus_id,
+            snapshot_id,
+            support,
+            redacted=False,
+            turns=turns,
+            excluded_ids=excluded,
+        )
+        contradict["spans"] = _hydrate_span_text(
+            session,
+            corpus_id,
+            snapshot_id,
+            list(contradict.get("spans") or []),
+            redacted=False,
+            turns=turns,
+            excluded_ids=excluded,
+        )
+        if specificity["is_barnum_generic"]:
+            state = "barnum_warning"
+        elif not support or not halves["stable"]:
+            state = "weak_evidence"
+        else:
+            state = "ready"
 
     forcing_required = bool(
         (not suppressed)
@@ -928,7 +1146,19 @@ def build_challenge_packet(
     packet.corpus_id = corpus_id
     packet.snapshot_id = snapshot_id
     packet.participant_id = claim.participant_id
-    packet.support = support
+    packet.support = (
+        _hydrate_span_text(
+            session,
+            corpus_id,
+            snapshot_id,
+            support,
+            redacted=True,
+            turns=turns,
+            excluded_ids=excluded,
+        )
+        if suppressed
+        else support
+    )
     packet.contradict = contradict
     packet.competing = competing
     packet.barnum_specificity = stored_specificity

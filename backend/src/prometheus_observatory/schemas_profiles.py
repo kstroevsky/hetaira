@@ -184,3 +184,15 @@ class NarrativePortraitRead(FlexibleResponse):
     participant_id: str
     mode: str
     sentences: list[dict[str, Any]]
+    suppressed_barnum_count: int | None = None
+
+
+class RecognitionAccuracyRead(FlexibleResponse):
+    n_correct: int | None = None
+    n_total: int | None = None
+    accuracy: float | None = None
+    point_estimate: float | None = None
+    meets_threshold: bool | None = None
+    rounds_finished: bool
+    wilson_95: dict[str, float | None] | None = None
+    clopper_pearson_95: dict[str, float | None] | None = None

@@ -16,12 +16,13 @@ from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..models import (
     CorpusSnapshot,
     ProfileFactRun,
+    ProfileMentionResolution,
     ProfilePeerFactClaim,
     ProfileSelfFactClaim,
     new_id,
@@ -30,7 +31,7 @@ from ..models import (
 from ..shared_rules.own_words import own_text
 from ..text import text_hash
 from ..tone.facts import play_cues
-from .alias_resolver import ensure_bindings, resolve_track_b_target
+from .alias_resolver import Resolution, ensure_bindings, resolve_track_b_target
 from .scan import ArchiveScan, ScanRow, scan_snapshot
 
 RULES_VERSION = "profile-facts-f3@0.1.0"
@@ -472,6 +473,109 @@ def extract_track_b_spans(row: ScanRow) -> list[ExtractedClaim]:
     return claims
 
 
+CPIE_DECISION_MEMBER = "resolved_member"
+ALIAS_FALLBACK_METHOD = "alias_fallback"
+
+
+def _cpie_confidence(row: ProfileMentionResolution) -> float:
+    payload = row.posterior_json if isinstance(row.posterior_json, dict) else {}
+    values: list[float] = []
+    for raw in payload.values():
+        try:
+            values.append(float(raw))
+        except (TypeError, ValueError):
+            continue
+    if values:
+        return max(0.0, min(1.0, max(values)))
+    return 0.80
+
+
+def _load_cpie_mentions(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> dict[tuple[str, str], list[ProfileMentionResolution]] | None:
+    rows = list(
+        session.scalars(
+            select(ProfileMentionResolution).where(
+                ProfileMentionResolution.corpus_id == corpus_id,
+                ProfileMentionResolution.snapshot_id == snapshot_id,
+            )
+        )
+    )
+    if not rows:
+        return None
+    grouped: dict[tuple[str, str], list[ProfileMentionResolution]] = {}
+    for row in rows:
+        grouped.setdefault((row.message_id, row.revision_id), []).append(row)
+    for key in grouped:
+        grouped[key].sort(key=lambda item: (item.span_start, item.span_end, item.id))
+    return grouped
+
+
+def _resolve_track_b_from_cpie(
+    mentions: list[ProfileMentionResolution],
+    *,
+    speaker_id: str,
+) -> Resolution:
+    members = [
+        row
+        for row in mentions
+        if row.decision == CPIE_DECISION_MEMBER
+        and row.target_participant_id
+        and row.target_participant_id != speaker_id
+    ]
+    targets = {row.target_participant_id for row in members}
+    if len(targets) != 1:
+        return Resolution(None, None, 0.0, None, None, None, "cpie_unresolved")
+    chosen = members[0]
+    method = (chosen.method or CPIE_DECISION_MEMBER)[:24]
+    audience = "direct_to_target" if chosen.is_reply_to_target else "about_absent"
+    return Resolution(
+        target_id=chosen.target_participant_id,
+        method=method,
+        confidence=_cpie_confidence(chosen),
+        address_span_start=chosen.span_start,
+        address_span_end=chosen.span_end,
+        audience=audience,
+        abstain_reason=None,
+    )
+
+
+def _resolve_track_b_for_row(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    row: ScanRow,
+    cpie_index: dict[tuple[str, str], list[ProfileMentionResolution]] | None,
+) -> Resolution:
+    if row.sender_id is None:
+        return Resolution(None, None, 0.0, None, None, None, "unresolved_sender")
+    if cpie_index is not None:
+        return _resolve_track_b_from_cpie(
+            cpie_index.get((row.message_id, row.revision_id), []),
+            speaker_id=row.sender_id,
+        )
+    resolution = resolve_track_b_target(
+        session,
+        corpus_id,
+        snapshot_id,
+        speaker_id=row.sender_id,
+        conversation_id=row.conversation_id,
+        reply_to_external_id=row.reply_to_external_id,
+        text=nfc(row.text or ""),
+    )
+    if resolution.target_id is None:
+        return resolution
+    return Resolution(
+        target_id=resolution.target_id,
+        method=ALIAS_FALLBACK_METHOD,
+        confidence=float(resolution.confidence),
+        address_span_start=resolution.address_span_start,
+        address_span_end=resolution.address_span_end,
+        audience=resolution.audience,
+        abstain_reason=resolution.abstain_reason,
+    )
+
+
 def _play_map(
     session: Session, corpus_id: str, snapshot_id: str, message_ids: list[str]
 ) -> tuple[dict[str, dict[str, bool]], str | None]:
@@ -561,6 +665,7 @@ def run_fact_extraction(
     message_ids = [row.message_id for row in scan.rows]
     play, play_error_type = _play_map(session, corpus_id, snapshot_id, message_ids)
     play_cues_unavailable = play_error_type is not None
+    cpie_index = _load_cpie_mentions(session, corpus_id, snapshot_id)
     self_count = 0
     peer_count = 0
     skipped_unresolved = 0
@@ -601,14 +706,8 @@ def run_fact_extraction(
         peer_spans = extract_track_b_spans(row)
         if not peer_spans:
             continue
-        resolution = resolve_track_b_target(
-            session,
-            corpus_id,
-            snapshot_id,
-            speaker_id=row.sender_id,
-            conversation_id=row.conversation_id,
-            reply_to_external_id=row.reply_to_external_id,
-            text=nfc(row.text or ""),
+        resolution = _resolve_track_b_for_row(
+            session, corpus_id, snapshot_id, row, cpie_index
         )
         if resolution.target_id is None or resolution.target_id == row.sender_id:
             continue
@@ -631,7 +730,14 @@ def run_fact_extraction(
                     span_end=claim.span_end,
                     address_span_start=resolution.address_span_start,
                     address_span_end=resolution.address_span_end,
-                    resolution_method=(resolution.method or "alias_exact")[:24],
+                    resolution_method=(
+                        resolution.method
+                        or (
+                            ALIAS_FALLBACK_METHOD
+                            if cpie_index is None
+                            else CPIE_DECISION_MEMBER
+                        )
+                    )[:24],
                     resolution_confidence=float(resolution.confidence),
                     audience=audience,
                     domain=claim.domain,
@@ -666,12 +772,15 @@ def run_fact_extraction(
             "play_cues_unavailable" if play_cues_unavailable else "ok"
         ),
         "play_cues_error_type": play_error_type,
+        "track_b_resolution": "cpie" if cpie_index is not None else ALIAS_FALLBACK_METHOD,
     }
     session.flush()
     return {"run_id": run.id, "status": run.status, "summary": run.summary}
 
 
 __all__ = [
+    "ALIAS_FALLBACK_METHOD",
+    "CPIE_DECISION_MEMBER",
     "DOMAINS",
     "PROVENANCE_PEER",
     "PROVENANCE_SELF",

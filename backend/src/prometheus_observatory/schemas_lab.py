@@ -99,6 +99,28 @@ class LabRunRead(BaseModel):
     summary: dict[str, Any] | None = None
 
 
+class LabEvidenceAnchor(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    message_id: str
+    revision_id: str
+    span_start: int
+    span_end: int
+    text: str | None = None
+
+
+class LabEvidenceRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    card_id: str
+    corpus_id: str
+    snapshot_id: str
+    submodule: str
+    items: list[LabEvidenceAnchor] = Field(default_factory=list)
+    split_half_stability: float | None = None
+    entropy_norm: float | None = None
+
+
 class LabClinicalItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -118,6 +140,8 @@ class LabClinicalItem(BaseModel):
     state: str
     competing: dict[str, Any] | list[Any] | None = None
     evidence: list[Any] | dict[str, Any] | None = None
+    split_half_stability: float | None = None
+    entropy_norm: float | None = None
 
 
 class LabClinicalRead(BaseModel):
@@ -143,6 +167,8 @@ class LabCognitiveItem(BaseModel):
     coverage: float | None = None
     state: str
     caveats: dict[str, Any] | list[Any] | None = None
+    split_half_stability: float | None = None
+    entropy_norm: float | None = None
 
 
 class LabCognitiveRead(BaseModel):

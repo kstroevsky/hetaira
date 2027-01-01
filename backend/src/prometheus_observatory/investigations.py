@@ -16,7 +16,10 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .excluded_people import excluded_participants
 from .models import (
+    ChatDictionaryEntry,
+    ClaimChallengePacket,
     ComparisonArtifact,
     Conversation,
     Corpus,
@@ -29,8 +32,12 @@ from .models import (
     Message,
     MessageRevision,
     Participant,
+    PersonFinding,
+    PersonProfileSettings,
+    PortraitTrial,
     SavedInvestigation,
     SnapshotMessageRevision,
+    SnapshotToneFact,
     new_id,
     now_utc,
 )
@@ -3650,3 +3657,329 @@ class InvestigationService:
             "original_investigation_id": saved.id,
             "diff": diff,
         }
+
+    def pin_finding(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str,
+        source_kind: str,
+        source_id: str,
+        title: str,
+        summary: str | None = None,
+        existing_investigation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Append-only promotion of a tone/profile/challenge finding into L0→L3."""
+        self._require_corpus(corpus_id)
+        snapshot = self._require_snapshot(corpus_id, snapshot_id)
+        clean_title = title.strip()
+        if not clean_title:
+            raise InvestigationValidationError("Finding title must not be empty.")
+        if source_kind not in {"tone_claim", "profile_finding", "challenge_packet"}:
+            raise InvestigationValidationError("Unsupported source_kind.")
+
+        participant_id, spans, claim_text = self._load_pin_source(
+            corpus_id, snapshot.id, source_kind, source_id
+        )
+        if participant_id and self._person_suppressed_for_pin(
+            corpus_id, snapshot.id, participant_id
+        ):
+            raise InvestigationNotFoundError(
+                f"Finding '{source_id}' is suppressed in corpus '{corpus_id}'."
+            )
+        items = self._pin_evidence_items(corpus_id, snapshot.id, spans)
+        if not items:
+            raise InvestigationValidationError(
+                "Finding has no snapshot-pinned evidence spans."
+            )
+
+        evidence = self.create_evidence_set(
+            corpus_id,
+            snapshot_id=snapshot.id,
+            title=clean_title,
+            items=items,
+            selection_provenance={
+                "source_kind": source_kind,
+                "source_id": source_id,
+                "pin": True,
+            },
+        )
+        subject_type = "participant" if participant_id else "group"
+        interpretation_key = f"pin:{source_kind}:{source_id}:{new_id()[:8]}"[:80]
+        interpretation = self.create_interpretation(
+            corpus_id,
+            interpretation_key=interpretation_key,
+            snapshot_id=snapshot.id,
+            evidence_set_id=str(evidence["id"]),
+            lens="personal",
+            subject_type=subject_type,
+            subject_id=participant_id,
+            claim=(summary or claim_text or clean_title).strip() or clean_title,
+            scope_statement=(
+                f"Закреплённый вывод {source_kind} из снимка {snapshot.id}."
+            ),
+            alternative_explanation=(
+                "Другие объяснения остаются открытыми; закрепление не закрывает спор."
+            ),
+            status="accepted",
+            producer_kind="human",
+            reviewer="operator",
+        )
+        revision_id = str(interpretation["revision"]["id"])
+        evidence_set_id = str(evidence["id"])
+
+        if existing_investigation_id:
+            saved = self.session.scalar(
+                select(SavedInvestigation).where(
+                    SavedInvestigation.id == existing_investigation_id,
+                    SavedInvestigation.corpus_id == corpus_id,
+                )
+            )
+            if saved is None:
+                raise InvestigationNotFoundError(
+                    f"SavedInvestigation '{existing_investigation_id}' not found "
+                    f"in corpus '{corpus_id}'."
+                )
+            if saved.pinned_snapshot_id != snapshot.id:
+                raise InvestigationConflictError(
+                    "snapshot_mismatch",
+                    "Existing investigation is pinned to a different snapshot.",
+                )
+            successor = self.create_saved_investigation(
+                corpus_id,
+                title=clean_title,
+                question=saved.question,
+                pinned_snapshot_id=snapshot.id,
+                pinned_interpretation_revision_ids=[
+                    *list(saved.pinned_interpretation_revision_ids or []),
+                    revision_id,
+                ],
+                pinned_evidence_set_ids=[
+                    *list(saved.pinned_evidence_set_ids or []),
+                    evidence_set_id,
+                ],
+                pinned_comparison_ids=list(saved.pinned_comparison_ids or []),
+                scope={
+                    **dict(saved.scope or {}),
+                    "pinned_from_investigation_id": saved.id,
+                    "source_kind": source_kind,
+                    "source_id": source_id,
+                },
+                notes=saved.notes,
+            )
+            return {
+                "investigation": successor,
+                "original_investigation_id": saved.id,
+                "interpretation": interpretation,
+                "evidence_set": evidence,
+                "source_kind": source_kind,
+                "source_id": source_id,
+            }
+
+        created = self.create_saved_investigation(
+            corpus_id,
+            title=clean_title,
+            question=(summary or clean_title).strip() or clean_title,
+            pinned_snapshot_id=snapshot.id,
+            pinned_interpretation_revision_ids=[revision_id],
+            pinned_evidence_set_ids=[evidence_set_id],
+            scope={
+                "source_kind": source_kind,
+                "source_id": source_id,
+            },
+            notes="",
+        )
+        return {
+            "investigation": created,
+            "interpretation": interpretation,
+            "evidence_set": evidence,
+            "source_kind": source_kind,
+            "source_id": source_id,
+        }
+
+    def _person_suppressed_for_pin(
+        self, corpus_id: str, snapshot_id: str, participant_id: str
+    ) -> bool:
+        if participant_id in excluded_participants(self.session, corpus_id):
+            return True
+        settings = self.session.scalar(
+            select(PersonProfileSettings).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.participant_id == participant_id,
+            )
+        )
+        if settings is not None and settings.profile_off:
+            return True
+        reserved = self.session.scalar(
+            select(PortraitTrial.id).where(
+                PortraitTrial.corpus_id == corpus_id,
+                PortraitTrial.snapshot_id == snapshot_id,
+                PortraitTrial.participant_id == participant_id,
+                PortraitTrial.state == "reserved",
+            )
+        )
+        return reserved is not None
+
+    def _walk_pin_spans(self, raw: Any) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        if isinstance(raw, dict):
+            if raw.get("message_id") and raw.get("revision_id"):
+                found.append(raw)
+            for value in raw.values():
+                found.extend(self._walk_pin_spans(value))
+        elif isinstance(raw, list):
+            for item in raw:
+                found.extend(self._walk_pin_spans(item))
+        return found
+
+    def _load_pin_source(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        source_kind: str,
+        source_id: str,
+    ) -> tuple[str | None, list[dict[str, Any]], str]:
+        if source_kind == "profile_finding":
+            row = self.session.scalar(
+                select(PersonFinding).where(
+                    PersonFinding.id == source_id,
+                    PersonFinding.corpus_id == corpus_id,
+                    PersonFinding.snapshot_id == snapshot_id,
+                )
+            )
+            if row is None:
+                raise InvestigationNotFoundError(
+                    f"PersonFinding '{source_id}' not found in corpus '{corpus_id}'."
+                )
+            spans = self._walk_pin_spans(row.evidence) + self._walk_pin_spans(row.counter)
+            payload = row.payload if isinstance(row.payload, dict) else {}
+            claim = str(payload.get("claim") or payload.get("measure") or row.subject_key)
+            return row.participant_id, spans, claim
+
+        if source_kind == "challenge_packet":
+            row = self.session.scalar(
+                select(ClaimChallengePacket).where(
+                    ClaimChallengePacket.id == source_id,
+                    ClaimChallengePacket.corpus_id == corpus_id,
+                    ClaimChallengePacket.snapshot_id == snapshot_id,
+                )
+            )
+            if row is None:
+                raise InvestigationNotFoundError(
+                    f"ChallengePacket '{source_id}' not found in corpus '{corpus_id}'."
+                )
+            if row.state == "suppressed":
+                raise InvestigationNotFoundError(
+                    f"ChallengePacket '{source_id}' is suppressed."
+                )
+            spans = self._walk_pin_spans(row.support) + self._walk_pin_spans(row.contradict)
+            return row.participant_id, spans, f"challenge:{row.claim_table}:{row.claim_id}"
+
+        dictionary = self.session.scalar(
+            select(ChatDictionaryEntry).where(
+                ChatDictionaryEntry.id == source_id,
+                ChatDictionaryEntry.corpus_id == corpus_id,
+            )
+        )
+        if dictionary is not None:
+            if dictionary.participant_id and self._person_suppressed_for_pin(
+                corpus_id, snapshot_id, dictionary.participant_id
+            ):
+                raise InvestigationNotFoundError(
+                    f"Tone claim '{source_id}' is suppressed in corpus '{corpus_id}'."
+                )
+            spans = self._walk_pin_spans(dictionary.evidence)
+            pinned = self._pin_evidence_items(corpus_id, snapshot_id, spans)
+            if not pinned:
+                raise InvestigationNotFoundError(
+                    f"Tone claim '{source_id}' has no snapshot-pinned evidence."
+                )
+            return (
+                dictionary.participant_id,
+                spans,
+                f"tone:{dictionary.sign_key}",
+            )
+
+        tone = self.session.scalar(
+            select(SnapshotToneFact).where(
+                SnapshotToneFact.corpus_id == corpus_id,
+                SnapshotToneFact.snapshot_id == snapshot_id,
+                SnapshotToneFact.message_id == source_id,
+            )
+        )
+        if tone is None:
+            tone = self.session.scalar(
+                select(SnapshotToneFact).where(
+                    SnapshotToneFact.corpus_id == corpus_id,
+                    SnapshotToneFact.snapshot_id == snapshot_id,
+                    SnapshotToneFact.revision_id == source_id,
+                )
+            )
+        if tone is None:
+            raise InvestigationNotFoundError(
+                f"Tone claim '{source_id}' not found in corpus '{corpus_id}'."
+            )
+        message = self.session.scalar(
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Message.id == tone.message_id,
+                Conversation.corpus_id == corpus_id,
+            )
+        )
+        if message is None:
+            raise InvestigationNotFoundError(
+                f"Tone claim '{source_id}' is outside corpus '{corpus_id}'."
+            )
+        spans = [
+            {
+                "message_id": tone.message_id,
+                "revision_id": tone.revision_id,
+            }
+        ]
+        return message.sender_id, spans, f"tone:{tone.cue_class}"
+
+    def _pin_evidence_items(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        spans: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, int | None, int | None]] = set()
+        for raw in spans:
+            message_id = str(raw.get("message_id") or "")
+            revision_id = str(raw.get("revision_id") or "")
+            if not message_id or not revision_id:
+                continue
+            try:
+                self._load_scoped_message(corpus_id, snapshot_id, message_id, revision_id)
+            except InvestigationNotFoundError:
+                continue
+            start = raw.get("span_start", raw.get("start_codepoint"))
+            end = raw.get("span_end", raw.get("end_codepoint"))
+            start_cp = (
+                int(start)
+                if isinstance(start, int) and not isinstance(start, bool)
+                else None
+            )
+            end_cp = (
+                int(end) if isinstance(end, int) and not isinstance(end, bool) else None
+            )
+            if (start_cp is None) != (end_cp is None):
+                start_cp = None
+                end_cp = None
+            key = (message_id, revision_id, start_cp, end_cp)
+            if key in seen:
+                continue
+            seen.add(key)
+            item: dict[str, Any] = {
+                "role": "support",
+                "message_id": message_id,
+                "revision_id": revision_id,
+            }
+            if start_cp is not None and end_cp is not None:
+                item["start_codepoint"] = start_cp
+                item["end_codepoint"] = end_cp
+            items.append(item)
+        return items

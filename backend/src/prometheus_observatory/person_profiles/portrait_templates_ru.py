@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..epistemic.barnum import (
+    BARNUM_SPECIFICITY_THRESHOLD,
+    barnum_specificity,
+)
 from ..excluded_people import excluded_participants
 from ..models import (
     Conversation,
@@ -24,6 +28,7 @@ from ..models import (
     Message,
     MessageRevision,
     Participant,
+    PersonFinding,
     PersonProfileSettings,
     PortraitTrial,
     ProfileCommunityAttribute,
@@ -110,6 +115,8 @@ SECTION_ORDER = (
 KIND_SECTION = {
     "habit": "place",
     "hours": "place",
+    "p1_month_days": "place",
+    "f3_t2_hours": "place",
     "activity": "place",
     "topic": "manner",
     "situation": "if_then",
@@ -129,6 +136,8 @@ KIND_SECTION = {
 KIND_TEMPLATE = {
     "habit": "T-01",
     "hours": "T-30",
+    "p1_month_days": "T-01",
+    "f3_t2_hours": "T-30",
     "activity": "T-01",
     "topic": "T-11",
     "situation": "T-12",
@@ -458,9 +467,39 @@ def collect_findings(
             }
         )
 
+    person_rows = session.execute(
+        select(PersonFinding).where(
+            PersonFinding.corpus_id == corpus_id,
+            PersonFinding.snapshot_id == snapshot_id,
+            PersonFinding.participant_id == participant_id,
+            PersonFinding.state == "shown",
+        )
+    ).scalars()
+    for row in person_rows:
+        evidence = row.evidence if isinstance(row.evidence, list) else []
+        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence)
+        if not cleaned:
+            continue
+        payload = dict(row.payload) if isinstance(row.payload, dict) else {}
+        payload.setdefault("subject_key", row.subject_key)
+        findings.append(
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "subject": row.subject_key,
+                "state": "shown",
+                "payload": payload,
+                "evidence": cleaned,
+            }
+        )
+
     hours_visible = bool(policy.get("hours_visible", True))
     if not hours_visible:
-        findings = [item for item in findings if item.get("kind") != "hours"]
+        findings = [
+            item
+            for item in findings
+            if item.get("kind") not in {"hours", "f3_t2_hours"}
+        ]
     return findings
 
 
@@ -478,14 +517,114 @@ def _values_for(finding: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _finding_claim_value(finding: dict[str, Any]) -> float:
+    payload = finding.get("payload") if isinstance(finding.get("payload"), dict) else {}
+    for key in ("value", "mu", "days", "own_days", "reliability"):
+        raw = payload.get(key) if payload else None
+        if raw is None:
+            continue
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            continue
+    return 1.0
+
+
+def _peer_finding_values(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    finding: dict[str, Any],
+) -> list[float]:
+    kind = str(finding.get("kind") or "")
+    payload = finding.get("payload") if isinstance(finding.get("payload"), dict) else {}
+    subject = str(
+        finding.get("subject")
+        or payload.get("subject_key")
+        or payload.get("family_id")
+        or payload.get("measure")
+        or payload.get("claim")
+        or finding.get("id")
+        or kind
+    )
+    rows = session.execute(
+        select(
+            PersonFinding.participant_id,
+            PersonFinding.payload,
+            PersonFinding.kind,
+            PersonFinding.subject_key,
+        ).where(
+            PersonFinding.corpus_id == corpus_id,
+            PersonFinding.snapshot_id == snapshot_id,
+            PersonFinding.kind == kind,
+            PersonFinding.state == "shown",
+        )
+    ).all()
+    values: list[float] = []
+    for _pid, row_payload, _kind, subject_key in rows:
+        blob = row_payload if isinstance(row_payload, dict) else {}
+        marker = str(
+            subject_key
+            or blob.get("subject_key")
+            or blob.get("family_id")
+            or blob.get("measure")
+            or blob.get("claim")
+            or subject
+        )
+        if marker != subject and kind not in {"fact_self", "fact_peer", "f3"}:
+            continue
+        values.append(_finding_claim_value({"payload": blob, "kind": kind, "id": subject}))
+    return values
+
+
+def finding_barnum_score(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    finding: dict[str, Any],
+) -> dict[str, Any]:
+    peers = _peer_finding_values(session, corpus_id, snapshot_id, finding)
+    if len(peers) < 2:
+        return {
+            "score": None,
+            "fallback": "insufficient_peers",
+            "suppress": False,
+            "threshold": BARNUM_SPECIFICITY_THRESHOLD,
+        }
+    payload = finding.get("payload") if isinstance(finding.get("payload"), dict) else {}
+    reliability = payload.get("reliability") if payload else None
+    try:
+        reliability_value = float(reliability) if reliability is not None else 1.0
+    except (TypeError, ValueError):
+        reliability_value = 1.0
+    scored = barnum_specificity(
+        claim_value=_finding_claim_value(finding),
+        community_values=peers,
+        reliability=reliability_value,
+        search_ran=True,
+        fit_share=0.0,
+    )
+    score = float(scored["score"])
+    return {
+        "score": score,
+        "fallback": None,
+        "suppress": bool(score < BARNUM_SPECIFICITY_THRESHOLD),
+        "threshold": BARNUM_SPECIFICITY_THRESHOLD,
+        "detail": scored,
+    }
+
+
 def synthesize_template_portrait(
     session: Session,
     corpus_id: str,
     snapshot_id: str,
     participant_id: str,
     findings: list[dict[str, Any]],
+    *,
+    stats: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     sentences: list[dict[str, Any]] = []
+    suppressed_barnum_count = 0
     ordered = sorted(
         [item for item in findings if item.get("state") == "shown"],
         key=lambda item: (
@@ -499,6 +638,10 @@ def synthesize_template_portrait(
         kind = str(finding.get("kind") or "")
         template_id = str(finding.get("template_id") or KIND_TEMPLATE.get(kind) or "")
         if template_id not in TEMPLATES:
+            continue
+        barnum = finding_barnum_score(session, corpus_id, snapshot_id, finding)
+        if barnum.get("suppress"):
+            suppressed_barnum_count += 1
             continue
         evidence = _clean_evidence(
             session, corpus_id, snapshot_id, finding.get("evidence") or []
@@ -517,6 +660,8 @@ def synthesize_template_portrait(
             sentences.append(sentence)
         if len(sentences) >= 11:
             break
+    if stats is not None:
+        stats["suppressed_barnum_count"] = suppressed_barnum_count
     if sentences:
         limit = _sentence(
             template_id="T-40",
@@ -702,6 +847,7 @@ def synthesize_narrative_portrait(
             "reason": "profile_off",
             "local_portrait_llm": local_llm,
             "sentences": [],
+            "suppressed_barnum_count": 0,
         }
     if participant_id in excluded_participants(session, corpus_id):
         return {
@@ -710,6 +856,7 @@ def synthesize_narrative_portrait(
             "reason": "excluded",
             "local_portrait_llm": local_llm,
             "sentences": [],
+            "suppressed_barnum_count": 0,
         }
     if _reserved(session, corpus_id, snapshot_id, participant_id):
         return {
@@ -718,13 +865,20 @@ def synthesize_narrative_portrait(
             "reason": "reserved",
             "local_portrait_llm": local_llm,
             "sentences": [],
+            "suppressed_barnum_count": 0,
         }
 
     resolved_findings = findings if findings is not None else collect_findings(
         session, corpus_id, snapshot_id, participant_id, f5=f5, scan=scan
     )
+    barnum_stats: dict[str, Any] = {"suppressed_barnum_count": 0}
     template_sentences = synthesize_template_portrait(
-        session, corpus_id, snapshot_id, participant_id, resolved_findings
+        session,
+        corpus_id,
+        snapshot_id,
+        participant_id,
+        resolved_findings,
+        stats=barnum_stats,
     )
     mode = "templates"
     sentences = template_sentences
@@ -797,6 +951,7 @@ def synthesize_narrative_portrait(
         "template_count": len(TEMPLATES),
         "sentences": sentences,
         "lab_in_narrative_portraits": False,
+        "suppressed_barnum_count": int(barnum_stats.get("suppressed_barnum_count") or 0),
     }
 
 
@@ -805,6 +960,7 @@ __all__ = [
     "TEMPLATES",
     "citation_valid",
     "collect_findings",
+    "finding_barnum_score",
     "loopback_adapter_allowed",
     "render_template",
     "synthesize_narrative_portrait",

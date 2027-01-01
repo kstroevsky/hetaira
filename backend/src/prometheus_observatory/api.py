@@ -205,6 +205,7 @@ from .schemas import (
     ParticipantAccountLinkRevoke,
     ParticipantAccountLinksRead,
     ParticipantIdentityCorrectionCreate,
+    PinFindingCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
@@ -4006,6 +4007,27 @@ def list_live_claims(
             view_type=view_type,
             subject_id=subject_id,
             lens=lens,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/investigations/pin-finding", status_code=201)
+def pin_finding(
+    corpus_id: str,
+    payload: PinFindingCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).pin_finding(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            source_kind=payload.source_kind,
+            source_id=payload.source_id,
+            title=payload.title,
+            summary=payload.summary,
+            existing_investigation_id=payload.existing_investigation_id,
         )
     except Exception as error:
         _handle_investigation_error(error)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import unicodedata
 from datetime import datetime
 from typing import Any
@@ -68,9 +69,15 @@ from .person_profiles.portrait_templates_ru import synthesize_narrative_portrait
 from .person_profiles.recognition import (
     RecognitionError,
     generate_recognition_trials,
+    recognition_accuracy,
     submit_recognition_guess,
 )
 from .person_profiles.scan import ScanScopeError, scan_snapshot
+from .person_profiles.schema_extract import (
+    SchemaExtractError,
+    portrait_loopback_adapter,
+    run_schema_extract,
+)
 from .person_profiles.service import (
     ProfileConflictError,
     ProfileNotFoundError,
@@ -223,6 +230,8 @@ def _map_error(error: Exception) -> None:
         status = 409 if code in _CPIE_CONFLICT else 422
         raise HTTPException(status, code) from error
     if isinstance(error, FactReviewError) and str(error) == "claim_not_found":
+        raise HTTPException(404, str(error)) from error
+    if isinstance(error, SchemaExtractError) and str(error) == "fact_run_not_found":
         raise HTTPException(404, str(error)) from error
     if isinstance(error, _NOT_FOUND):
         raise HTTPException(404, str(error)) from error
@@ -436,6 +445,127 @@ def _public_trial(session: Session, trial: PortraitTrial) -> dict[str, Any]:
 
 def _commit(session: Session) -> None:
     session.commit()
+
+
+def _attach_resolution_methods(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    payload: dict[str, Any],
+) -> None:
+    track_b = payload.get("track_b") if isinstance(payload.get("track_b"), dict) else {}
+    items = list(track_b.get("items") or [])
+    if not items:
+        return
+    ids = [str(item.get("id")) for item in items if item.get("id")]
+    if not ids:
+        return
+    rows = session.execute(
+        select(ProfilePeerFactClaim.id, ProfilePeerFactClaim.resolution_method).where(
+            ProfilePeerFactClaim.corpus_id == corpus_id,
+            ProfilePeerFactClaim.snapshot_id == snapshot_id,
+            ProfilePeerFactClaim.id.in_(ids),
+        )
+    ).all()
+    methods = {row_id: method for row_id, method in rows}
+    for item in items:
+        item["resolution_method"] = methods.get(str(item.get("id")))
+    track_b["items"] = items
+    payload["track_b"] = track_b
+
+
+_Z_95 = 1.959963984540054
+_RECOGNITION_PASS = 8
+_RECOGNITION_TOTAL = 20
+
+
+def _wilson_95(successes: int, n: int) -> tuple[float | None, float | None]:
+    if n <= 0:
+        return None, None
+    phat = successes / n
+    z2 = _Z_95 * _Z_95
+    denom = 1.0 + z2 / n
+    center = (phat + z2 / (2.0 * n)) / denom
+    margin = _Z_95 * math.sqrt((phat * (1.0 - phat) / n) + z2 / (4.0 * n * n)) / denom
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def _binom_cdf(k: int, n: int, p: float) -> float:
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    total = 0.0
+    log_term = n * math.log(1.0 - p)
+    total += math.exp(log_term)
+    for i in range(1, k + 1):
+        log_term += math.log(n - i + 1) - math.log(i) + math.log(p) - math.log(1.0 - p)
+        total += math.exp(log_term)
+    return min(1.0, max(0.0, total))
+
+
+def _clopper_pearson_95(successes: int, n: int) -> tuple[float | None, float | None]:
+    if n <= 0:
+        return None, None
+    alpha = 0.05
+    if successes <= 0:
+        low = 0.0
+    else:
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = (lo + hi) / 2.0
+            tail = 1.0 - _binom_cdf(successes - 1, n, mid)
+            if tail > alpha / 2.0:
+                hi = mid
+            else:
+                lo = mid
+        low = (lo + hi) / 2.0
+    if successes >= n:
+        high = 1.0
+    else:
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = (lo + hi) / 2.0
+            tail = _binom_cdf(successes, n, mid)
+            if tail > alpha / 2.0:
+                lo = mid
+            else:
+                hi = mid
+        high = (lo + hi) / 2.0
+    return low, high
+
+
+def _public_recognition_accuracy(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    raw = recognition_accuracy(session, corpus_id, snapshot_id, run_id)
+    reveal = bool(raw.get("rounds_finished"))
+    n_total = int(raw.get("n") or 0)
+    n_correct = raw.get("successes")
+    accuracy = raw.get("accuracy")
+    payload: dict[str, Any] = {
+        "n_total": n_total if reveal else None,
+        "n_correct": n_correct if reveal else None,
+        "accuracy": accuracy if reveal else None,
+        "point_estimate": accuracy if reveal else None,
+        "wilson_95": {"low": None, "high": None},
+        "clopper_pearson_95": {"low": None, "high": None},
+        "meets_threshold": None,
+        "rounds_finished": reveal,
+        "threshold": {"correct": _RECOGNITION_PASS, "total": _RECOGNITION_TOTAL},
+    }
+    if reveal and n_total > 0 and n_correct is not None:
+        wilson = _wilson_95(int(n_correct), n_total)
+        clopper = _clopper_pearson_95(int(n_correct), n_total)
+        payload["wilson_95"] = {"low": wilson[0], "high": wilson[1]}
+        payload["clopper_pearson_95"] = {"low": clopper[0], "high": clopper[1]}
+        payload["meets_threshold"] = bool(
+            int(n_correct) >= _RECOGNITION_PASS and n_total >= _RECOGNITION_TOTAL
+        )
+    return payload
 
 
 def _reconciliation_read(
@@ -756,6 +886,57 @@ def run_profile_f2(
         raise
 
 
+@router.get("/corpora/{corpus_id}/recognition")
+def read_recognition_accuracy(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str = Query(min_length=1, max_length=36),
+    run_id: str = Query(min_length=1, max_length=36),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _reject_ranking(request)
+    try:
+        _require_snapshot(session, corpus_id, snapshot_id)
+        run = session.get(PersonProfileRun, run_id)
+        if run is None or run.corpus_id != corpus_id or run.snapshot_id != snapshot_id:
+            raise HTTPException(404, "profile_run_not_found")
+        accuracy = _public_recognition_accuracy(session, corpus_id, snapshot_id, run_id)
+        trials = list(
+            session.scalars(
+                select(PortraitTrial)
+                .where(
+                    PortraitTrial.corpus_id == corpus_id,
+                    PortraitTrial.snapshot_id == snapshot_id,
+                    PortraitTrial.run_id == run_id,
+                )
+                .order_by(PortraitTrial.id.asc())
+            )
+        )
+        body: dict[str, Any] = {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "run_id": run_id,
+            "trials": [_public_trial(session, row) for row in trials],
+        }
+        if accuracy["rounds_finished"]:
+            body["recognition_accuracy"] = accuracy
+        return body
+    except Exception as error:
+        _map_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/recognition/submit")
+def submit_recognition_alias(
+    corpus_id: str,
+    payload: RecognitionSubmit,
+    request: Request,
+    session: Session = Depends(get_session),
+    trial_id: str = Query(min_length=1, max_length=36),
+) -> dict[str, Any]:
+    return submit_recognition_trial(corpus_id, trial_id, payload, request, session)
+
+
 @router.get("/corpora/{corpus_id}/recognition-trials")
 def list_recognition_trials(
     corpus_id: str,
@@ -777,11 +958,18 @@ def list_recognition_trials(
                 raise HTTPException(404, "profile_run_not_found")
             stmt = stmt.where(PortraitTrial.run_id == run_id)
         rows = list(session.scalars(stmt.order_by(PortraitTrial.id.asc())))
-        return {
+        body: dict[str, Any] = {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot_id,
             "trials": [_public_trial(session, row) for row in rows],
         }
+        if run_id is not None:
+            accuracy = _public_recognition_accuracy(
+                session, corpus_id, snapshot_id, run_id
+            )
+            if accuracy["rounds_finished"]:
+                body["recognition_accuracy"] = accuracy
+        return body
     except Exception as error:
         _map_error(error)
         raise
@@ -807,12 +995,21 @@ def submit_recognition_trial(
         )
         _commit(session)
         public = {key: value for key, value in result.items() if key != "profile"}
-        if "participant_id" in public and not _rounds_finished(
-            session, corpus_id, payload.snapshot_id, str(result.get("run_id") or "")
-        ):
+        run_id = str(result.get("run_id") or "")
+        finished = bool(
+            run_id
+            and _public_recognition_accuracy(
+                session, corpus_id, payload.snapshot_id, run_id
+            )["rounds_finished"]
+        )
+        if "participant_id" in public and not finished:
             public.pop("participant_id", None)
             public.pop("chosen_id", None)
             public.pop("correct", None)
+        if finished:
+            public["recognition_accuracy"] = _public_recognition_accuracy(
+                session, corpus_id, payload.snapshot_id, run_id
+            )
         return public
     except Exception as error:
         session.rollback()
@@ -833,6 +1030,9 @@ def create_profile_fact_run(
         cpie = run_person_resolve(session, corpus_id, payload.snapshot_id)
         extracted = run_fact_extraction(session, corpus_id, payload.snapshot_id)
         run_id = str(extracted["run_id"])
+        schema = run_schema_extract(
+            session, corpus_id, payload.snapshot_id, run_id=run_id
+        )
         links = reconcile_run(session, corpus_id, payload.snapshot_id, run_id)
         attrs = compute_community_attributes(
             session, corpus_id, payload.snapshot_id, run_id
@@ -845,6 +1045,7 @@ def create_profile_fact_run(
             "cpie_run_id": cpie.get("run_id"),
             "reconciliation_links": len(links),
             "community_attributes": len(attrs),
+            "schema_extract": schema,
         }
     except Exception as error:
         session.rollback()
@@ -894,6 +1095,7 @@ def read_person_facts(
             "track_b": {"heading": "Сказано другими", **track_b},
             "reconciliation": {"heading": "Сверка", **reconciliation},
         }
+        _attach_resolution_methods(session, corpus_id, snapshot_id, payload)
         if provenance == PROVENANCE_SELF:
             payload["items"] = track_a.get("items") or []
             payload["provenance"] = provenance
@@ -1144,8 +1346,21 @@ def read_narrative_portrait(
     try:
         _require_snapshot(session, corpus_id, snapshot_id)
         _require_participant(session, corpus_id, participant_id)
+        settings = session.scalar(
+            select(PersonProfileSettings).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.participant_id == participant_id,
+            )
+        )
+        llm_adapter = None
+        if settings is not None and settings.local_portrait_llm:
+            llm_adapter = portrait_loopback_adapter()
         return synthesize_narrative_portrait(
-            session, corpus_id, snapshot_id, participant_id
+            session,
+            corpus_id,
+            snapshot_id,
+            participant_id,
+            llm_adapter=llm_adapter,
         )
     except Exception as error:
         _map_error(error)
