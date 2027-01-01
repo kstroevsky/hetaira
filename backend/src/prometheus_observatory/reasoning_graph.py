@@ -4,10 +4,12 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, insert, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -27,6 +29,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     Annotation,
+    Conversation,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -36,6 +39,7 @@ from .models import (
     PropositionMention,
     PropositionRelation,
     ResponseRelation,
+    SnapshotMessageRevision,
     Span,
     Utterance,
     new_id,
@@ -53,6 +57,10 @@ QUOTED_TEXT = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"]*\"|'[^']*'", re.DOTA
 CLAUSE_BOUNDARY = re.compile(r"[;:\n—]")
 ARGUMENT_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 TARGET_DEICTICS = {"это", "этот", "эта", "эти", "так", "this", "that", "it"}
+STREAM_BATCH = 250
+INSERT_BATCH = 1000
+NLI_BATCH = 32
+
 ARGUMENT_STOPWORDS = {
     "а",
     "и",
@@ -77,6 +85,44 @@ ARGUMENT_STOPWORDS = {
     "we",
     *TARGET_DEICTICS,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _PropositionRef:
+    id: str
+    normalized_text: str
+
+
+@dataclass(frozen=True, slots=True)
+class _AnnotationRef:
+    evidence: list[dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class _MessageRef:
+    id: str
+    conversation_id: str
+    external_id: str
+    reply_to_external_id: str | None
+
+
+def _chunks(values: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+def _bulk_insert(session: Session, model: type[Any], rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped = datetime.now(UTC)
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped)
+        prepared.append(item)
+    for chunk in _chunks(prepared, INSERT_BATCH):
+        session.execute(insert(model), list(chunk))
 
 
 class ReasoningGraphService:
@@ -193,9 +239,11 @@ class ReasoningGraphService:
             )
         self.session.commit()
         try:
-            propositions = self._propositions(foundation.id)
+            propositions = self._propositions(foundation.id, snapshot.id, corpus_id)
             self._components(run, propositions)
-            pairs = self._candidate_pairs(conversation.id, propositions)
+            pairs = self._candidate_pairs(
+                conversation.id, propositions, snapshot.id, corpus_id
+            )
             self._argument_relations(run, pairs)
             try:
                 self._nli(run, corpus_id, pairs)
@@ -366,29 +414,59 @@ class ReasoningGraphService:
             ),
         }
 
-    def _propositions(self, foundation_run_id: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "proposition": proposition,
-                "annotation": annotation,
-                "span": span,
-                "message_id": revision.message_id,
-                "text": proposition.normalized_text,
-            }
-            for proposition, annotation, span, utterance, revision in self.session.execute(
-                select(PropositionMention, Annotation, Span, Utterance, MessageRevision)
-                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
-                .join(Span, Span.id == PropositionMention.span_id)
-                .join(Utterance, Utterance.id == PropositionMention.utterance_id)
-                .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(MessageRevision.message_id, Span.start_codepoint)
+    def _propositions(
+        self, foundation_run_id: str, snapshot_id: str, corpus_id: str
+    ) -> list[dict[str, Any]]:
+        statement = (
+            select(
+                PropositionMention.id,
+                PropositionMention.normalized_text,
+                Annotation.evidence,
+                MessageRevision.message_id,
             )
-        ]
+            .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+            .join(Span, Span.id == PropositionMention.span_id)
+            .join(Utterance, Utterance.id == PropositionMention.utterance_id)
+            .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    SnapshotMessageRevision.message_id == MessageRevision.message_id,
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                ),
+            )
+            .join(Message, Message.id == MessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Annotation.run_id == foundation_run_id,
+                Annotation.snapshot_id == snapshot_id,
+                Conversation.corpus_id == corpus_id,
+            )
+            .order_by(MessageRevision.message_id, Span.start_codepoint)
+            .execution_options(yield_per=STREAM_BATCH)
+        )
+        output: list[dict[str, Any]] = []
+        for proposition_id, normalized_text, evidence, message_id in self.session.execute(
+            statement
+        ):
+            output.append(
+                {
+                    "proposition": _PropositionRef(
+                        id=proposition_id, normalized_text=normalized_text
+                    ),
+                    "annotation": _AnnotationRef(evidence=list(evidence or [])),
+                    "message_id": message_id,
+                    "text": normalized_text,
+                }
+            )
+        return output
 
     def _components(self, run: AnalysisRun, propositions: list[dict[str, Any]]) -> None:
         task = self._tasks(run.id)["argument_components"]
         task.status = "running"
+        annotation_rows: list[dict[str, Any]] = []
+        edge_rows: list[dict[str, Any]] = []
         for index, item in enumerate(propositions, start=1):
             text = item["text"]
             component = (
@@ -399,7 +477,7 @@ class ReasoningGraphService:
                 else "CLAIM"
             )
             source = item["annotation"]
-            annotation = self._annotation(
+            annotation = self._annotation_row(
                 run,
                 item["proposition"].id,
                 "argument_component",
@@ -407,51 +485,70 @@ class ReasoningGraphService:
                 source.evidence,
                 "argument-component-rules@0.2.0",
             )
-            self.session.add(annotation)
-            self.session.flush()
-            self._derive(item["proposition"].id, annotation.id, run.id, "CLASSIFIES_COMPONENT")
+            annotation_rows.append(annotation)
+            edge_rows.append(
+                {
+                    "id": new_id(),
+                    "source_type": "proposition",
+                    "source_id": item["proposition"].id,
+                    "target_type": "annotation",
+                    "target_id": annotation["id"],
+                    "relation": "CLASSIFIES_COMPONENT",
+                    "run_id": run.id,
+                }
+            )
             task.progress = index / len(propositions) if propositions else 1
+            if len(annotation_rows) >= INSERT_BATCH:
+                _bulk_insert(self.session, Annotation, annotation_rows)
+                _bulk_insert(self.session, DerivationEdge, edge_rows)
+                annotation_rows = []
+                edge_rows = []
+        _bulk_insert(self.session, Annotation, annotation_rows)
+        _bulk_insert(self.session, DerivationEdge, edge_rows)
         task.status = "completed"
         task.progress = 1
         self.session.commit()
 
     def _candidate_pairs(
-        self, conversation_run_id: str, propositions: list[dict[str, Any]]
+        self,
+        conversation_run_id: str,
+        propositions: list[dict[str, Any]],
+        snapshot_id: str,
+        corpus_id: str,
     ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
         by_message: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for proposition in propositions:
             by_message[proposition["message_id"]].append(proposition)
-        source_messages = {
-            message.id: message
-            for message in self.session.scalars(select(Message).where(Message.id.in_(by_message)))
-        }
+        source_messages = self._message_refs(list(by_message), snapshot_id, corpus_id)
         message_pairs: set[tuple[str, str]] = set()
-        for relation in self.session.scalars(
-            select(ResponseRelation).where(
+        relations = self.session.execute(
+            select(
+                ResponseRelation.source_message_id,
+                ResponseRelation.target_message_id,
+            )
+            .where(
                 ResponseRelation.run_id == conversation_run_id,
                 ResponseRelation.scoring_method == LEXICAL_METHOD,
                 ResponseRelation.rank == 1,
                 ResponseRelation.confidence >= 0.15,
             )
-        ):
-            source = source_messages.get(relation.source_message_id)
-            if source is not None and source.reply_to_external_id is None:
-                message_pairs.add((relation.source_message_id, relation.target_message_id))
-        self._run(conversation_run_id, expected_type="conversation-graph")
-        sources = list(
-            self.session.scalars(
-                select(Message).where(
-                    Message.id.in_(by_message), Message.reply_to_external_id.is_not(None)
-                )
-            )
+            .execution_options(yield_per=STREAM_BATCH)
         )
-        for source in sources:
-            target = self.session.scalar(
-                select(Message).where(
-                    Message.conversation_id == source.conversation_id,
-                    Message.external_id == source.reply_to_external_id,
-                )
-            )
+        for source_message_id, target_message_id in relations:
+            source = source_messages.get(source_message_id)
+            if source is not None and source.reply_to_external_id is None:
+                message_pairs.add((source_message_id, target_message_id))
+        self._run(conversation_run_id, expected_type="conversation-graph")
+        reply_keys = [
+            (source.conversation_id, source.reply_to_external_id)
+            for source in source_messages.values()
+            if source.reply_to_external_id is not None
+        ]
+        targets = self._reply_targets(reply_keys, snapshot_id, corpus_id)
+        for source in source_messages.values():
+            if source.reply_to_external_id is None:
+                continue
+            target = targets.get((source.conversation_id, source.reply_to_external_id))
             if target and target.id in by_message:
                 message_pairs.add((source.id, target.id))
         return [
@@ -460,6 +557,90 @@ class ReasoningGraphService:
             for source in by_message.get(source_message_id, [])[:5]
             for target in by_message.get(target_message_id, [])[:5]
         ]
+
+    def _message_refs(
+        self, message_ids: list[str], snapshot_id: str, corpus_id: str
+    ) -> dict[str, _MessageRef]:
+        output: dict[str, _MessageRef] = {}
+        if not message_ids:
+            return output
+        for chunk in _chunks(message_ids, INSERT_BATCH):
+            for message_id, conversation_id, external_id, reply_to_external_id in (
+                self.session.execute(
+                    select(
+                        Message.id,
+                        Message.conversation_id,
+                        Message.external_id,
+                        Message.reply_to_external_id,
+                    )
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .join(
+                        SnapshotMessageRevision,
+                        SnapshotMessageRevision.message_id == Message.id,
+                    )
+                    .where(
+                        Message.id.in_(list(chunk)),
+                        SnapshotMessageRevision.snapshot_id == snapshot_id,
+                        Conversation.corpus_id == corpus_id,
+                    )
+                )
+            ):
+                output[message_id] = _MessageRef(
+                    id=message_id,
+                    conversation_id=conversation_id,
+                    external_id=external_id,
+                    reply_to_external_id=reply_to_external_id,
+                )
+        return output
+
+    def _reply_targets(
+        self,
+        keys: list[tuple[str, str | None]],
+        snapshot_id: str,
+        corpus_id: str,
+    ) -> dict[tuple[str, str], _MessageRef]:
+        wanted = {
+            (conversation_id, external_id)
+            for conversation_id, external_id in keys
+            if external_id
+        }
+        output: dict[tuple[str, str], _MessageRef] = {}
+        if not wanted:
+            return output
+        conversation_ids = sorted({conversation_id for conversation_id, _ in wanted})
+        external_ids = sorted({external_id for _, external_id in wanted})
+        for conversation_chunk in _chunks(conversation_ids, INSERT_BATCH):
+            for external_chunk in _chunks(external_ids, INSERT_BATCH):
+                for message_id, conversation_id, external_id, reply_to_external_id in (
+                    self.session.execute(
+                        select(
+                            Message.id,
+                            Message.conversation_id,
+                            Message.external_id,
+                            Message.reply_to_external_id,
+                        )
+                        .join(Conversation, Conversation.id == Message.conversation_id)
+                        .join(
+                            SnapshotMessageRevision,
+                            SnapshotMessageRevision.message_id == Message.id,
+                        )
+                        .where(
+                            Message.conversation_id.in_(list(conversation_chunk)),
+                            Message.external_id.in_(list(external_chunk)),
+                            SnapshotMessageRevision.snapshot_id == snapshot_id,
+                            Conversation.corpus_id == corpus_id,
+                        )
+                    )
+                ):
+                    key = (conversation_id, external_id)
+                    if key in wanted:
+                        output[key] = _MessageRef(
+                            id=message_id,
+                            conversation_id=conversation_id,
+                            external_id=external_id,
+                            reply_to_external_id=reply_to_external_id,
+                        )
+        return output
 
     def _argument_relations(
         self, run: AnalysisRun, pairs: list[tuple[dict[str, Any], dict[str, Any]]]
@@ -484,10 +665,14 @@ class ReasoningGraphService:
             for source, target in pairs
             for item in (source, target)
         }
-        message_by_id = {
-            message.id: message
-            for message in self.session.scalars(select(Message).where(Message.id.in_(message_ids)))
-        }
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        message_by_id = self._message_refs(
+            list(message_ids), run.snapshot_id, snapshot.corpus_id
+        )
+        annotation_rows: list[dict[str, Any]] = []
+        relation_rows: list[dict[str, Any]] = []
         for index, (source, target) in enumerate(pairs, start=1):
             message_pair = (source["message_id"], target["message_id"])
             discourse_types = discourse.get(message_pair, set())
@@ -510,7 +695,7 @@ class ReasoningGraphService:
                 ambiguous_endpoints,
                 source_native=source_native,
             )
-            candidate = self._annotation(
+            candidate = self._annotation_row(
                 run,
                 source["proposition"].id,
                 "argument_relation_candidate",
@@ -539,9 +724,9 @@ class ReasoningGraphService:
                 source["annotation"].evidence + target["annotation"].evidence,
                 "argument-pair-candidates@0.4.0",
             )
-            self.session.add(candidate)
+            annotation_rows.append(candidate)
             if relation_type:
-                annotation = self._annotation(
+                annotation = self._annotation_row(
                     run,
                     source["proposition"].id,
                     "argument_relation",
@@ -554,23 +739,29 @@ class ReasoningGraphService:
                     source["annotation"].evidence + target["annotation"].evidence,
                     "argument-relation-rules@0.4.0",
                 )
-                self.session.add(annotation)
-                self.session.flush()
-                self.session.add(
-                    PropositionRelation(
-                        id=new_id(),
-                        snapshot_id=run.snapshot_id,
-                        run_id=run.id,
-                        source_proposition_id=source["proposition"].id,
-                        target_proposition_id=target["proposition"].id,
-                        relation_type=relation_type,
-                        annotation_id=annotation.id,
-                        confidence=None,
-                        scoring_method="argument-relation-rules@0.4.0",
-                        status="provisional",
-                    )
+                annotation_rows.append(annotation)
+                relation_rows.append(
+                    {
+                        "id": new_id(),
+                        "snapshot_id": run.snapshot_id,
+                        "run_id": run.id,
+                        "source_proposition_id": source["proposition"].id,
+                        "target_proposition_id": target["proposition"].id,
+                        "relation_type": relation_type,
+                        "annotation_id": annotation["id"],
+                        "confidence": None,
+                        "scoring_method": "argument-relation-rules@0.4.0",
+                        "status": "provisional",
+                    }
                 )
             task.progress = index / len(pairs) if pairs else 1
+            if len(annotation_rows) >= INSERT_BATCH:
+                _bulk_insert(self.session, Annotation, annotation_rows)
+                _bulk_insert(self.session, PropositionRelation, relation_rows)
+                annotation_rows = []
+                relation_rows = []
+        _bulk_insert(self.session, Annotation, annotation_rows)
+        _bulk_insert(self.session, PropositionRelation, relation_rows)
         task.status = "completed"
         task.progress = 1
         self.session.commit()
@@ -708,8 +899,8 @@ class ReasoningGraphService:
         registry.register("nli_proposition_pairs", minimum_context=1024)
         router = ModelRouter(self.session, registry)
         task.status = "running"
-        for start in range(0, len(pairs), 32):
-            batch = pairs[start : start + 32]
+        for start in range(0, len(pairs), NLI_BATCH):
+            batch = pairs[start : start + NLI_BATCH]
             pair_payloads = [
                 {
                     "pair_id": f"{source['proposition'].id}:{target['proposition'].id}",
@@ -733,8 +924,10 @@ class ReasoningGraphService:
                 policy=ModelPolicy(privacy_policy=PrivacyPolicy.LOCAL_ONLY, max_cost=0),
                 reason="local NLI challenger over proposition pairs",
             )
+            annotation_rows: list[dict[str, Any]] = []
+            relation_rows: list[dict[str, Any]] = []
             for (source, target), classification in zip(batch, result.classifications, strict=True):
-                annotation = self._annotation(
+                annotation = self._annotation_row(
                     run,
                     source["proposition"].id,
                     "nli_relation",
@@ -750,29 +943,33 @@ class ReasoningGraphService:
                     model=adapter.model,
                     model_revision=adapter.model_revision,
                 )
-                self.session.add(annotation)
-                self.session.flush()
-                self.session.add(
-                    PropositionRelation(
-                        id=new_id(),
-                        snapshot_id=run.snapshot_id,
-                        run_id=run.id,
-                        source_proposition_id=source["proposition"].id,
-                        target_proposition_id=target["proposition"].id,
-                        relation_type=f"NLI_{classification['label']}",
-                        annotation_id=annotation.id,
-                        confidence=float(classification["scores"][classification["label"]]),
-                        scoring_method="local-nli-challenger",
-                        status="provisional",
-                    )
+                annotation_rows.append(annotation)
+                relation_rows.append(
+                    {
+                        "id": new_id(),
+                        "snapshot_id": run.snapshot_id,
+                        "run_id": run.id,
+                        "source_proposition_id": source["proposition"].id,
+                        "target_proposition_id": target["proposition"].id,
+                        "relation_type": f"NLI_{classification['label']}",
+                        "annotation_id": annotation["id"],
+                        "confidence": float(classification["scores"][classification["label"]]),
+                        "scoring_method": "local-nli-challenger",
+                        "status": "provisional",
+                    }
                 )
-            task.checkpoint = {"processed_pairs": min(start + 32, len(pairs)), "total": len(pairs)}
-            task.progress = min(start + 32, len(pairs)) / len(pairs) if pairs else 1
+            _bulk_insert(self.session, Annotation, annotation_rows)
+            _bulk_insert(self.session, PropositionRelation, relation_rows)
+            task.checkpoint = {
+                "processed_pairs": min(start + NLI_BATCH, len(pairs)),
+                "total": len(pairs),
+            }
+            task.progress = min(start + NLI_BATCH, len(pairs)) / len(pairs) if pairs else 1
             self.session.commit()
         task.status = "completed"
         task.progress = 1
 
-    def _annotation(
+    def _annotation_row(
         self,
         run: AnalysisRun,
         object_id: str,
@@ -783,21 +980,21 @@ class ReasoningGraphService:
         *,
         model: str = "rules-ru-v1",
         model_revision: str | None = None,
-    ) -> Annotation:
-        return Annotation(
-            id=new_id(),
-            snapshot_id=run.snapshot_id,
-            run_id=run.id,
-            object_type="proposition",
-            object_id=object_id,
-            kind=kind,
-            value=value,
-            evidence=evidence,
-            status="provisional",
-            raw_confidence=None,
-            calibrated_confidence=None,
-            alternatives=[],
-            provenance={
+    ) -> dict[str, Any]:
+        return {
+            "id": new_id(),
+            "snapshot_id": run.snapshot_id,
+            "run_id": run.id,
+            "object_type": "proposition",
+            "object_id": object_id,
+            "kind": kind,
+            "value": value,
+            "evidence": evidence,
+            "status": "provisional",
+            "raw_confidence": None,
+            "calibrated_confidence": None,
+            "alternatives": [],
+            "provenance": {
                 "corpus_snapshot_id": run.snapshot_id,
                 "ontology_version": self.settings.ontology_version,
                 "codebook_version": run.configuration["codebook_release"],
@@ -810,20 +1007,7 @@ class ReasoningGraphService:
                 "analysis_run_id": run.id,
                 "created_at": datetime.now(UTC).isoformat(),
             },
-        )
-
-    def _derive(self, proposition_id: str, annotation_id: str, run_id: str, relation: str) -> None:
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="proposition",
-                source_id=proposition_id,
-                target_type="annotation",
-                target_id=annotation_id,
-                relation=relation,
-                run_id=run_id,
-            )
-        )
+        }
 
     def _latest_snapshot(self, corpus_id: str) -> CorpusSnapshot:
         snapshot = self.session.scalar(

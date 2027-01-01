@@ -31,6 +31,7 @@ from prometheus_observatory.models import (
     ParticipantIdentity,
     SnapshotMessageObservation,
     SnapshotMessageReactor,
+    SnapshotReactionEvent,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.reactions import extract_reactors
@@ -240,6 +241,24 @@ def test_an_import_stores_who_reacted(db_session: Session, corpus: Corpus, tmp_p
     assert known["user2"].participant_id == owner
     assert known["user77"].participant_id is None  # never wrote a message
     assert known["user2"].source == "json_recent"
+    assert known["user2"].corpus_id == corpus.id
+    assert known["user2"].revision_id
+    assert known["user2"].names_listed == 2
+    assert known["user2"].names_total == 4
+    assert known["user2"].may_be_withdrawn is False
+    events = {
+        (row.message_id, row.reaction_key): row
+        for row in db_session.scalars(select(SnapshotReactionEvent))
+    }
+    like_event = next(
+        row for row in events.values() if row.reaction_key == "👍" and row.names_listed == 2
+    )
+    assert like_event.corpus_id == corpus.id
+    assert like_event.names_total == 4
+    assert like_event.grounding_bits == 0
+    assert like_event.time_slice == "all"
+    unnamed = [row for row in events.values() if row.names_listed == 0]
+    assert unnamed and unnamed[0].names_total == 1
     assert done.reactions.model_dump() == {
         "total": 6,
         "named": 3,
@@ -277,15 +296,77 @@ def test_a_message_missing_from_a_later_import_keeps_its_people(
     assert rows(db_session, done.snapshot_id) == [("1", "👍", "user2"), ("2", "👍", "user3")]
 
 
+def _observation_counts(session: Session, snapshot_id: str) -> dict[tuple[str, str], int]:
+    counts: dict[tuple[str, str], int] = {}
+    for external_id, reactions in session.execute(
+        select(Message.external_id, SnapshotMessageObservation.reactions)
+        .join(Message, Message.id == SnapshotMessageObservation.message_id)
+        .where(SnapshotMessageObservation.snapshot_id == snapshot_id)
+        .order_by(Message.external_id)
+    ):
+        for item in reactions or []:
+            key = item.get("emoji") if isinstance(item, dict) else None
+            if key:
+                counts[(str(external_id), str(key))] = int(item.get("count") or 0)
+    return counts
+
+
+def _event_counts(
+    session: Session, snapshot_id: str
+) -> dict[tuple[str, str], tuple[int, int]]:
+    return {
+        (str(external_id), str(reaction_key)): (int(names_listed), int(names_total))
+        for external_id, reaction_key, names_listed, names_total in session.execute(
+            select(
+                Message.external_id,
+                SnapshotReactionEvent.reaction_key,
+                SnapshotReactionEvent.names_listed,
+                SnapshotReactionEvent.names_total,
+            )
+            .join(Message, Message.id == SnapshotReactionEvent.message_id)
+            .where(SnapshotReactionEvent.snapshot_id == snapshot_id)
+            .order_by(Message.external_id, SnapshotReactionEvent.reaction_key)
+        )
+    }
+
+
 def test_a_date_slice_takes_the_people_and_a_deleted_archive_leaves_none(
     db_session: Session, corpus: Corpus, tmp_path: Path
 ) -> None:
-    done = load(db_session, corpus, export(tmp_path / "a.json", {1: [like(2, 2, 77)], 2: []}))
+    done = load(
+        db_session,
+        corpus,
+        export(
+            tmp_path / "a.json",
+            {1: [like(4, 2, 77), like(2, emoji="🔥")], 2: [like(3)]},
+        ),
+    )
     slices = CorpusSliceService(db_session)
     piece = slices.create_date_slice(
         corpus.id, date_from="2026-01-05", date_to_exclusive="2026-01-06", name="Срез"
     )
     assert rows(db_session, piece["snapshot_id"]) == rows(db_session, done.snapshot_id)
+    source_counts = _observation_counts(db_session, done.snapshot_id)
+    slice_counts = _observation_counts(db_session, piece["snapshot_id"])
+    assert source_counts == {("1", "👍"): 4, ("1", "🔥"): 2, ("2", "👍"): 3}
+    assert slice_counts == source_counts
+    slice_reactors = list(
+        db_session.scalars(
+            select(SnapshotMessageReactor).where(
+                SnapshotMessageReactor.snapshot_id == piece["snapshot_id"]
+            )
+        )
+    )
+    assert slice_reactors
+    assert {row.names_listed for row in slice_reactors} == {2}
+    assert {row.names_total for row in slice_reactors} == {4}
+    expected_events = {
+        ("1", "👍"): (2, 4),
+        ("1", "🔥"): (0, 2),
+        ("2", "👍"): (0, 3),
+    }
+    assert _event_counts(db_session, done.snapshot_id) == expected_events
+    assert _event_counts(db_session, piece["snapshot_id"]) == expected_events
     owners = db_session.scalars(
         select(ParticipantIdentity.corpus_id)
         .join(
@@ -294,13 +375,15 @@ def test_a_date_slice_takes_the_people_and_a_deleted_archive_leaves_none(
         )
         .where(SnapshotMessageReactor.snapshot_id == piece["snapshot_id"])
     )
-    assert list(owners) == [piece["corpus_id"]]
+    assert set(owners) == {piece["corpus_id"]}
     # The rows must go by themselves, not only through the cascade of the database.
     db_session.commit()
     db_session.execute(text("PRAGMA foreign_keys=OFF"))
     for corpus_id in (piece["corpus_id"], corpus.id):
         slices.delete_corpus(corpus_id, confirm=True)
     assert db_session.scalar(select(func.count()).select_from(SnapshotMessageReactor)) == 0
+    assert db_session.scalar(select(func.count()).select_from(SnapshotReactionEvent)) == 0
+    assert db_session.scalar(select(func.count()).select_from(SnapshotMessageObservation)) == 0
 
 
 # A person who must go
@@ -317,6 +400,8 @@ def test_an_excluded_person_leaves_all_reactions_at_once(
     people = ExcludedPeopleService(db_session)
     people.add(external_id="user2")
     assert rows(db_session, done.snapshot_id) == [("1", "👍", "user3"), ("1", "👍", "user77")]
+    remaining = list(db_session.scalars(select(SnapshotMessageReactor)))
+    assert {row.names_listed for row in remaining} == {2}
 
     only_reacted = people.add(external_id="user77")["stored"][0]
     assert rows(db_session, done.snapshot_id) == [("1", "👍", "user3")]

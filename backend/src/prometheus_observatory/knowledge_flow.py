@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
@@ -51,6 +51,7 @@ from .models import (
     SnapshotMessageRevision,
     SourceCompletenessProfile,
     new_id,
+    now_utc,
 )
 from .ontology import MeasurementSourceIdentity
 from .opportunities import OpportunityService
@@ -74,6 +75,8 @@ EXPOSURE_LEVELS = {"OBSERVED", "LIKELY", "POTENTIAL", "UNKNOWN"}
 REVIEW_STATES = {"PROVISIONAL", "CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"}
 SUBJECT_SCOPES = {"CONCEPT_MENTION", "PROPOSITION_MENTION"}
 ACCEPTED_IDENTITY_LEVELS = {"EXACT_IDENTITY", "REVIEWED_SEMANTIC_IDENTITY"}
+SCAN_BATCH = 1000
+INSERT_BATCH = 1000
 
 
 def _canonical_hash(value: Any) -> str:
@@ -86,6 +89,24 @@ def _canonical_hash(value: Any) -> str:
             default=str,
         ).encode("utf-8")
     ).hexdigest()
+
+
+def _fetch_scalar_rows(
+    session: Session, statement: Any, *, batch_size: int = SCAN_BATCH
+) -> list[Any]:
+    result = session.execute(statement.execution_options(yield_per=batch_size))
+    rows: list[Any] = []
+    while True:
+        chunk = result.fetchmany(batch_size)
+        if not chunk:
+            break
+        rows.extend(chunk)
+    return rows
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    for start in range(0, len(rows), INSERT_BATCH):
+        session.execute(insert(model), rows[start : start + INSERT_BATCH])
 
 
 class KnowledgeFlowService:
@@ -373,7 +394,7 @@ class KnowledgeFlowService:
                     "INTRODUCED must be the first observed mention in the selected window"
                 )
             event_alternatives = self._origin_alternatives(
-                run, source["message"], event_alternatives
+                run, source["message"].conversation_id, event_alternatives
             )
             event_uncertainty.setdefault("origin_scope", "FIRST_OBSERVED_IN_SELECTED_WINDOW")
             event_uncertainty.setdefault("global_intellectual_origin", "NOT_ESTABLISHED")
@@ -626,10 +647,26 @@ class KnowledgeFlowService:
     ) -> int:
         created = 0
         observed_at = datetime.now(UTC)
+        pending_rows: list[dict[str, Any]] = []
         accepted_by_scope = (
             ("CONCEPT_MENTION", self._accepted_concept_mentions(identity_payload)),
             ("PROPOSITION_MENTION", self._accepted_proposition_mentions(identity_payload)),
         )
+        revision_ids = [
+            mention["revision_id"]
+            for _scope, mentions in accepted_by_scope
+            for mention in mentions
+        ]
+        source_by_revision = self._source_contexts(revision_ids, segmentation.id)
+        participant_index = {
+            source["sender_id"]: source["sender_id"]
+            for source in source_by_revision.values()
+            if source["sender_id"] is not None
+        }
+        conversation_index = {
+            source["conversation_id"]: source["conversation_id"]
+            for source in source_by_revision.values()
+        }
         for subject_scope, mentions in accepted_by_scope:
             groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for mention in mentions:
@@ -646,14 +683,14 @@ class KnowledgeFlowService:
                 if not group:
                     continue
                 first = group[0]
-                first_source = self._source_context(first["revision_id"], segmentation.id)
+                first_source = source_by_revision[first["revision_id"]]
                 introduction = self._deterministic_event(
                     run,
                     event_type="INTRODUCED",
                     subject_scope=subject_scope,
                     mention=first,
                     source=first_source,
-                    actor_id=first_source["message"].sender_id,
+                    actor_id=first_source["sender_id"],
                     observed_at=observed_at,
                     exposure_level="UNKNOWN",
                     exposure_basis={
@@ -666,25 +703,25 @@ class KnowledgeFlowService:
                     },
                     alternatives=self._origin_alternatives(
                         run,
-                        first_source["message"],
+                        conversation_index[first_source["conversation_id"]],
                         [
                             {"kind": "INDEPENDENT_REINVENTION", "status": "POSSIBLE"},
                             {"kind": "UNOBSERVED_EXTERNAL_SOURCE", "status": "POSSIBLE"},
                         ],
                     ),
                 )
-                self.session.add(introduction)
+                pending_rows.append(introduction)
                 created += 1
                 prior_sources = [first_source]
                 for mention in group[1:]:
-                    source = self._source_context(mention["revision_id"], segmentation.id)
+                    source = source_by_revision[mention["revision_id"]]
                     event = self._deterministic_event(
                         run,
                         event_type="REUSED",
                         subject_scope=subject_scope,
                         mention=mention,
                         source=source,
-                        actor_id=source["message"].sender_id,
+                        actor_id=source["sender_id"],
                         observed_at=observed_at,
                         exposure_level="UNKNOWN",
                         exposure_basis={
@@ -699,9 +736,13 @@ class KnowledgeFlowService:
                             *[
                                 {
                                     "kind": "POSSIBLE_PRIOR_SOURCE",
-                                    "participant_id": prior_source["message"].sender_id,
-                                    "message_id": prior_source["message"].id,
-                                    "revision_id": prior_source["revision"].id,
+                                    "participant_id": (
+                                        participant_index.get(prior_source["sender_id"])
+                                        if prior_source["sender_id"] is not None
+                                        else None
+                                    ),
+                                    "message_id": prior_source["message_id"],
+                                    "revision_id": prior_source["revision_id"],
                                 }
                                 for prior_source in prior_sources
                             ],
@@ -709,9 +750,11 @@ class KnowledgeFlowService:
                             {"kind": "UNOBSERVED_EXTERNAL_SOURCE", "status": "POSSIBLE"},
                         ],
                     )
-                    self.session.add(event)
+                    pending_rows.append(event)
                     created += 1
                     prior_sources.append(source)
+        if pending_rows:
+            _core_insert(self.session, KnowledgeEvent, pending_rows)
         self.session.flush()
         return created
 
@@ -729,7 +772,7 @@ class KnowledgeFlowService:
         exposure_basis: dict[str, Any],
         uncertainty: dict[str, Any],
         alternatives: list[dict[str, Any]],
-    ) -> KnowledgeEvent:
+    ) -> dict[str, Any]:
         payload = {
             "corpus_id": self._corpus_id(run.snapshot_id),
             "snapshot_id": run.snapshot_id,
@@ -743,12 +786,12 @@ class KnowledgeFlowService:
             "actor_id": actor_id,
             "source_participant_id": None,
             "recipient_id": None,
-            "source_message_id": source["message"].id,
-            "source_revision_id": source["revision"].id,
+            "source_message_id": source["message_id"],
+            "source_revision_id": source["revision_id"],
             "source_start_codepoint": mention["start_codepoint"],
             "source_end_codepoint": mention["end_codepoint"],
             "decision_outcome_object_id": None,
-            "event_at": source["message"].resolved_timestamp,
+            "event_at": source["resolved_timestamp"],
             "observed_at": observed_at,
             "exposure_level": exposure_level,
             "exposure_basis": exposure_basis,
@@ -762,15 +805,20 @@ class KnowledgeFlowService:
             "evidence": [
                 {
                     "kind": "EXACT_SOURCE_SPAN",
-                    "message_id": source["message"].id,
-                    "revision_id": source["revision"].id,
+                    "message_id": source["message_id"],
+                    "revision_id": source["revision_id"],
                     "start_codepoint": mention["start_codepoint"],
                     "end_codepoint": mention["end_codepoint"],
                 }
             ],
             "alternatives": alternatives,
         }
-        return KnowledgeEvent(id=new_id(), content_hash=_canonical_hash(payload), **payload)
+        return {
+            "id": new_id(),
+            "content_hash": _canonical_hash(payload),
+            "created_at": now_utc(),
+            **payload,
+        }
 
     def _accepted_concept_mentions(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         cluster_by_mention: dict[str, dict[str, Any]] = {}
@@ -794,12 +842,30 @@ class KnowledgeFlowService:
                     "exact_identity_key": member.get("exact_identity_key"),
                     "membership_basis": member.get("membership_basis"),
                 }
+        accepted_mentions = [
+            mention
+            for mention in payload.get("concept_mentions", [])
+            if cluster_by_mention.get(mention["id"]) is not None
+        ]
+        message_ids = {mention["message_id"] for mention in accepted_mentions}
+        messages = {
+            row.id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    Message.id,
+                    Message.resolved_timestamp,
+                    Message.conversation_id,
+                    Message.sender_id,
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(Message.id.in_(message_ids or {""})),
+            )
+        } if message_ids else {}
         rows: list[dict[str, Any]] = []
-        for mention in payload.get("concept_mentions", []):
-            reference = cluster_by_mention.get(mention["id"])
-            if reference is None:
-                continue
-            message = self.session.get(Message, mention["message_id"])
+        for mention in accepted_mentions:
+            reference = cluster_by_mention[mention["id"]]
+            message = messages.get(mention["message_id"])
             if message is None:
                 continue
             rows.append(
@@ -864,22 +930,35 @@ class KnowledgeFlowService:
             for conversation_id, (_profile, window) in observation_artifacts.items()
         }
         introductions = self._introduction_anchors(run, events)
-        memberships = list(
-            self.session.execute(
-                select(SegmentationMembership, Message)
-                .join(Message, Message.id == SegmentationMembership.message_id)
-                .where(
-                    SegmentationMembership.segmentation_run_id
-                    == run.configuration["segmentation_run_id"]
-                )
-                .order_by(Message.resolved_timestamp, Message.id)
+        memberships = _fetch_scalar_rows(
+            self.session,
+            select(
+                SegmentationMembership.episode_id,
+                SegmentationMembership.message_id,
+                SegmentationMembership.revision_id,
+                Message.sender_id,
+                Message.resolved_timestamp,
+                Message.conversation_id,
             )
+            .join(Message, Message.id == SegmentationMembership.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
+            )
+            .where(
+                SegmentationMembership.segmentation_run_id
+                == run.configuration["segmentation_run_id"],
+                Conversation.corpus_id == snapshot.corpus_id,
+                SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+            )
+            .order_by(Message.resolved_timestamp, Message.id),
         )
-        by_episode: dict[str, list[tuple[SegmentationMembership, Message]]] = defaultdict(list)
-        by_message_membership: dict[str, SegmentationMembership] = {}
-        for membership, message in memberships:
-            by_episode[membership.episode_id].append((membership, message))
-            by_message_membership[message.id] = membership
+        by_episode: dict[str, list[Any]] = defaultdict(list)
+        by_message_membership: dict[str, Any] = {}
+        for membership in memberships:
+            by_episode[membership.episode_id].append(membership)
+            by_message_membership[membership.message_id] = membership
 
         src_smr = aliased(SnapshotMessageRevision)
         tgt_smr = aliased(SnapshotMessageRevision)
@@ -888,44 +967,46 @@ class KnowledgeFlowService:
         src_conv = aliased(Conversation)
         tgt_conv = aliased(Conversation)
 
-        risk_rows = list(
-            self.session.scalars(
-                select(RiskSet).where(
-                    RiskSet.opportunity_set_id == run.configuration["opportunity_set_id"]
-                )
-            )
+        risk_rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                RiskSet.event_message_id,
+                RiskSet.eligible_receiver_ids,
+            ).where(RiskSet.opportunity_set_id == run.configuration["opportunity_set_id"]),
         )
         risk_by_message = {row.event_message_id: row for row in risk_rows}
-        reply_rows = list(
-            self.session.execute(
-                select(ResponseRelation, src_msg, tgt_msg)
-                .join(src_msg, src_msg.id == ResponseRelation.source_message_id)
-                .join(tgt_msg, tgt_msg.id == ResponseRelation.target_message_id)
-                .join(src_conv, src_conv.id == src_msg.conversation_id)
-                .join(tgt_conv, tgt_conv.id == tgt_msg.conversation_id)
-                .join(src_smr, src_smr.message_id == src_msg.id)
-                .join(tgt_smr, tgt_smr.message_id == tgt_msg.id)
-                .where(
-                    ResponseRelation.explicit.is_(True),
-                    ResponseRelation.relation_type == "REPLIES_TO",
-                    ResponseRelation.run_id.is_(None),
-                    ResponseRelation.snapshot_id.is_(None),
-                    src_smr.snapshot_id == run.snapshot_id,
-                    tgt_smr.snapshot_id == run.snapshot_id,
-                    src_conv.corpus_id == snapshot.corpus_id,
-                    tgt_conv.corpus_id == snapshot.corpus_id,
-                    src_msg.conversation_id == tgt_msg.conversation_id,
-                )
-                .order_by(src_msg.resolved_timestamp, ResponseRelation.id)
+        reply_rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                ResponseRelation.id.label("relation_id"),
+                ResponseRelation.target_message_id,
+                src_msg.id.label("reply_id"),
+                src_msg.sender_id.label("reply_sender_id"),
+                src_msg.resolved_timestamp.label("reply_resolved_timestamp"),
+                tgt_msg.conversation_id.label("target_conversation_id"),
             )
-        )
-        replies_by_target: dict[str, list[tuple[ResponseRelation, Message, Message]]] = (
-            defaultdict(list)
-        )
-        for relation, reply_message, target_message in reply_rows:
-            replies_by_target[relation.target_message_id].append(
-                (relation, reply_message, target_message)
+            .join(src_msg, src_msg.id == ResponseRelation.source_message_id)
+            .join(tgt_msg, tgt_msg.id == ResponseRelation.target_message_id)
+            .join(src_conv, src_conv.id == src_msg.conversation_id)
+            .join(tgt_conv, tgt_conv.id == tgt_msg.conversation_id)
+            .join(src_smr, src_smr.message_id == src_msg.id)
+            .join(tgt_smr, tgt_smr.message_id == tgt_msg.id)
+            .where(
+                ResponseRelation.explicit.is_(True),
+                ResponseRelation.relation_type == "REPLIES_TO",
+                ResponseRelation.run_id.is_(None),
+                ResponseRelation.snapshot_id.is_(None),
+                src_smr.snapshot_id == run.snapshot_id,
+                tgt_smr.snapshot_id == run.snapshot_id,
+                src_conv.corpus_id == snapshot.corpus_id,
+                tgt_conv.corpus_id == snapshot.corpus_id,
+                src_msg.conversation_id == tgt_msg.conversation_id,
             )
+            .order_by(src_msg.resolved_timestamp, ResponseRelation.id),
+        )
+        replies_by_target: dict[str, list[Any]] = defaultdict(list)
+        for reply_row in reply_rows:
+            replies_by_target[reply_row.target_message_id].append(reply_row)
 
         evidence_rows: list[dict[str, Any]] = []
         for introduction in introductions:
@@ -944,10 +1025,10 @@ class KnowledgeFlowService:
             source_time = self._aware(introduction.event_at)
             source_actor = introduction.actor_id
             participant_activity: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
-            for _member, message in episode_rows:
+            for message in episode_rows:
                 if message.sender_id is not None:
                     participant_activity[message.sender_id].append(
-                        (message.id, self._aware(message.resolved_timestamp))
+                        (message.message_id, self._aware(message.resolved_timestamp))
                     )
 
             risk = risk_by_message.get(str(introduction.source_message_id))
@@ -997,22 +1078,20 @@ class KnowledgeFlowService:
                     }
                 )
 
-            for relation, reply, target_message in replies_by_target.get(
-                str(introduction.source_message_id), []
-            ):
+            for reply_row in replies_by_target.get(str(introduction.source_message_id), []):
                 if (
-                    reply.id not in by_message_membership
-                    or reply.sender_id is None
-                    or reply.sender_id == source_actor
+                    reply_row.reply_id not in by_message_membership
+                    or reply_row.reply_sender_id is None
+                    or reply_row.reply_sender_id == source_actor
                 ):
                     continue
-                target_window = windows.get(target_message.conversation_id)
+                target_window = windows.get(reply_row.target_conversation_id)
                 target_censor_at = (
                     self._aware(target_window.censor_at)
                     if target_window is not None and target_window.censor_at is not None
                     else None
                 )
-                reply_at = self._aware(reply.resolved_timestamp)
+                reply_at = self._aware(reply_row.reply_resolved_timestamp)
                 if reply_at < source_time or (
                     target_censor_at is not None and reply_at > target_censor_at
                 ):
@@ -1022,7 +1101,7 @@ class KnowledgeFlowService:
                         "identity_reference": introduction.identity_reference,
                         "subject_id": introduction.subject_id,
                         "source_message_id": introduction.source_message_id,
-                        "participant_id": reply.sender_id,
+                        "participant_id": reply_row.reply_sender_id,
                         "exposure_level": "OBSERVED",
                         "concept_exposure_level": "UNKNOWN",
                         "basis": "SOURCE_NATIVE_MESSAGE_INTERACTION_ONLY",
@@ -1033,8 +1112,8 @@ class KnowledgeFlowService:
                         "retrospective_proxy_uses_future_bracket": False,
                         "predictive_eligible": False,
                         "temporal_scope_basis": "SOURCE_NATIVE_REPLY_INTERACTION",
-                        "reply_message_id": reply.id,
-                        "relation_id": relation.id,
+                        "reply_message_id": reply_row.reply_id,
+                        "relation_id": reply_row.relation_id,
                     }
                 )
         return evidence_rows
@@ -1066,11 +1145,15 @@ class KnowledgeFlowService:
         for intro in introductions:
             identity_key = self._identity_key(intro.identity_reference)
             intro_at = self._aware(intro.event_at)
-            source_message = (
-                self.session.get(Message, intro.source_message_id)
-                if intro.source_message_id is not None
-                else None
-            )
+            source_message = None
+            if intro.source_message_id is not None:
+                source_rows = _fetch_scalar_rows(
+                    self.session,
+                    select(Message.id, Message.conversation_id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .where(Message.id == intro.source_message_id),
+                )
+                source_message = source_rows[0] if source_rows else None
             window = (
                 windows.get(source_message.conversation_id)
                 if source_message is not None
@@ -1516,11 +1599,11 @@ class KnowledgeFlowService:
     def _origin_alternatives(
         self,
         run: AnalysisRun,
-        message: Message,
+        conversation_id: str,
         alternatives: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         result = list(alternatives)
-        artifacts = self._pinned_observation_artifacts(run).get(message.conversation_id)
+        artifacts = self._pinned_observation_artifacts(run).get(conversation_id)
         if artifacts is None:
             result.append({"kind": "PRIOR_HISTORY", "status": "UNKNOWN"})
             return result
@@ -1570,22 +1653,73 @@ class KnowledgeFlowService:
             artifacts[conversation_id] = (profile, window)
         return artifacts
 
-    def _source_context(self, revision_id: str, segmentation_run_id: str) -> dict[str, Any]:
-        revision = self.session.get(MessageRevision, revision_id)
-        if revision is None:
-            raise LookupError("source revision not found")
-        message = self.session.get(Message, revision.message_id)
-        if message is None:
-            raise LookupError("source message not found")
-        membership = self.session.scalar(
-            select(SegmentationMembership).where(
-                SegmentationMembership.segmentation_run_id == segmentation_run_id,
-                SegmentationMembership.revision_id == revision.id,
+    def _source_contexts(
+        self, revision_ids: list[str], segmentation_run_id: str
+    ) -> dict[str, dict[str, Any]]:
+        unique_ids = list(dict.fromkeys(revision_ids))
+        if not unique_ids:
+            return {}
+        revisions = {
+            row.id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(MessageRevision.id, MessageRevision.message_id).where(
+                    MessageRevision.id.in_(unique_ids)
+                ),
             )
-        )
-        if membership is None:
-            raise ValueError("source revision is outside the pinned segmentation")
-        return {"message": message, "revision": revision, "membership": membership}
+        }
+        message_ids = {row.message_id for row in revisions.values()}
+        messages = {
+            row.id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    Message.id,
+                    Message.sender_id,
+                    Message.conversation_id,
+                    Message.resolved_timestamp,
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(Message.id.in_(message_ids or {""})),
+            )
+        } if message_ids else {}
+        memberships = {
+            row.revision_id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    SegmentationMembership.revision_id,
+                    SegmentationMembership.episode_id,
+                    SegmentationMembership.message_id,
+                ).where(
+                    SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                    SegmentationMembership.revision_id.in_(unique_ids),
+                ),
+            )
+        }
+        output: dict[str, dict[str, Any]] = {}
+        for revision_id in unique_ids:
+            revision = revisions.get(revision_id)
+            if revision is None:
+                raise LookupError("source revision not found")
+            message = messages.get(revision.message_id)
+            if message is None:
+                raise LookupError("source message not found")
+            membership = memberships.get(revision.id)
+            if membership is None:
+                raise ValueError("source revision is outside the pinned segmentation")
+            output[revision_id] = {
+                "message_id": message.id,
+                "revision_id": revision.id,
+                "sender_id": message.sender_id,
+                "conversation_id": message.conversation_id,
+                "resolved_timestamp": message.resolved_timestamp,
+                "episode_id": membership.episode_id,
+            }
+        return output
+
+    def _source_context(self, revision_id: str, segmentation_run_id: str) -> dict[str, Any]:
+        return self._source_contexts([revision_id], segmentation_run_id)[revision_id]
 
     def _proposition_span(self, proposition: PropositionMention) -> dict[str, Any]:
         from .models import Span

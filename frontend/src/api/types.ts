@@ -1870,9 +1870,16 @@ export type ExperimentalDynamicsArtifact = {
   linguistic_affect_dynamics: {
     status: string
     messages: number
-    messages_with_nonzero_signal: number
+    messages_with_nonzero_signal: number | null
     interpretation: string
     monthly_trajectory: Array<Record<string, number | string>>
+    valence?: number | null
+    arousal?: number | null
+    method?: string
+    dimensions?: unknown[]
+    legacy_label?: string
+    redirect?: string
+    reason?: string
   }
   guardrail: string
 }

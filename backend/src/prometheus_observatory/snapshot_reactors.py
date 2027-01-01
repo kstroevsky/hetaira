@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from .excluded_people import excluded_participants, list_excluded_ids
@@ -19,6 +19,7 @@ from .models import (
     SnapshotMessageObservation,
     SnapshotMessageReactor,
     SnapshotMessageRevision,
+    SnapshotReactionEvent,
 )
 from .reactions import Reactor, extract_reactors, normalize_reactions, reactions_hash
 
@@ -81,6 +82,134 @@ def _insert(session: Session, rows: list[dict[str, Any]]) -> None:
         session.execute(insert(SnapshotMessageReactor), rows[start : start + BATCH])
 
 
+def _insert_events(session: Session, rows: list[dict[str, Any]]) -> None:
+    for start in range(0, len(rows), BATCH):
+        session.execute(insert(SnapshotReactionEvent), rows[start : start + BATCH])
+
+
+def _snapshot_scope(session: Session, snapshot_id: str) -> tuple[str, dict[str, str]]:
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None:
+        raise LookupError("snapshot not found")
+    revisions = {
+        message_id: revision_id
+        for message_id, revision_id in session.execute(
+            select(
+                SnapshotMessageRevision.message_id, SnapshotMessageRevision.revision_id
+            ).where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+        )
+    }
+    return snapshot.corpus_id, revisions
+
+
+def _observation_counts(session: Session, snapshot_id: str) -> dict[tuple[str, str], int]:
+    counts: dict[tuple[str, str], int] = {}
+    for message_id, reactions in session.execute(
+        select(
+            SnapshotMessageObservation.message_id, SnapshotMessageObservation.reactions
+        ).where(SnapshotMessageObservation.snapshot_id == snapshot_id)
+    ):
+        for item in reactions or []:
+            key = item.get("emoji") if isinstance(item, dict) else None
+            if not key:
+                continue
+            counts[(message_id, str(key))] = int(item.get("count") or 0)
+    return counts
+
+
+def _listed_counts(rows: Iterable[Mapping[str, Any]]) -> Counter[tuple[str, str]]:
+    return Counter((str(row["message_id"]), str(row["reaction_key"])) for row in rows)
+
+
+def _fill_scope(
+    session: Session, snapshot_id: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    corpus_id, revisions = _snapshot_scope(session, snapshot_id)
+    listed = _listed_counts(rows)
+    totals = _observation_counts(session, snapshot_id)
+    filled: list[dict[str, Any]] = []
+    for row in rows:
+        revision_id = revisions.get(row["message_id"])
+        if revision_id is None:
+            continue
+        key = (row["message_id"], row["reaction_key"])
+        names_listed = listed[key]
+        filled.append(
+            {
+                **row,
+                "snapshot_id": snapshot_id,
+                "corpus_id": corpus_id,
+                "revision_id": revision_id,
+                "names_listed": names_listed,
+                "names_total": totals.get(key, names_listed),
+            }
+        )
+    return filled
+
+
+def sync_reaction_events(session: Session, snapshot_id: str) -> None:
+    """Replace derived event rows for one snapshot from observations and named reactors."""
+    corpus_id, revisions = _snapshot_scope(session, snapshot_id)
+    session.execute(
+        delete(SnapshotReactionEvent)
+        .where(SnapshotReactionEvent.snapshot_id == snapshot_id)
+        .execution_options(synchronize_session=False)
+    )
+    listed = Counter(
+        (message_id, reaction_key)
+        for message_id, reaction_key in session.execute(
+            select(
+                SnapshotMessageReactor.message_id, SnapshotMessageReactor.reaction_key
+            ).where(SnapshotMessageReactor.snapshot_id == snapshot_id)
+        )
+    )
+    totals = _observation_counts(session, snapshot_id)
+    keys = set(listed) | set(totals)
+    rows: list[dict[str, Any]] = []
+    for message_id, reaction_key in sorted(keys):
+        revision_id = revisions.get(message_id)
+        if revision_id is None:
+            continue
+        names_listed = listed[(message_id, reaction_key)]
+        names_total = totals.get((message_id, reaction_key), names_listed)
+        rows.append(
+            {
+                "snapshot_id": snapshot_id,
+                "message_id": message_id,
+                "reaction_key": reaction_key,
+                "corpus_id": corpus_id,
+                "revision_id": revision_id,
+                "names_listed": names_listed,
+                "names_total": names_total,
+                "grounding_bits": 0,
+                "time_slice": "all",
+            }
+        )
+    _insert_events(session, rows)
+
+
+def refresh_reactor_counts(session: Session, snapshot_id: str) -> None:
+    """Recompute names_listed / names_total after a person purge."""
+    rows = [
+        dict(row)
+        for row in session.execute(
+            select(SnapshotMessageReactor.__table__).where(
+                SnapshotMessageReactor.snapshot_id == snapshot_id
+            )
+        ).mappings()
+    ]
+    filled = _fill_scope(session, snapshot_id, rows)
+    session.execute(
+        delete(SnapshotMessageReactor)
+        .where(SnapshotMessageReactor.snapshot_id == snapshot_id)
+        .execution_options(synchronize_session=False)
+    )
+    _insert(session, filled)
+    sync_reaction_events(session, snapshot_id)
+
+
 def _rows(
     snapshot_id: str, reactors_by_message: Mapping[str, Iterable[Reactor]], people: _People
 ) -> list[dict[str, Any]]:
@@ -118,10 +247,12 @@ def write_reactors(
     source_namespace: str,
 ) -> None:
     """Store the people named in this import. The caller commits."""
-    if not reactors_by_message:
-        return
     people = _People(session, snapshot.corpus_id, platform, source_namespace)
-    _insert(session, _rows(snapshot.id, reactors_by_message, people))
+    rows = _fill_scope(
+        session, snapshot.id, _rows(snapshot.id, reactors_by_message, people)
+    )
+    _insert(session, rows)
+    sync_reaction_events(session, snapshot.id)
 
 
 def copy_reactors(
@@ -133,6 +264,7 @@ def copy_reactors(
 ) -> None:
     """Copy rows for ``messages`` (old id to new id); ``participants`` maps people the same way."""
     if not messages:
+        sync_reaction_events(session, target_snapshot_id)
         return
     excluded = list_excluded_ids(session)
     columns = SnapshotMessageReactor.__table__.columns
@@ -147,7 +279,8 @@ def copy_reactors(
         if participants is not None:
             copied["participant_id"] = participants.get(row["participant_id"] or "")
         rows.append(copied)
-    _insert(session, rows)
+    _insert(session, _fill_scope(session, target_snapshot_id, rows))
+    sync_reaction_events(session, target_snapshot_id)
 
 
 def backfill_reactors(session: Session, corpus_id: str) -> BackfillResult:
@@ -203,9 +336,10 @@ def backfill_reactors(session: Session, corpus_id: str) -> BackfillResult:
             )
             if same and message_id not in filled:
                 found[message_id] = reactors
-        rows = _rows(snapshot_id, found, people)
+        rows = _fill_scope(session, snapshot_id, _rows(snapshot_id, found, people))
         _insert(session, rows)
         written += len(rows)
+        sync_reaction_events(session, snapshot_id)
     session.commit()
     return BackfillResult(messages_with_names=len(with_names), rows=written)
 

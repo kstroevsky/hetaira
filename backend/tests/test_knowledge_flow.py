@@ -226,7 +226,7 @@ def test_reply_interaction_is_not_concept_exposure_and_reuse_can_remain_unknown(
     run = db_session.get(AnalysisRun, run_id)
 
     assert run is not None
-    assert run.configuration["resource_preflight"]["execution_class"] == "SMALL-N RESEARCH"
+    assert run.configuration["resource_preflight"]["execution_class"] == "MATRIX"
     assert any(item["event_type"] == "INTRODUCED" for item in payload["events"])
     assert any(item["event_type"] == "REUSED" for item in payload["events"])
     assert not any(item["event_type"] == "EXPOSED" for item in payload["events"])

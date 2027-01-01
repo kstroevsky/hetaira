@@ -695,6 +695,94 @@ class CachedJsonSpec:
     read_session: Session | None = None
 
 
+TONE_READ_CACHE_NAMESPACES: dict[str, str] = {
+    "tone-census": "tone-census-v1",
+    "tone-signs": "tone-signs-v1",
+    "tone-phrases": "tone-phrases-v1",
+    "tone-arcs": "tone-arcs-v1",
+    "tone-follow-ups": "tone-follow-ups-v1",
+    "tone-change": "tone-change-v1",
+    "tone-reactions": "tone-reactions-v1",
+    "tone-lsm": "tone-lsm-v1",
+    "tone-lifecycle": "tone-lifecycle-v1",
+    "tone-voices": "tone-voices-v1",
+    "tone-frames": "tone-frames-v1",
+    "tone-chills": "tone-chills-v1",
+    "tone-shapes": "tone-shapes-v1",
+    "tone-shifts": "tone-shifts-v1",
+    "tone-stickers": "tone-stickers-v1",
+    "tone-cascades": "tone-cascades-v1",
+    "tone-foundation": "tone-foundation-v1",
+}
+
+
+def tone_read_cache_key_parts(
+    *,
+    corpus_id: str,
+    snapshot_id: str,
+    cue_version: str,
+    sign_version: str,
+    codebook_version: str,
+    census_set_ids: tuple[str, ...] | list[str] = (),
+    seed: str = "",
+    exclusion_epoch: int = 0,
+) -> tuple[Any, ...]:
+    """Cache identity for tone reads: ownership, versions, census sets, seed, exclusion epoch."""
+    return (
+        corpus_id,
+        snapshot_id,
+        cue_version,
+        sign_version,
+        codebook_version,
+        tuple(sorted(census_set_ids)),
+        seed,
+        exclusion_epoch,
+    )
+
+
+def tone_cached_json_spec(
+    *,
+    artifact_kind: str,
+    corpus_id: str,
+    snapshot_id: str,
+    cue_version: str,
+    sign_version: str,
+    codebook_version: str,
+    producer: Callable[[], dict[str, Any]],
+    census_set_ids: tuple[str, ...] | list[str] = (),
+    seed: str = "",
+    exclusion_epoch: int = 0,
+    session: Session | None = None,
+    bypass_cache: bool = False,
+) -> CachedJsonSpec:
+    namespace = TONE_READ_CACHE_NAMESPACES.get(artifact_kind)
+    if namespace is None:
+        raise ValueError(f"unknown tone cache artifact kind: {artifact_kind}")
+    key_parts = tone_read_cache_key_parts(
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        cue_version=cue_version,
+        sign_version=sign_version,
+        codebook_version=codebook_version,
+        census_set_ids=census_set_ids,
+        seed=seed,
+        exclusion_epoch=exclusion_epoch,
+    )
+    etag = build_weak_etag(namespace, *key_parts)
+    return CachedJsonSpec(
+        cache_key=(namespace, *key_parts),
+        etag=etag,
+        bypass_cache=bypass_cache,
+        producer=producer,
+        l2_session=session,
+        l2_corpus_id=corpus_id,
+        l2_snapshot_id=snapshot_id,
+        l2_namespace=namespace,
+        l2_key_parts=key_parts,
+        read_session=session,
+    )
+
+
 def encode_json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 

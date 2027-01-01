@@ -4,11 +4,12 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import combinations
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -26,6 +27,7 @@ from .models import (
     AnalyticalArtifact,
     Annotation,
     AnnotationReview,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DerivationEdge,
@@ -38,6 +40,7 @@ from .models import (
     StanceObservation,
     Utterance,
     new_id,
+    now_utc,
 )
 from .ontology import (
     MeasurementAlternative,
@@ -57,6 +60,8 @@ STANCE_CUE = re.compile(
     re.I,
 )
 QUOTED_TEXT = re.compile(r"[«“\"](?P<content>.*?)[»”\"]", re.S)
+SCAN_BATCH = 1000
+INSERT_BATCH = 1000
 
 
 def _canonical_hash(value: Any) -> str:
@@ -68,6 +73,51 @@ def _canonical_hash(value: Any) -> str:
         default=str,
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _fetch_scalar_rows(
+    session: Session, statement: Any, *, batch_size: int = SCAN_BATCH
+) -> list[Any]:
+    result = session.execute(statement.execution_options(yield_per=batch_size))
+    rows: list[Any] = []
+    while True:
+        chunk = result.fetchmany(batch_size)
+        if not chunk:
+            break
+        rows.extend(chunk)
+    return rows
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    for start in range(0, len(rows), INSERT_BATCH):
+        session.execute(insert(model), rows[start : start + INSERT_BATCH])
+
+
+@dataclass(slots=True)
+class _AnnotationView:
+    id: str
+    run_id: str
+    object_type: str
+    object_id: str
+    kind: str
+    value: dict[str, Any]
+    evidence: list[dict[str, Any]]
+    status: str
+    raw_confidence: float | None
+    calibrated_confidence: float | None
+    alternatives: list[dict[str, Any]]
+    provenance: dict[str, Any]
+    created_at: datetime
+
+
+@dataclass(slots=True)
+class _ReviewView:
+    id: str
+    annotation_id: str
+    decision: str
+    reviewer: str
+    reviewed_at: datetime
+    created_at: datetime
 
 
 class StanceTrajectoryService:
@@ -377,26 +427,68 @@ class StanceTrajectoryService:
         foundation_run_id: str,
         identity_map: dict[str, dict[str, Any] | None],
         proposition_context: dict[str, dict[str, Any]],
-        reviews: dict[str, AnnotationReview],
+        reviews: dict[str, _ReviewView],
     ) -> list[dict[str, Any]]:
         observations = {
-            item.annotation_id: item
-            for item in self.session.scalars(
-                select(StanceObservation)
+            row.annotation_id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    StanceObservation.annotation_id,
+                    StanceObservation.holder_id,
+                    StanceObservation.target_id,
+                    StanceObservation.target_type,
+                    StanceObservation.position,
+                    StanceObservation.strength,
+                    StanceObservation.certainty,
+                    StanceObservation.target_weight,
+                    StanceObservation.resolution_status,
+                )
                 .join(Annotation, Annotation.id == StanceObservation.annotation_id)
-                .where(Annotation.run_id == foundation_run_id)
+                .where(Annotation.run_id == foundation_run_id),
             )
         }
-        annotations = list(
-            self.session.scalars(
-                select(Annotation)
+        annotations = [
+            _AnnotationView(
+                id=row.id,
+                run_id=row.run_id,
+                object_type=row.object_type,
+                object_id=row.object_id,
+                kind=row.kind,
+                value=dict(row.value or {}),
+                evidence=list(row.evidence or []),
+                status=row.status,
+                raw_confidence=row.raw_confidence,
+                calibrated_confidence=row.calibrated_confidence,
+                alternatives=list(row.alternatives or []),
+                provenance=dict(row.provenance or {}),
+                created_at=row.created_at,
+            )
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    Annotation.id,
+                    Annotation.run_id,
+                    Annotation.object_type,
+                    Annotation.object_id,
+                    Annotation.kind,
+                    Annotation.value,
+                    Annotation.evidence,
+                    Annotation.status,
+                    Annotation.raw_confidence,
+                    Annotation.calibrated_confidence,
+                    Annotation.alternatives,
+                    Annotation.provenance,
+                    Annotation.created_at,
+                )
                 .where(
                     Annotation.run_id == foundation_run_id,
                     Annotation.kind == "stance",
                 )
-                .order_by(Annotation.created_at, Annotation.id)
+                .order_by(Annotation.created_at, Annotation.id),
             )
-        )
+        ]
+        source_cache = self._annotation_source_cache(annotations, proposition_context)
         events: list[dict[str, Any]] = []
         for annotation in annotations:
             observation = observations.get(annotation.id)
@@ -417,7 +509,7 @@ class StanceTrajectoryService:
                 if observation is not None
                 else str(annotation.value.get("resolution_status") or "ABSTAIN")
             ).upper()
-            source = self._annotation_source(annotation, proposition_context)
+            source = self._annotation_source(annotation, proposition_context, source_cache)
             alternatives = self._target_alternatives(
                 annotation,
                 identity_map,
@@ -488,18 +580,55 @@ class StanceTrajectoryService:
         foundation_run_id: str,
         identity_map: dict[str, dict[str, Any] | None],
         proposition_context: dict[str, dict[str, Any]],
-        reviews: dict[str, AnnotationReview],
+        reviews: dict[str, _ReviewView],
     ) -> list[dict[str, Any]]:
-        rows = list(
-            self.session.execute(
-                select(EpistemicObservation, Annotation)
-                .join(Annotation, Annotation.id == EpistemicObservation.annotation_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(Annotation.created_at, Annotation.id)
+        rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                EpistemicObservation.annotation_id,
+                EpistemicObservation.holder_id,
+                EpistemicObservation.proposition_id,
+                EpistemicObservation.polarity,
+                EpistemicObservation.commitment,
+                EpistemicObservation.certainty,
+                EpistemicObservation.evidential_basis,
+                EpistemicObservation.attributed_source_id,
+                Annotation.id,
+                Annotation.run_id,
+                Annotation.object_type,
+                Annotation.object_id,
+                Annotation.kind,
+                Annotation.value,
+                Annotation.evidence,
+                Annotation.status,
+                Annotation.raw_confidence,
+                Annotation.calibrated_confidence,
+                Annotation.alternatives,
+                Annotation.provenance,
+                Annotation.created_at,
             )
+            .join(Annotation, Annotation.id == EpistemicObservation.annotation_id)
+            .where(Annotation.run_id == foundation_run_id)
+            .order_by(Annotation.created_at, Annotation.id),
         )
         events: list[dict[str, Any]] = []
-        for observation, annotation in rows:
+        for row in rows:
+            observation = row
+            annotation = _AnnotationView(
+                id=row.id,
+                run_id=row.run_id,
+                object_type=row.object_type,
+                object_id=row.object_id,
+                kind=row.kind,
+                value=dict(row.value or {}),
+                evidence=list(row.evidence or []),
+                status=row.status,
+                raw_confidence=row.raw_confidence,
+                calibrated_confidence=row.calibrated_confidence,
+                alternatives=list(row.alternatives or []),
+                provenance=dict(row.provenance or {}),
+                created_at=row.created_at,
+            )
             context = proposition_context.get(observation.proposition_id)
             if context is None:
                 continue
@@ -619,10 +748,10 @@ class StanceTrajectoryService:
 
     def _event_availability(
         self,
-        annotation: Annotation,
+        annotation: _AnnotationView,
         *,
         source_revision_id: str | None,
-        review: AnnotationReview | None,
+        review: _ReviewView | None,
         target: dict[str, Any] | None,
     ) -> dict[str, Any]:
         if source_revision_id is None:
@@ -689,7 +818,7 @@ class StanceTrajectoryService:
         cls,
         source_availability: Any,
         identity_map: dict[str, dict[str, Any] | None],
-        reviews: dict[str, AnnotationReview],
+        reviews: dict[str, _ReviewView],
         *,
         computed_at: datetime,
     ) -> dict[str, Any]:
@@ -767,6 +896,10 @@ class StanceTrajectoryService:
         candidates: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
         for comparison_key, rows in sorted(grouped.items()):
+            # Full combinations keep comparison_candidates parity, including
+            # OUTSIDE_OR_UNDECLARED_TIME_SUPPORT and unsigned pairs. A temporal
+            # sweep may only accelerate the filtered edge subset.
+            group_candidates: list[dict[str, Any]] = []
             for left, right in combinations(rows, 2):
                 if left["holder_id"] == right["holder_id"]:
                     continue
@@ -796,15 +929,23 @@ class StanceTrajectoryService:
                         else "UNSIGNED_OBSERVED_POSITION"
                     ),
                 }
-                candidates.append(candidate)
-                if not within_support or not signed_positions:
+                group_candidates.append(candidate)
+            candidates.extend(group_candidates)
+            if time_support_seconds is None:
+                continue
+            edge_keys = self._agreement_edge_keys(rows, time_support_seconds)
+            for candidate in group_candidates:
+                pair = (candidate["left_event_id"], candidate["right_event_id"])
+                if pair not in edge_keys:
                     continue
+                left_sign = self._stance_sign(candidate.get("left_position"))
+                right_sign = self._stance_sign(candidate.get("right_position"))
                 edges.append(
                     {
                         **candidate,
                         "layer": "STANCE_POSITION_ONLY",
-                        "left_position": left["position"],
-                        "right_position": right["position"],
+                        "left_position": candidate["left_position"],
+                        "right_position": candidate["right_position"],
                         "alignment": "ALIGNED" if left_sign == right_sign else "CONTRADICTORY",
                         "signed_alignment": 1 if left_sign == right_sign else -1,
                         "time_support_policy": {
@@ -863,6 +1004,39 @@ class StanceTrajectoryService:
             "persuasion_status": "GATED",
         }
 
+    def _agreement_edge_keys(
+        self,
+        rows: list[dict[str, Any]],
+        time_support_seconds: int,
+    ) -> set[tuple[str, str]]:
+        ordered = sorted(
+            rows,
+            key=lambda event: (datetime.fromisoformat(event["occurred_at"]), event["id"]),
+        )
+        times = [datetime.fromisoformat(event["occurred_at"]) for event in ordered]
+        keys: set[tuple[str, str]] = set()
+        right = 0
+        for left_index, left in enumerate(ordered):
+            if right < left_index + 1:
+                right = left_index + 1
+            while right < len(ordered):
+                gap = (times[right] - times[left_index]).total_seconds()
+                if gap > time_support_seconds:
+                    break
+                right += 1
+            for candidate_index in range(left_index + 1, right):
+                other = ordered[candidate_index]
+                if left["holder_id"] == other["holder_id"]:
+                    continue
+                if (
+                    self._stance_sign(left.get("position")) is None
+                    or self._stance_sign(other.get("position")) is None
+                ):
+                    continue
+                keys.add((left["id"], other["id"]))
+                keys.add((other["id"], left["id"]))
+        return keys
+
     def _target_reference(
         self,
         proposition_id: str,
@@ -891,7 +1065,7 @@ class StanceTrajectoryService:
 
     def _target_alternatives(
         self,
-        annotation: Annotation,
+        annotation: _AnnotationView,
         identity_map: dict[str, dict[str, Any] | None],
         proposition_context: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
@@ -922,9 +1096,9 @@ class StanceTrajectoryService:
 
     def _measurement_uncertainty(
         self,
-        annotation: Annotation,
+        annotation: _AnnotationView,
         *,
-        review: AnnotationReview | None,
+        review: _ReviewView | None,
         resolution_status: str,
         target: dict[str, Any] | None,
         alternatives: list[dict[str, Any]],
@@ -1018,13 +1192,60 @@ class StanceTrajectoryService:
             sampling_contract=None,
         )
 
+    def _annotation_source_cache(
+        self,
+        annotations: list[_AnnotationView],
+        proposition_context: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        message_ids = {
+            annotation.object_id
+            for annotation in annotations
+            if annotation.object_type == "message"
+        }
+        revision_ids = {
+            str(item.get("revision_id"))
+            for annotation in annotations
+            if annotation.object_type == "message"
+            for item in annotation.evidence
+            if item.get("revision_id")
+        }
+        messages = {
+            row.id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    Message.id,
+                    Message.resolved_timestamp,
+                    Message.conversation_id,
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(Message.id.in_(message_ids or {""})),
+            )
+        } if message_ids else {}
+        revisions = {
+            row.id: row
+            for row in _fetch_scalar_rows(
+                self.session,
+                select(
+                    MessageRevision.id,
+                    MessageRevision.message_id,
+                    MessageRevision.text,
+                ).where(MessageRevision.id.in_(revision_ids or {""})),
+            )
+        } if revision_ids else {}
+        cache: dict[str, dict[str, Any]] = {"messages": messages, "revisions": revisions}
+        cache["proposition_context"] = proposition_context
+        return cache
+
     def _annotation_source(
         self,
-        annotation: Annotation,
+        annotation: _AnnotationView,
         proposition_context: dict[str, dict[str, Any]],
+        source_cache: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if annotation.object_type == "message":
-            message = self.session.get(Message, annotation.object_id)
+            cache = source_cache or self._annotation_source_cache([annotation], proposition_context)
+            message = cache["messages"].get(annotation.object_id)
             revision_id = next(
                 (
                     item.get("revision_id")
@@ -1034,7 +1255,7 @@ class StanceTrajectoryService:
                 None,
             )
             revision = (
-                self.session.get(MessageRevision, str(revision_id))
+                cache["revisions"].get(str(revision_id))
                 if revision_id is not None
                 else None
             )
@@ -1071,56 +1292,90 @@ class StanceTrajectoryService:
         raise ValueError(f"cannot resolve source time for annotation {annotation.id}")
 
     def _proposition_context(self, foundation_run_id: str) -> dict[str, dict[str, Any]]:
-        rows = self.session.execute(
-            select(PropositionMention, Annotation, Span, Utterance, MessageRevision, Message)
+        rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                PropositionMention.id,
+                PropositionMention.normalized_text,
+                Span.start_codepoint,
+                Span.end_codepoint,
+                MessageRevision.id.label("revision_id"),
+                Message.id.label("message_id"),
+                Message.resolved_timestamp,
+            )
             .join(Annotation, Annotation.id == PropositionMention.annotation_id)
             .join(Span, Span.id == PropositionMention.span_id)
             .join(Utterance, Utterance.id == PropositionMention.utterance_id)
             .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
             .join(Message, Message.id == MessageRevision.message_id)
-            .where(Annotation.run_id == foundation_run_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Annotation.run_id == foundation_run_id),
         )
         return {
-            proposition.id: {
-                "proposition_id": proposition.id,
-                "message_id": message.id,
-                "revision_id": revision.id,
-                "occurred_at": message.resolved_timestamp.isoformat(),
-                "text": proposition.normalized_text,
-                "start_codepoint": span.start_codepoint,
-                "end_codepoint": span.end_codepoint,
+            row.id: {
+                "proposition_id": row.id,
+                "message_id": row.message_id,
+                "revision_id": row.revision_id,
+                "occurred_at": row.resolved_timestamp.isoformat(),
+                "text": row.normalized_text,
+                "start_codepoint": row.start_codepoint,
+                "end_codepoint": row.end_codepoint,
             }
-            for proposition, _annotation, span, _utterance, revision, message in rows
+            for row in rows
         }
 
-    def _latest_annotation_reviews(self, foundation_run_id: str) -> dict[str, AnnotationReview]:
-        rows = list(
-            self.session.scalars(
-                select(AnnotationReview)
-                .join(Annotation, Annotation.id == AnnotationReview.annotation_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(
-                    AnnotationReview.annotation_id,
-                    AnnotationReview.reviewed_at.desc(),
-                    AnnotationReview.id.desc(),
-                )
+    def _latest_annotation_reviews(self, foundation_run_id: str) -> dict[str, _ReviewView]:
+        rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                AnnotationReview.id,
+                AnnotationReview.annotation_id,
+                AnnotationReview.decision,
+                AnnotationReview.reviewer,
+                AnnotationReview.reviewed_at,
+                AnnotationReview.created_at,
             )
+            .join(Annotation, Annotation.id == AnnotationReview.annotation_id)
+            .where(Annotation.run_id == foundation_run_id)
+            .order_by(
+                AnnotationReview.annotation_id,
+                AnnotationReview.reviewed_at.desc(),
+                AnnotationReview.id.desc(),
+            ),
         )
-        output: dict[str, AnnotationReview] = {}
+        output: dict[str, _ReviewView] = {}
         for row in rows:
-            output.setdefault(row.annotation_id, row)
+            output.setdefault(
+                row.annotation_id,
+                _ReviewView(
+                    id=row.id,
+                    annotation_id=row.annotation_id,
+                    decision=row.decision,
+                    reviewer=row.reviewer,
+                    reviewed_at=row.reviewed_at,
+                    created_at=row.created_at,
+                ),
+            )
         return output
 
     def _observation_state_hash(self, foundation_run_id: str) -> str:
-        annotations = list(
-            self.session.scalars(
-                select(Annotation)
-                .where(
-                    Annotation.run_id == foundation_run_id,
-                    Annotation.kind.in_(["stance", "epistemic_state"]),
-                )
-                .order_by(Annotation.id)
+        annotations = _fetch_scalar_rows(
+            self.session,
+            select(
+                Annotation.id,
+                Annotation.kind,
+                Annotation.value,
+                Annotation.evidence,
+                Annotation.status,
+                Annotation.raw_confidence,
+                Annotation.calibrated_confidence,
+                Annotation.alternatives,
             )
+            .where(
+                Annotation.run_id == foundation_run_id,
+                Annotation.kind.in_(["stance", "epistemic_state"]),
+            )
+            .order_by(Annotation.id),
         )
         reviews = self._latest_annotation_reviews(foundation_run_id)
         annotation_payload = [
@@ -1146,21 +1401,40 @@ class StanceTrajectoryService:
             }
             for item in annotations
         ]
-        stance_rows = list(
-            self.session.scalars(
-                select(StanceObservation)
-                .join(Annotation, Annotation.id == StanceObservation.annotation_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(StanceObservation.id)
+        stance_rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                StanceObservation.id,
+                StanceObservation.annotation_id,
+                StanceObservation.holder_id,
+                StanceObservation.target_type,
+                StanceObservation.target_id,
+                StanceObservation.position,
+                StanceObservation.strength,
+                StanceObservation.certainty,
+                StanceObservation.target_weight,
+                StanceObservation.resolution_status,
             )
+            .join(Annotation, Annotation.id == StanceObservation.annotation_id)
+            .where(Annotation.run_id == foundation_run_id)
+            .order_by(StanceObservation.id),
         )
-        epistemic_rows = list(
-            self.session.scalars(
-                select(EpistemicObservation)
-                .join(Annotation, Annotation.id == EpistemicObservation.annotation_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(EpistemicObservation.id)
+        epistemic_rows = _fetch_scalar_rows(
+            self.session,
+            select(
+                EpistemicObservation.id,
+                EpistemicObservation.annotation_id,
+                EpistemicObservation.holder_id,
+                EpistemicObservation.proposition_id,
+                EpistemicObservation.polarity,
+                EpistemicObservation.commitment,
+                EpistemicObservation.certainty,
+                EpistemicObservation.evidential_basis,
+                EpistemicObservation.attributed_source_id,
             )
+            .join(Annotation, Annotation.id == EpistemicObservation.annotation_id)
+            .where(Annotation.run_id == foundation_run_id)
+            .order_by(EpistemicObservation.id),
         )
         payload = {
             "annotations": annotation_payload,
@@ -1204,6 +1478,8 @@ class StanceTrajectoryService:
         epistemic_events: list[dict[str, Any]],
     ) -> None:
         seen: set[tuple[str, str, str]] = set()
+        rows: list[dict[str, Any]] = []
+        created_at = now_utc()
         for event in [*stance_events, *epistemic_events]:
             relation = (
                 "USES_STANCE_OBSERVATION"
@@ -1213,16 +1489,17 @@ class StanceTrajectoryService:
             key = ("annotation", event["annotation_id"], relation)
             if key not in seen:
                 seen.add(key)
-                self.session.add(
-                    DerivationEdge(
-                        id=new_id(),
-                        source_type="annotation",
-                        source_id=event["annotation_id"],
-                        target_type="analytical_artifact",
-                        target_id=artifact.id,
-                        relation=relation,
-                        run_id=artifact.run_id,
-                    )
+                rows.append(
+                    {
+                        "id": new_id(),
+                        "source_type": "annotation",
+                        "source_id": event["annotation_id"],
+                        "target_type": "analytical_artifact",
+                        "target_id": artifact.id,
+                        "relation": relation,
+                        "run_id": artifact.run_id,
+                        "created_at": created_at,
+                    }
                 )
             target = event.get("target")
             identity = target.get("identity_reference") if target else None
@@ -1231,30 +1508,34 @@ class StanceTrajectoryService:
                 if key in seen:
                     continue
                 seen.add(key)
-                self.session.add(
-                    DerivationEdge(
-                        id=new_id(),
-                        source_type="proposition_cluster",
-                        source_id=identity["cluster_id"],
-                        target_type="analytical_artifact",
-                        target_id=artifact.id,
-                        relation="USES_IDENTITY_VERSION",
-                        run_id=artifact.run_id,
-                    )
+                rows.append(
+                    {
+                        "id": new_id(),
+                        "source_type": "proposition_cluster",
+                        "source_id": identity["cluster_id"],
+                        "target_type": "analytical_artifact",
+                        "target_id": artifact.id,
+                        "relation": "USES_IDENTITY_VERSION",
+                        "run_id": artifact.run_id,
+                        "created_at": created_at,
+                    }
                 )
+        if rows:
+            _core_insert(self.session, DerivationEdge, rows)
 
     def _participants(self, corpus_id: str) -> list[dict[str, str]]:
         return [
             {"id": item.id, "display_name": item.display_name, "pseudonym": item.pseudonym}
-            for item in self.session.scalars(
-                select(Participant)
+            for item in _fetch_scalar_rows(
+                self.session,
+                select(Participant.id, Participant.display_name, Participant.pseudonym)
                 .where(Participant.corpus_id == corpus_id)
-                .order_by(Participant.display_name, Participant.id)
+                .order_by(Participant.display_name, Participant.id),
             )
         ]
 
     @staticmethod
-    def _stance_attribution(annotation: Annotation, source_text: str) -> dict[str, Any]:
+    def _stance_attribution(annotation: _AnnotationView, source_text: str) -> dict[str, Any]:
         attributed_source_id = annotation.value.get("attributed_source_id")
         explicitly_quoted = annotation.value.get("quoted_view") is True
         cue_in_quotation = any(
@@ -1332,7 +1613,7 @@ class StanceTrajectoryService:
         )
 
     @staticmethod
-    def _review_state(annotation: Annotation, review: AnnotationReview | None) -> str:
+    def _review_state(annotation: _AnnotationView, review: _ReviewView | None) -> str:
         if review is not None:
             return review.decision.upper()
         return annotation.status.upper()

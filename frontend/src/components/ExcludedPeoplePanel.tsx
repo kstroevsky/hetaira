@@ -9,6 +9,7 @@ import {
   fetchExcludedPersonPlaces,
   markExcludedPersonChecked,
 } from '../api/client'
+import { invalidateAfterExclusionMutation } from '../api/queryOptions'
 import type { Corpus, ExcludedPerson, ExcludedPersonPlaces } from '../api/types'
 
 const CHECKLIST = [
@@ -57,14 +58,20 @@ export function ExcludedPeoplePanel({
     onSuccess: (result) => {
       setExternalId('')
       setSelectedId(result.stored[0]?.id ?? '')
-      void queryClient.invalidateQueries({ queryKey: ['excluded-people'] })
+      void invalidateAfterExclusionMutation(
+        queryClient,
+        corpora.map((corpus) => corpus.id),
+      )
     },
   })
   const removeMutation = useMutation({
     mutationFn: (id: string) => deleteExcludedPerson(id),
     onSuccess: () => {
       setSelectedId('')
-      void queryClient.invalidateQueries({ queryKey: ['excluded-people'] })
+      void invalidateAfterExclusionMutation(
+        queryClient,
+        corpora.map((corpus) => corpus.id),
+      )
     },
   })
   const checkMutation = useMutation({

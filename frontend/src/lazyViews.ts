@@ -67,6 +67,9 @@ const loadNetworkSequence = () => import('./components/NetworkSequenceWorkbench'
 const loadStatisticalSynthesis = () => import('./components/StatisticalSynthesisWorkbench')
 const loadExperimentalDynamics = () => import('./components/ExperimentalDynamicsWorkbench')
 const loadInteractionDynamics = () => import('./components/InteractionDynamicsWorkbench')
+const loadHowWeSpeak = () => import('./components/HowWeSpeak')
+const loadParticipantProfileSections = () => import('./components/ParticipantProfileSections')
+const loadChallengePacketPanel = () => import('./components/ChallengePacketPanel')
 
 export const LazyRelationshipAtlasView = lazyNamed(loadRelationshipAtlas, 'RelationshipAtlasView')
 export const LazyIdeaHistoryView = lazyNamed(loadIdeaHistory, 'IdeaHistoryView')
@@ -111,6 +114,16 @@ export const LazyInteractionDynamicsWorkbench = lazyNamed(
   loadInteractionDynamics,
   'InteractionDynamicsWorkbench',
 )
+export const LazyHowWeSpeak = lazyNamed(loadHowWeSpeak, 'HowWeSpeak')
+export const LazyParticipantProfileSections = lazyNamed(
+  loadParticipantProfileSections,
+  'ParticipantProfileSections',
+)
+export const LazyChallengePacketPanel = lazyNamed(loadChallengePacketPanel, 'ChallengePacketPanel')
+export {
+  LazyCommunityFrontierPanels,
+  LazyExperimentalLabWorkbench,
+} from './lazyMethodsPanels'
 
 const NAV_CHUNK_LOADERS: Record<string, () => Promise<unknown>> = {
   Отношения: loadRelationshipAtlas,

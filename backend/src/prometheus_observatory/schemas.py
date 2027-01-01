@@ -1723,6 +1723,15 @@ class SavedInvestigationCreate(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
+class PinFindingCreate(BaseModel):
+    snapshot_id: str = Field(min_length=1, max_length=36)
+    source_kind: Literal["tone_claim", "profile_finding", "challenge_packet"]
+    source_id: str = Field(min_length=1, max_length=36)
+    title: str = Field(min_length=1, max_length=240)
+    summary: str | None = Field(default=None, max_length=4000)
+    existing_investigation_id: str | None = Field(default=None, max_length=36)
+
+
 class SavedInvestigationRefreshRequest(BaseModel):
     target_snapshot_id: str | None = None
     replacement_revision_ids: list[str] = Field(default_factory=list)

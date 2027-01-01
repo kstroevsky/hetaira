@@ -18,7 +18,7 @@ import type { JudgmentAnnotationDraft } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { AnnotationDesk } from './AnnotationDesk'
 import { ReferenceReliabilityPanel } from './ReferenceReliabilityPanel'
-import { KINDS, labelsOf } from './ui/annotationLabels'
+import { KINDS, labelsOf, TONE_TASKS, type ToneJudgmentPayload } from './ui/annotationLabels'
 import { dateTimeRu } from './ui/formatRu'
 import {
   Fold,
@@ -116,6 +116,22 @@ function annotationValue(
   return { label: (label || 'ASSERT').toUpperCase() }
 }
 
+function mergeTonePayload(
+  value: Record<string, unknown>,
+  payload: ToneJudgmentPayload | undefined,
+): Record<string, unknown> {
+  if (!payload) return value
+  const next: Record<string, unknown> = { ...value }
+  next.target_start = payload.target_start
+  next.target_end = payload.target_end
+  if (payload.target_start != null && payload.target_end != null) {
+    const span = { start_codepoint: payload.target_start, end_codepoint: payload.target_end }
+    next.target_span = span
+    next.codepoint_span = span
+  }
+  return next
+}
+
 export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   const queryClient = useQueryClient()
   const [selectedSetId, setSelectedSetId] = useState('')
@@ -154,12 +170,19 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
     unitsQuery.data?.find((unit) => unit.id === selectedUnitId) ?? unitsQuery.data?.[0]
   const protocol = activeSet?.sampling_spec.judgment_protocol
   const singleFinal = protocol === 'single_final_reference_v1'
-  const usesTaskJudgments = protocol === 'blind_ab_final_v1' || singleFinal
-  const effectiveSlot = singleFinal ? 'FINAL' : slot
+  const census = protocol === 'single_reader_census_v1'
+  const usesTaskJudgments = protocol === 'blind_ab_final_v1' || singleFinal || census
+  const effectiveSlot = singleFinal || census ? 'FINAL' : slot
   /* Offer only the tasks this set asks for and the labels its codebook knows */
   const required = activeSet?.sampling_spec.required_tasks
   const known = Array.isArray(required) ? required.filter((item) => item in KINDS) : []
-  const tasks: string[] = known.length ? known : singleFinal ? GRAPH_KINDS : Object.keys(KINDS)
+  const tasks: string[] = known.length
+    ? known
+    : census
+      ? [...TONE_TASKS]
+      : singleFinal
+        ? GRAPH_KINDS
+        : Object.keys(KINDS)
   const kind = tasks.includes(chosenKind) ? chosenKind : tasks[0]
   const label = labelsOf(kind).some(([code]) => code === chosenLabel)
     ? chosenLabel
@@ -245,7 +268,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
     },
   })
   const annotate = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (tonePayload?: ToneJudgmentPayload) => {
       if (!selectedUnit) throw new Error('Выберите реплику')
       const safeEnd = end || signs(selectedUnit.text).length
       if (usesTaskJudgments) {
@@ -253,10 +276,13 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
           ? (drafts.items.length
               ? drafts.items.map((draft) => ({
                   kind: draft.kind,
-                  value: draft.value,
+                  value: mergeTonePayload(draft.value, tonePayload),
                   spans: draft.spans,
                 }))
-              : [buildCurrentAnnotation()])
+              : [{
+                  ...buildCurrentAnnotation(),
+                  value: mergeTonePayload(buildCurrentAnnotation().value, tonePayload),
+                }])
           : []
         return submitTaskJudgment(selectedUnit.id, kind, effectiveSlot, {
           status: judgmentStatus,
@@ -396,7 +422,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
         activeSet={activeSet}
         statistics={statisticsQuery.data}
         usesTaskJudgments={usesTaskJudgments}
-        singleFinal={singleFinal}
+        singleFinal={singleFinal || census}
         unitContext={contextQuery.data}
         units={units}
         unitsLoading={unitsQuery.isLoading}
@@ -468,7 +494,7 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
           }
         }}
         onRemoveDraft={(draftId) => dispatchDraft({ type: 'remove', draftId })}
-        onAnnotate={() => annotate.mutate()}
+        onAnnotate={(payload) => annotate.mutate(payload)}
         onReview={(annotationId, decision) => review.mutate({ annotationId, decision })}
         onFreeze={() => freeze.mutate()}
       />

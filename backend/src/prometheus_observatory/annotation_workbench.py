@@ -55,6 +55,27 @@ GOLD_TASKS = (
     "argumentation",
 )
 CONVERSATION_GRAPH_TASKS = ("reply_target", "discourse_relation")
+TONE_TASKS = (
+    "tone_key",
+    "tone_to_person",
+    "tone_of_thing",
+    "tone_acts",
+    "tone_engagement",
+    "tone_politeness",
+    "tone_attitude",
+    "tone_reaction_move",
+    "tone_voice",
+    "tone_frame",
+    "tone_sticker_move",
+)
+CENSUS_PROTOCOL = "single_reader_census_v1"
+FINAL_ONLY_PROTOCOLS = {"single_final_reference_v1", CENSUS_PROTOCOL}
+JUDGMENT_PROTOCOLS = {
+    "legacy_review",
+    "blind_ab_final_v1",
+    "single_final_reference_v1",
+    CENSUS_PROTOCOL,
+}
 DISCOURSE_RELATION_LABELS = {
     "ANSWERS",
     "ELABORATES",
@@ -212,14 +233,15 @@ class AnnotationWorkbenchService:
         if not 1 <= target_size <= 1_200:
             raise ValueError("target_size must be between 1 and 1200")
         required_tasks = required_tasks or list(GOLD_TASKS)
-        unknown_tasks = set(required_tasks) - set(GOLD_TASKS) - set(CONVERSATION_GRAPH_TASKS)
+        unknown_tasks = (
+            set(required_tasks)
+            - set(GOLD_TASKS)
+            - set(CONVERSATION_GRAPH_TASKS)
+            - set(TONE_TASKS)
+        )
         if unknown_tasks:
             raise ValueError(f"unknown required tasks: {sorted(unknown_tasks)}")
-        if judgment_protocol not in {
-            "legacy_review",
-            "blind_ab_final_v1",
-            "single_final_reference_v1",
-        }:
+        if judgment_protocol not in JUDGMENT_PROTOCOLS:
             raise ValueError("unknown judgment protocol")
         existing = self.session.scalar(
             select(AnnotationSet).where(
@@ -229,14 +251,19 @@ class AnnotationWorkbenchService:
         )
         if existing is not None:
             if existing.status == "draft":
-                if not existing.sampling_spec.get("split_policy_required"):
+                if (
+                    not existing.sampling_spec.get("split_policy_required")
+                    and existing.sampling_spec.get("judgment_protocol") != CENSUS_PROTOCOL
+                ):
                     self._rebalance_splits(existing)
                 self._assign_double_annotation(existing)
                 self._create_task_judgments(existing)
                 self.session.commit()
             return existing
         if split_policy_required is None:
-            split_policy_required = judgment_protocol != "legacy_review"
+            split_policy_required = judgment_protocol not in {"legacy_review", CENSUS_PROTOCOL}
+        if judgment_protocol == CENSUS_PROTOCOL:
+            split_policy_required = False
         if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}:
             if not split_policy_required and not _legacy_frozen_split_contract:
                 raise ValueError(
@@ -314,14 +341,57 @@ class AnnotationWorkbenchService:
                 "context_policy": {
                     "previous_turns": 3,
                     "reply_target": True,
-                    "next_turns": 1,
+                    "next_turns": (
+                        1
+                        if "tone_reaction_move" in required_tasks
+                        else 0
+                        if judgment_protocol == CENSUS_PROTOCOL
+                        or set(required_tasks) & set(TONE_TASKS)
+                        else 1
+                    ),
                     "anchor_only_labelable": True,
                 },
             },
         )
         self.session.add_all([run, annotation_set])
         self.session.flush()
-        if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}:
+        if judgment_protocol == CENSUS_PROTOCOL:
+            from .tone.census import lottery_sample, snapshot_tone_facts_ready
+            from .tone.cues import CODEBOOK_VERSION, CUE_VERSION
+
+            if not snapshot_tone_facts_ready(self.session, corpus_id, snapshot_id):
+                raise ValueError(
+                    "census lottery requires populated snapshot_tone_facts for this snapshot"
+                )
+            selected, sampling_diagnostics = lottery_sample(
+                self.session,
+                corpus_id,
+                snapshot_id,
+                seed=seed,
+                target_size=target_size,
+                cue_version=CUE_VERSION,
+                codebook_version=CODEBOOK_VERSION,
+            )
+            candidates = []
+            for row in selected:
+                message = self.session.get(Message, row["message_id"])
+                revision = self.session.get(MessageRevision, row["revision_id"])
+                if message is None or revision is None:
+                    continue
+                membership = self.session.scalar(
+                    select(SegmentationMembership).where(
+                        SegmentationMembership.segmentation_run_id == segmentation_run.id,
+                        SegmentationMembership.message_id == message.id,
+                        SegmentationMembership.revision_id == revision.id,
+                    )
+                )
+                candidates.append((message, revision, membership, row["strata"]))
+            annotation_set.sampling_spec = {
+                **annotation_set.sampling_spec,
+                **sampling_diagnostics,
+                "cohort_complete": len(candidates) == target_size,
+            }
+        elif judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}:
             candidates, sampling_diagnostics = self._whole_snapshot_candidates(
                 snapshot_id,
                 target_size,
@@ -352,7 +422,7 @@ class AnnotationWorkbenchService:
             message, revision, episode_message, strata = candidate
             group_id = (
                 message.conversation_id
-                if judgment_protocol == "single_final_reference_v1"
+                if judgment_protocol in FINAL_ONLY_PROTOCOLS
                 else episode_message.episode_id
                 if episode_message
                 else message.conversation_id
@@ -367,7 +437,7 @@ class AnnotationWorkbenchService:
                 revision_id=revision.id,
                 group_id=group_id,
                 ordinal=ordinal,
-                split="pending",
+                split="census" if judgment_protocol == CENSUS_PROTOCOL else "pending",
                 strata=strata,
                 status="pending",
             )
@@ -379,8 +449,14 @@ class AnnotationWorkbenchService:
                 "split_strategy": "typed-policy-pending",
                 "actual_split_counts": {"pending": len(candidates)},
             }
-        else:
+        elif judgment_protocol != CENSUS_PROTOCOL:
             self._rebalance_splits(annotation_set)
+        else:
+            annotation_set.sampling_spec = {
+                **annotation_set.sampling_spec,
+                "split_strategy": "census",
+                "actual_split_counts": {"census": len(candidates)},
+            }
         self._assign_double_annotation(annotation_set)
         self._create_task_judgments(annotation_set)
         self.session.commit()
@@ -392,6 +468,7 @@ class AnnotationWorkbenchService:
             "blind_ab_final_v1",
             "single_final_reference_v1",
             "blind_repeat_v1",
+            CENSUS_PROTOCOL,
         }:
             return self._judgment_statistics(annotation_set)
         units = list(
@@ -1322,7 +1399,7 @@ class AnnotationWorkbenchService:
             return None
         self._require_split_policy_frozen(source_set)
         protocol = source_set.sampling_spec.get("judgment_protocol")
-        candidate_slots = ["FINAL"] if protocol == "single_final_reference_v1" else ["A", "B"]
+        candidate_slots = ["FINAL"] if protocol in FINAL_ONLY_PROTOCOLS else ["A", "B"]
         if unit_ids is not None and not unit_ids:
             return None
         pending_query = select(GoldTaskJudgment).where(
@@ -2271,6 +2348,11 @@ class AnnotationWorkbenchService:
             raise ValueError("ABSENT and ABSTAIN judgments cannot contain annotations")
         if any(annotation["kind"] != task for annotation in annotations):
             raise ValueError("judgment annotations must match the judgment task")
+        revision = self.session.get(MessageRevision, unit.revision_id)
+        if revision is None:
+            raise RuntimeError("annotation unit revision is missing")
+        if task in TONE_TASKS:
+            self._validate_tone_target_spans(revision.text, annotations)
         self._validate_task_annotations(task, status, annotations)
         if task in CONVERSATION_GRAPH_TASKS and status == "PRESENT":
             self._validate_graph_targets(annotation_set, unit, task, annotations)
@@ -2360,6 +2442,19 @@ class AnnotationWorkbenchService:
         self._refresh_unit_status(unit)
         self.session.commit()
         return judgment
+
+    @staticmethod
+    def _validate_tone_target_spans(text: str, annotations: list[dict[str, Any]]) -> None:
+        for annotation in annotations:
+            value = annotation.get("value") or {}
+            start = value.get("target_start")
+            end = value.get("target_end")
+            if start is None and end is None:
+                continue
+            if type(start) is not int or type(end) is not int:
+                raise ValueError("target span requires integer target_start and target_end")
+            if start < 0 or end > len(text) or start >= end:
+                raise ValueError("target span is outside the source revision")
 
     @staticmethod
     def _validate_task_annotations(
@@ -2561,7 +2656,10 @@ class AnnotationWorkbenchService:
                 index for index, row in enumerate(episode_rows) if row[0].id == anchor.id
             )
             start = max(0, anchor_index - 3)
-            end = min(len(episode_rows), anchor_index + 2)
+            next_turns = int(
+                (annotation_set.sampling_spec.get("context_policy") or {}).get("next_turns", 1)
+            )
+            end = min(len(episode_rows), anchor_index + 1 + max(next_turns, 0))
             for index, row in enumerate(episode_rows[start:end], start=start):
                 role = (
                     "anchor"
@@ -2628,15 +2726,14 @@ class AnnotationWorkbenchService:
         )
         if slot == "B" and not judgments:
             raise ValueError("slot B is available only for DOUBLE annotation units")
-        return {
+        protocol = annotation_set.sampling_spec.get("judgment_protocol")
+        tone_unit = self._tone_reader_set(annotation_set)
+        payload = {
             "unit_id": unit.id,
             "annotation_set_id": annotation_set.id,
             "split": unit.split,
-            "strata": unit.strata,
             "slot": slot,
-            "blind": slot in {"A", "B"}
-            or annotation_set.sampling_spec.get("judgment_protocol")
-            == "single_final_reference_v1",
+            "blind": slot in {"A", "B"} or protocol in FINAL_ONLY_PROTOCOLS,
             "anchor_message_id": anchor.id,
             "anchor_conversation_id": anchor.conversation_id,
             "anchor_revision_id": unit.revision_id,
@@ -2657,6 +2754,9 @@ class AnnotationWorkbenchService:
             ],
             "judgments": [self._judgment_payload(judgment) for judgment in judgments],
         }
+        if not tone_unit:
+            payload["strata"] = unit.strata
+        return payload
 
     def review(self, annotation_id: str, *, decision: str, reviewer: str) -> AnnotationReview:
         if decision not in REVIEW_DECISIONS:
@@ -2721,6 +2821,7 @@ class AnnotationWorkbenchService:
         if annotation_set.sampling_spec.get("judgment_protocol") in {
             "blind_ab_final_v1",
             "single_final_reference_v1",
+            CENSUS_PROTOCOL,
         }:
             return self._freeze_judgment_set(annotation_set)
         units = list(
@@ -2871,6 +2972,7 @@ class AnnotationWorkbenchService:
         if annotation_set.sampling_spec.get("judgment_protocol") in {
             "blind_ab_final_v1",
             "single_final_reference_v1",
+            CENSUS_PROTOCOL,
         }:
             unit_ids = list(
                 self.session.scalars(
@@ -2902,6 +3004,12 @@ class AnnotationWorkbenchService:
             "units": units,
         }
 
+    @staticmethod
+    def _tone_reader_set(annotation_set: AnnotationSet) -> bool:
+        protocol = annotation_set.sampling_spec.get("judgment_protocol")
+        required_tasks = list(annotation_set.sampling_spec.get("required_tasks", GOLD_TASKS))
+        return protocol == CENSUS_PROTOCOL or bool(set(required_tasks) & set(TONE_TASKS))
+
     def _unit_payload(
         self,
         annotation_set: AnnotationSet,
@@ -2909,16 +3017,18 @@ class AnnotationWorkbenchService:
         message: Message,
         revision: MessageRevision,
     ) -> dict[str, Any]:
+        hide_strata = self._tone_reader_set(annotation_set)
         if annotation_set.sampling_spec.get("judgment_protocol") in {
             "blind_ab_final_v1",
             "single_final_reference_v1",
+            CENSUS_PROTOCOL,
         }:
             judgments = list(
                 self.session.scalars(
                     select(GoldTaskJudgment).where(GoldTaskJudgment.unit_id == unit.id)
                 )
             )
-            return {
+            payload = {
                 "id": unit.id,
                 "ordinal": unit.ordinal,
                 "object_type": unit.object_type,
@@ -2926,7 +3036,6 @@ class AnnotationWorkbenchService:
                 "revision_id": unit.revision_id,
                 "group_id": unit.group_id,
                 "split": unit.split,
-                "strata": unit.strata,
                 "status": unit.status,
                 "sender_id": message.sender_id,
                 "sent_at": message.sent_at.isoformat(),
@@ -2946,6 +3055,9 @@ class AnnotationWorkbenchService:
                     if any(judgment.slot == slot for judgment in judgments)
                 },
             }
+            if not hide_strata:
+                payload["strata"] = unit.strata
+            return payload
         links = list(
             self.session.scalars(
                 select(AnnotationSetAnnotation).where(AnnotationSetAnnotation.unit_id == unit.id)
@@ -2980,7 +3092,7 @@ class AnnotationWorkbenchService:
                     ),
                 }
             )
-        return {
+        payload = {
             "id": unit.id,
             "ordinal": unit.ordinal,
             "object_type": unit.object_type,
@@ -2988,7 +3100,6 @@ class AnnotationWorkbenchService:
             "revision_id": unit.revision_id,
             "group_id": unit.group_id,
             "split": unit.split,
-            "strata": unit.strata,
             "status": unit.status,
             "sender_id": message.sender_id,
             "sent_at": message.sent_at.isoformat(),
@@ -2996,6 +3107,9 @@ class AnnotationWorkbenchService:
             "text_hash": revision.text_hash,
             "annotations": annotations,
         }
+        if not hide_strata:
+            payload["strata"] = unit.strata
+        return payload
 
     def _judgment_payload(self, judgment: GoldTaskJudgment) -> dict[str, Any]:
         links = list(
@@ -3744,7 +3858,7 @@ class AnnotationWorkbenchService:
 
     def _create_task_judgments(self, annotation_set: AnnotationSet) -> None:
         protocol = annotation_set.sampling_spec.get("judgment_protocol")
-        if protocol not in {"blind_ab_final_v1", "single_final_reference_v1"}:
+        if protocol not in {"blind_ab_final_v1", "single_final_reference_v1", CENSUS_PROTOCOL}:
             return
         tasks = list(annotation_set.sampling_spec.get("required_tasks", GOLD_TASKS))
         units = list(
@@ -3764,7 +3878,7 @@ class AnnotationWorkbenchService:
             )
         )
         for unit in units:
-            slots = ["FINAL"] if protocol == "single_final_reference_v1" else ["A", "FINAL"]
+            slots = ["FINAL"] if protocol in FINAL_ONLY_PROTOCOLS else ["A", "FINAL"]
             if protocol == "blind_ab_final_v1" and unit.strata.get("double_annotation_required"):
                 slots.insert(1, "B")
             for task in tasks:

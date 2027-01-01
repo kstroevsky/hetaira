@@ -5,14 +5,17 @@ import itertools
 import json
 import math
 import random
-import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sklearn.cluster import KMeans
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sqlalchemy import select
+import numpy as np
+from scipy import sparse
+from sklearn.cluster import KMeans, MiniBatchKMeans
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -30,12 +33,13 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
-    Annotation,
+    Conversation,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
     Message,
     MessageRevision,
+    Participant,
     SnapshotMessageRevision,
     new_id,
 )
@@ -44,23 +48,196 @@ from .populations import PopulationManifestService, PopulationMember
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "experimental-information-affect@0.4.0"
+ANALYSIS_VERSION = "experimental-information-affect@0.5.0"
 EXPERIMENTAL_POPULATION_SELECTOR_VERSION = "experimental-information-affect-population@1"
 TE_NULL_VERSION = "circular-source-shift-v1"
 TE_MIN_COMPLETE_TRANSITIONS = 20
-TOKEN = re.compile(r"(?iu)\b[а-яёa-z][а-яёa-z-]*\b")
-LEXICONS = {
-    "anger": {"злой", "злость", "бесит", "ярость", "возмущён", "ненавижу"},
-    "fear": {"страшно", "страх", "боюсь", "опасно", "тревожно", "риск"},
-    "sadness": {"грустно", "печально", "жаль", "потеря", "разочарован"},
-    "joy": {"рад", "рада", "радость", "отлично", "счастлив", "ура"},
-    "frustration": {"устал", "надоело", "опять", "не получается", "тупик", "раздражает"},
-    "positive": {"хорошо", "отлично", "рад", "успех", "получилось", "спасибо"},
-    "negative": {"плохо", "ошибка", "провал", "проблема", "страх", "злость"},
-    "dominant": {"точно", "обязательно", "решено", "делаем", "требую", "нужно"},
-    "hedge": {"возможно", "кажется", "наверное", "может", "не уверен"},
-    "arousal": {"срочно", "немедленно", "ужас", "ура", "бесит", "критично"},
-}
+LEXICON_AFFECT_RETIRED_STATUS = "retired"
+LEXICON_AFFECT_LEGACY_LABEL = "старый словарный способ"
+TONE_SURFACE_REDIRECT = "Обзор → Как мы говорим"
+EXPERIMENTAL_TOKEN_PATTERN = r"(?u)\b[а-яёa-z][а-яёa-z]+\b"
+SCALAR_SCAN_BATCH = 500
+CORE_INSERT_BATCH = 1000
+MINIBATCH_KMEANS_VERSION = "minibatch-kmeans-weekly-states@0.1.0"
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentalScanMessage:
+    id: str
+    conversation_id: str
+    sender_id: str | None
+    resolved_timestamp: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentalScanRevision:
+    id: str
+    text: str
+
+
+ExperimentalScanRow = tuple[ExperimentalScanMessage, ExperimentalScanRevision]
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped_at = datetime.now(UTC)
+    prepared = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped_at)
+        prepared.append(item)
+    for start in range(0, len(prepared), CORE_INSERT_BATCH):
+        session.execute(insert(model), prepared[start : start + CORE_INSERT_BATCH])
+
+
+def load_experimental_snapshot_rows(
+    session: Session,
+    *,
+    corpus_id: str,
+    snapshot_id: str,
+    batch_size: int = SCALAR_SCAN_BATCH,
+) -> list[ExperimentalScanRow]:
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    rows: list[ExperimentalScanRow] = []
+    cursor_timestamp: datetime | None = None
+    cursor_id: str | None = None
+    while True:
+        statement = (
+            select(
+                Message.id,
+                Message.conversation_id,
+                Participant.id,
+                Message.resolved_timestamp,
+                MessageRevision.id,
+                MessageRevision.text,
+                MessageRevision.message_id,
+            )
+            .select_from(Message)
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.message_id == Message.id,
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                ),
+            )
+            .join(
+                MessageRevision,
+                MessageRevision.id == SnapshotMessageRevision.revision_id,
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
+            .where(
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+            )
+            .order_by(Message.resolved_timestamp, Message.id)
+            .limit(batch_size)
+        )
+        if cursor_timestamp is not None and cursor_id is not None:
+            statement = statement.where(
+                or_(
+                    Message.resolved_timestamp > cursor_timestamp,
+                    and_(
+                        Message.resolved_timestamp == cursor_timestamp,
+                        Message.id > cursor_id,
+                    ),
+                )
+            )
+        batch = session.execute(statement).all()
+        if not batch:
+            break
+        for (
+            message_id,
+            conversation_id,
+            sender_id,
+            resolved_timestamp,
+            revision_id,
+            text,
+            revision_message_id,
+        ) in batch:
+            if revision_message_id != message_id:
+                continue
+            rows.append(
+                (
+                    ExperimentalScanMessage(
+                        id=message_id,
+                        conversation_id=conversation_id,
+                        sender_id=sender_id,
+                        resolved_timestamp=_as_utc(resolved_timestamp),
+                    ),
+                    ExperimentalScanRevision(id=revision_id, text=text),
+                )
+            )
+        last = batch[-1]
+        cursor_timestamp = last[3]
+        cursor_id = last[0]
+        if len(batch) < batch_size:
+            break
+    return rows
+
+
+def fit_sparse_tfidf_two_pass(
+    documents: Sequence[str],
+    *,
+    min_df: int = 2,
+    token_pattern: str = EXPERIMENTAL_TOKEN_PATTERN,
+) -> sparse.csr_matrix:
+    counter = CountVectorizer(token_pattern=token_pattern, min_df=1)
+    raw_counts = counter.fit_transform(documents).tocsr()
+    document_frequency = np.asarray((raw_counts > 0).sum(axis=0)).ravel()
+    names = counter.get_feature_names_out()
+    kept = [
+        str(name)
+        for name, frequency in zip(names, document_frequency, strict=True)
+        if int(frequency) >= min_df
+    ]
+    if not kept:
+        raise ValueError("empty vocabulary after min_df")
+    vocabulary = {term: index for index, term in enumerate(kept)}
+    vectorizer = TfidfVectorizer(token_pattern=token_pattern, vocabulary=vocabulary)
+    return vectorizer.fit_transform(documents).tocsr()
+
+
+def fit_minibatch_kmeans_states(
+    documents: Sequence[str],
+    *,
+    state_count: int,
+    batch_size: int = 256,
+    random_state: int = 42,
+) -> dict[str, Any]:
+    """Opt-in large-N discretization. Registered path keeps KMeans n_init=10."""
+    matrix = fit_sparse_tfidf_two_pass(documents, min_df=2)
+    model = MiniBatchKMeans(
+        n_clusters=state_count,
+        random_state=random_state,
+        batch_size=batch_size,
+        n_init=3,
+    )
+    labels = model.fit_predict(matrix)
+    return {
+        "status": "available",
+        "version": MINIBATCH_KMEANS_VERSION,
+        "registered_path": False,
+        "state_count": state_count,
+        "batch_size": batch_size,
+        "random_state": random_state,
+        "assignments": [int(label) for label in labels],
+    }
 
 
 class ExperimentalDynamicsService:
@@ -89,14 +266,10 @@ class ExperimentalDynamicsService:
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "experimental-information-affect"
         )
-        rows = list(
-            self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-                .order_by(Message.resolved_timestamp, Message.id)
-            )
+        rows = load_experimental_snapshot_rows(
+            self.session,
+            corpus_id=corpus_id,
+            snapshot_id=snapshot.id,
         )
         population_service = self._population_service()
         population_manifest = population_service.commit(
@@ -145,8 +318,6 @@ class ExperimentalDynamicsService:
             "allowed_difference_fields": [],
             "numerical_tolerances": {
                 "message_count": {"absolute": 0.0},
-                "messages_with_affect_signal": {"absolute": 0.0},
-                "mean_affect_valence": {"absolute": 1e-6, "relative": 1e-6},
             },
         }
         run = AnalysisRun(
@@ -178,7 +349,8 @@ class ExperimentalDynamicsService:
                 ),
                 "deterministic_expected": True,
                 "determinism_notes": (
-                    "fixed-seed KMeans discretization, circular-shift TE null, and lexicon affect"
+                    "fixed-seed KMeans discretization and circular-shift TE null; "
+                    "lexicon affect scoring is retired"
                 ),
                 "environment_compatibility_policy": compatibility_policy,
                 "resource_preflight": resource_preflight,
@@ -195,18 +367,22 @@ class ExperimentalDynamicsService:
         )
         self.session.add_all([run, task])
         self.session.flush()
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="snapshot_manifest",
-                dependency_key=snapshot.id,
-                fingerprint=snapshot.manifest_hash,
-            )
+        _core_insert(
+            self.session,
+            DependencyFingerprint,
+            [
+                {
+                    "id": new_id(),
+                    "task_id": task.id,
+                    "dependency_type": "snapshot_manifest",
+                    "dependency_key": snapshot.id,
+                    "fingerprint": snapshot.manifest_hash,
+                }
+            ],
         )
         affect = self._affect(run, rows)
         task.progress = 0.45
-        task.checkpoint = {"stage": "affect", "messages": len(rows)}
+        task.checkpoint = {"stage": "affect_retired", "messages": len(rows)}
         information = self._information(information_preparation, member_seed_schedule)
         computed_at = datetime.now(UTC)
         aggregate_scope = retrospective_fit_scope(
@@ -238,7 +414,8 @@ class ExperimentalDynamicsService:
             "epistemic_status": "experimental_provisional",
             "guardrail": (
                 "Transfer entropy is predictive information flow over discretized text states, "
-                "not causal influence. Affect outputs describe linguistic signals, not feelings."
+                "not causal influence. Lexicon affect scoring is retired; tone readings live on "
+                "the How we speak surface."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
         }
@@ -265,16 +442,20 @@ class ExperimentalDynamicsService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="population_manifest",
-                source_id=population_manifest.id,
-                target_type="analytical_artifact",
-                target_id=artifact.id,
-                relation="USES_POPULATION_MANIFEST",
-                run_id=run.id,
-            )
+        _core_insert(
+            self.session,
+            DerivationEdge,
+            [
+                {
+                    "id": new_id(),
+                    "source_type": "population_manifest",
+                    "source_id": population_manifest.id,
+                    "target_type": "analytical_artifact",
+                    "target_id": artifact.id,
+                    "relation": "USES_POPULATION_MANIFEST",
+                    "run_id": run.id,
+                }
+            ],
         )
         task.status = "completed"
         task.progress = 1
@@ -295,14 +476,10 @@ class ExperimentalDynamicsService:
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
         source_availability = snapshot_availability(self.session, snapshot.id)
-        rows = list(
-            self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-                .order_by(Message.resolved_timestamp, Message.id)
-            )
+        rows = load_experimental_snapshot_rows(
+            self.session,
+            corpus_id=snapshot.corpus_id,
+            snapshot_id=snapshot.id,
         )
         information_preparation = self._prepare_information(rows)
         information_family = information_preparation.get("hypothesis_family")
@@ -338,7 +515,8 @@ class ExperimentalDynamicsService:
             "epistemic_status": "experimental_provisional",
             "guardrail": (
                 "Transfer entropy is predictive information flow over discretized text states, "
-                "not causal influence. Affect outputs describe linguistic signals, not feelings."
+                "not causal influence. Lexicon affect scoring is retired; tone readings live on "
+                "the How we speak surface."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
         }
@@ -367,108 +545,22 @@ class ExperimentalDynamicsService:
         *,
         persist_annotations: bool = True,
     ) -> dict[str, Any]:
-        monthly: dict[str, list[dict[str, float]]] = defaultdict(list)
-        messages_with_signal = 0
-        for message, revision in rows:
-            tokens = TOKEN.findall(revision.text.casefold())
-            denominator = max(len(tokens), 1)
-            joined = " ".join(tokens)
-            counts = {
-                name: sum(token in terms for token in tokens)
-                + sum(phrase in joined for phrase in terms if " " in phrase)
-                for name, terms in LEXICONS.items()
-            }
-            signal = {
-                "valence": (counts["positive"] - counts["negative"]) / denominator,
-                "arousal": counts["arousal"] / denominator,
-                "dominance": (counts["dominant"] - counts["hedge"]) / denominator,
-                **{
-                    name: counts[name] / denominator
-                    for name in ("anger", "fear", "sadness", "joy", "frustration")
-                },
-            }
-            messages_with_signal += int(any(value != 0 for value in signal.values()))
-            monthly[message.resolved_timestamp.strftime("%Y-%m")].append(signal)
-            if persist_annotations:
-                annotation = Annotation(
-                    id=new_id(),
-                    snapshot_id=run.snapshot_id,
-                    run_id=run.id,
-                    object_type="message",
-                    object_id=message.id,
-                    kind="affect_signal",
-                    value={
-                        **signal,
-                        "observation_type": "linguistic_affect_signal",
-                        "denominator_tokens": len(tokens),
-                        "lexicon_version": "transparent-russian-affect-v0.1.0",
-                    },
-                    evidence=[
-                        {
-                            "object_type": "message",
-                            "object_id": message.id,
-                            "revision_id": revision.id,
-                            "start_codepoint": 0,
-                            "end_codepoint": len(revision.text),
-                            "exact_text_hash": revision.text_hash,
-                        }
-                    ],
-                    status="provisional",
-                    raw_confidence=None,
-                    calibrated_confidence=None,
-                    alternatives=[],
-                    provenance={
-                        "corpus_snapshot_id": run.snapshot_id,
-                        "pipeline_version": ANALYSIS_VERSION,
-                        "model_provider": "deterministic",
-                        "model": "transparent-russian-affect-lexicon",
-                        "analysis_run_id": run.id,
-                        "created_at": datetime.now(UTC).isoformat(),
-                    },
-                )
-                self.session.add(annotation)
-                self.session.flush()
-                self.session.add(
-                    DerivationEdge(
-                        id=new_id(),
-                        source_type="message_revision",
-                        source_id=revision.id,
-                        target_type="annotation",
-                        target_id=annotation.id,
-                        relation="DERIVES_LINGUISTIC_AFFECT_SIGNAL",
-                        run_id=run.id,
-                    )
-                )
-        dimensions = [
-            "valence",
-            "arousal",
-            "dominance",
-            "anger",
-            "fear",
-            "sadness",
-            "joy",
-            "frustration",
-        ]
-        trajectory = [
-            {
-                "month": month,
-                "messages": len(signals),
-                **{
-                    dimension: sum(item[dimension] for item in signals) / len(signals)
-                    for dimension in dimensions
-                },
-            }
-            for month, signals in sorted(monthly.items())
-        ]
+        del persist_annotations
+        del run
         return {
-            "status": "available",
-            "method": "transparent_lexicon_rates",
+            "status": LEXICON_AFFECT_RETIRED_STATUS,
+            "method": "lexicon_affect_retired",
             "unit": "message",
             "messages": len(rows),
-            "messages_with_nonzero_signal": messages_with_signal,
-            "dimensions": dimensions,
-            "monthly_trajectory": trajectory,
-            "interpretation": "linguistic_affect_signal_not_internal_emotion",
+            "messages_with_nonzero_signal": None,
+            "dimensions": [],
+            "monthly_trajectory": [],
+            "valence": None,
+            "arousal": None,
+            "interpretation": "lexicon_affect_retired_see_tone_surface",
+            "legacy_label": LEXICON_AFFECT_LEGACY_LABEL,
+            "redirect": TONE_SURFACE_REDIRECT,
+            "reason": "lexicon_affect_scoring_retired",
         }
 
     @staticmethod
@@ -485,9 +577,10 @@ class ExperimentalDynamicsService:
                 "participants": len(participants),
             }
         try:
-            matrix = TfidfVectorizer(
-                token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2
-            ).fit_transform([revision.text for _message, revision in eligible])
+            matrix = fit_sparse_tfidf_two_pass(
+                [revision.text for _message, revision in eligible],
+                min_df=2,
+            )
         except ValueError:
             return {
                 "status": "unavailable",
@@ -667,19 +760,16 @@ class ExperimentalDynamicsService:
                     continue
                 observed = ExperimentalDynamicsService._conditional_mutual_information(triples)
                 source_values = [item[1] for item in triples]
-                null = []
                 rng = random.Random(member_seed_schedule[member.id])
-                for _index in range(family.monte_carlo.execution_draws):
-                    shift = rng.randrange(1, len(source_values))
-                    shifted = source_values[shift:] + source_values[:shift]
-                    null.append(
-                        ExperimentalDynamicsService._conditional_mutual_information(
-                            [
-                                (item[0], shifted[index], item[2])
-                                for index, item in enumerate(triples)
-                            ]
-                        )
-                    )
+                shifts = np.fromiter(
+                    (
+                        rng.randrange(1, len(source_values))
+                        for _index in range(family.monte_carlo.execution_draws)
+                    ),
+                    dtype=int,
+                    count=family.monte_carlo.execution_draws,
+                )
+                null = ExperimentalDynamicsService._evaluate_te_null_shifts(triples, shifts)
                 raw_p = (sum(value >= observed for value in null) + 1) / (len(null) + 1)
                 raw_p_by_member[member.id] = raw_p
                 estimates_by_member[member.id] = {
@@ -732,6 +822,25 @@ class ExperimentalDynamicsService:
             "partial_information": pid,
             "causal_status": "predictive_association",
         }
+
+    @staticmethod
+    def _evaluate_te_null_shifts(
+        triples: list[tuple[int, int, int]],
+        shifts: np.ndarray,
+    ) -> list[float]:
+        source_values = [item[1] for item in triples]
+        output: list[float] = []
+        for shift in shifts.tolist():
+            shifted = source_values[shift:] + source_values[:shift]
+            output.append(
+                ExperimentalDynamicsService._conditional_mutual_information(
+                    [
+                        (item[0], shifted[index], item[2])
+                        for index, item in enumerate(triples)
+                    ]
+                )
+            )
+        return output
 
     @staticmethod
     def _conditional_mutual_information(triples: list[tuple[int, int, int]]) -> float:

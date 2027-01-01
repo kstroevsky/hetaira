@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDownRight, ArrowRight, ArrowUpRight, HelpCircle, RefreshCw } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { buildObservatory, fetchObservatory, fetchRecalculationStatus } from '../api/client'
 import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type { ObservatoryOverview } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
+import { LazyHowWeSpeak } from '../lazyViews'
+import type { SourceDeepLink } from '../sourceLinkState'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import type { GuideChapterId } from './guide/HowToReadView'
 import { MetricTip } from './MetricTip'
@@ -17,6 +19,10 @@ import { MonthBars } from './ui/MonthBars'
 import { monthName } from './ui/monthName'
 import { pluralRu } from './ui/pluralRu'
 import { SkeletonBox, SkeletonLines } from './ui/Skeleton'
+import { Tabs } from './ui/Tabs'
+import { LazyViewBoundary } from './ui/LazyViewBoundary'
+
+type OverviewPage = 'community' | 'how-we-speak'
 
 type ObservatoryOverviewProps = {
   corpusId: string
@@ -24,6 +30,11 @@ type ObservatoryOverviewProps = {
   snapshotId?: string
   onOpenEvidence: (messageId: string) => void
   onOpenGuide?: (chapter: GuideChapterId) => void
+  /** Controlled sub-page; used by «Эксперименты» to open «Как мы говорим». */
+  page?: OverviewPage
+  onPageChange?: (page: OverviewPage) => void
+  howWeSpeakRequest?: number
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 const number = new Intl.NumberFormat('ru-RU')
@@ -81,8 +92,33 @@ export function ObservatoryOverview({
   snapshotId,
   onOpenEvidence,
   onOpenGuide,
+  page,
+  onPageChange,
+  howWeSpeakRequest = 0,
+  onOpenSourceAnchor,
 }: ObservatoryOverviewProps) {
   const queryClient = useQueryClient()
+  const [innerPage, setInnerPage] = useState<OverviewPage>('community')
+  const lastHandledHowWeSpeakRequest = useRef(0)
+  const activePage = page ?? innerPage
+  const setActivePage = (next: OverviewPage) => {
+    onPageChange?.(next)
+    if (page === undefined) setInnerPage(next)
+  }
+  useEffect(() => {
+    if (page === undefined) setInnerPage('community')
+  }, [corpusId, page])
+  useEffect(() => {
+    if (howWeSpeakRequest === 0) {
+      lastHandledHowWeSpeakRequest.current = 0
+      return
+    }
+    if (howWeSpeakRequest > lastHandledHowWeSpeakRequest.current) {
+      lastHandledHowWeSpeakRequest.current = howWeSpeakRequest
+      onPageChange?.('how-we-speak')
+      setInnerPage('how-we-speak')
+    }
+  }, [howWeSpeakRequest, onPageChange])
   const overviewQuery = useQuery({
     queryKey: ['observatory', corpusId],
     queryFn: ({ signal }) => fetchObservatory(corpusId, signal),
@@ -106,71 +142,115 @@ export function ObservatoryOverview({
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', targetCorpusId] })
     },
   })
-  if (overviewQuery.isLoading) {
+  const overview = overviewQuery.data
+  const toneSnapshotId = snapshotId || overview?.snapshot.id || ''
+  const pageTabs = (
+    <Tabs
+      label="Разделы обзора"
+      value={activePage}
+      tabs={[
+        { id: 'community', label: 'Обзор сообщества' },
+        { id: 'how-we-speak', label: 'Как мы говорим' },
+      ]}
+      onChange={setActivePage}
+    />
+  )
+  if (activePage === 'how-we-speak') {
     return (
-      <MeasureSection>
-        <SkeletonBox label="Загружаем измерения…">
-          <SkeletonLines rows={6} />
-        </SkeletonBox>
-      </MeasureSection>
+      <div className="ov-sec">
+        {pageTabs}
+        <p>
+          <button type="button" className="ov-link" onClick={() => setActivePage('community')}>
+            ← Обзор сообщества
+          </button>
+        </p>
+        {toneSnapshotId ? (
+          <LazyViewBoundary resetKey={`${corpusId}:${toneSnapshotId}:how-we-speak`}>
+            <LazyHowWeSpeak
+              corpusId={corpusId}
+              snapshotId={toneSnapshotId}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+            />
+          </LazyViewBoundary>
+        ) : (
+          <p>Нужен снимок корпуса, чтобы открыть страницу «Как мы говорим».</p>
+        )}
+      </div>
     )
   }
-  const overview = overviewQuery.data
+  if (overviewQuery.isLoading) {
+    return (
+      <>
+        {pageTabs}
+        <MeasureSection>
+          <SkeletonBox label="Загружаем измерения…">
+            <SkeletonLines rows={6} />
+          </SkeletonBox>
+        </MeasureSection>
+      </>
+    )
+  }
   if (!overview || !overview.dimensions) {
     const blockedByPreflight = preflightQuery.data ? !preflightQuery.data.allowed : false
     return (
-      <MeasureSection>
-        <div className="hx-fig hx-dashed">
-          <h3>Измерения ещё не рассчитаны</h3>
-          <p>
-            Расчёт покажет активность по месяцам, распределение объёма, темы, сообщества и роли.
-            Всё считается на компьютере, где запущена Hetaira.
-          </p>
-          <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={() => buildMutation.mutate(corpusId)}
-            disabled={buildMutation.isPending || blockedByPreflight}
-          >
-            <RefreshCw aria-hidden="true" size={16} />{' '}
-            {buildMutation.isPending ? 'Рассчитываем…' : 'Рассчитать измерения'}
-          </button>
-          {buildMutation.error ? (
-            <strong className="annotation-error" role="alert">{String(buildMutation.error)}</strong>
-          ) : null}
-        </div>
-      </MeasureSection>
+      <>
+        {pageTabs}
+        <MeasureSection>
+          <div className="hx-fig hx-dashed">
+            <h3>Измерения ещё не рассчитаны</h3>
+            <p>
+              Расчёт покажет активность по месяцам, распределение объёма, темы, сообщества и роли.
+              Всё считается на компьютере, где запущена Hetaira.
+            </p>
+            <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => buildMutation.mutate(corpusId)}
+              disabled={buildMutation.isPending || blockedByPreflight}
+            >
+              <RefreshCw aria-hidden="true" size={16} />{' '}
+              {buildMutation.isPending ? 'Рассчитываем…' : 'Рассчитать измерения'}
+            </button>
+            {buildMutation.error ? (
+              <strong className="annotation-error" role="alert">{String(buildMutation.error)}</strong>
+            ) : null}
+          </div>
+        </MeasureSection>
+      </>
     )
   }
   const stale = (statusQuery.data?.stale_run_types ?? []).includes('observatory-overview')
   const otherSnapshot = Boolean(snapshotId) && overview.snapshot.id !== snapshotId
   return (
-    <MeasureSection
-      side={
-        <>
-          {onOpenGuide ? (
-            <button type="button" className="ov-link" onClick={() => onOpenGuide('signs')}>
-              <HelpCircle aria-hidden="true" size={15} />
-              Словарь с рисунками
-            </button>
-          ) : null}
-          {stale ? <span className="hx-chip warn">Расчёт старше правки авторства</span> : null}
-        </>
-      }
-    >
-      {otherSnapshot ? (
-        <p className="search-banner warning" role="status">
-          Эти числа рассчитаны для снимка {overview.snapshot.id.slice(0, 8)}, а открыт снимок{' '}
-          {snapshotId?.slice(0, 8)}: они описывают другой набор сообщений.
-        </p>
-      ) : null}
-      <OverviewContent
-        key={`${corpusId}:${snapshotId ?? 'latest'}`}
-        overview={overview}
-        onOpenEvidence={onOpenEvidence}
-      />
-    </MeasureSection>
+    <>
+      {pageTabs}
+      <MeasureSection
+        side={
+          <>
+            {onOpenGuide ? (
+              <button type="button" className="ov-link" onClick={() => onOpenGuide('signs')}>
+                <HelpCircle aria-hidden="true" size={15} />
+                Словарь с рисунками
+              </button>
+            ) : null}
+            {stale ? <span className="hx-chip warn">Расчёт старше правки авторства</span> : null}
+          </>
+        }
+      >
+        {otherSnapshot ? (
+          <p className="search-banner warning" role="status">
+            Эти числа рассчитаны для снимка {overview.snapshot.id.slice(0, 8)}, а открыт снимок{' '}
+            {snapshotId?.slice(0, 8)}: они описывают другой набор сообщений.
+          </p>
+        ) : null}
+        <OverviewContent
+          key={`${corpusId}:${snapshotId ?? 'latest'}`}
+          overview={overview}
+          onOpenEvidence={onOpenEvidence}
+        />
+      </MeasureSection>
+    </>
   )
 }
 

@@ -27,6 +27,7 @@ from .models import (
     Participant,
     ParticipantIdentity,
     ResponseRelation,
+    SnapshotMessageObservation,
     SnapshotMessageRevision,
     SourceArtifact,
     new_id,
@@ -446,6 +447,13 @@ class CorpusSliceService:
             )
         self.session.flush()
         populate_snapshot_facts_in_session(self.session, slice_corpus.id, slice_snapshot.id)
+        self._copy_slice_observations(
+            source_corpus_id=source_corpus.id,
+            source_snapshot_id=source_snapshot.id,
+            slice_snapshot_id=slice_snapshot.id,
+            msg_id_map=msg_id_map,
+            new_rev_pairs=new_rev_pairs,
+        )
         copy_reactors(
             self.session,
             source_snapshot.id,
@@ -480,6 +488,55 @@ class CorpusSliceService:
             "date_from": preview["date_from"],
             "date_to_exclusive": preview["date_to_exclusive"],
         }
+
+    def _copy_slice_observations(
+        self,
+        *,
+        source_corpus_id: str,
+        source_snapshot_id: str,
+        slice_snapshot_id: str,
+        msg_id_map: dict[str, Message],
+        new_rev_pairs: list[tuple[Message, MessageRevision]],
+    ) -> None:
+        """Append remapped source observations onto the new slice snapshot."""
+        if not msg_id_map:
+            return
+        new_rev_by_msg = {new_msg.id: new_rev.id for new_msg, new_rev in new_rev_pairs}
+        source_ids = list(msg_id_map)
+        observations = list(
+            self.session.scalars(
+                select(SnapshotMessageObservation)
+                .join(Message, Message.id == SnapshotMessageObservation.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    SnapshotMessageObservation.snapshot_id == source_snapshot_id,
+                    Conversation.corpus_id == source_corpus_id,
+                    SnapshotMessageObservation.message_id.in_(source_ids),
+                )
+                .order_by(SnapshotMessageObservation.message_id)
+            )
+        )
+        for obs in observations:
+            new_msg = msg_id_map.get(obs.message_id)
+            if new_msg is None:
+                continue
+            new_rev_id = new_rev_by_msg.get(new_msg.id)
+            if new_rev_id is None:
+                continue
+            self.session.add(
+                SnapshotMessageObservation(
+                    id=new_id(),
+                    snapshot_id=slice_snapshot_id,
+                    message_id=new_msg.id,
+                    revision_id=new_rev_id,
+                    presence_status=obs.presence_status,
+                    reactions=list(obs.reactions or []),
+                    reactions_hash=obs.reactions_hash,
+                    observed_sender_name=obs.observed_sender_name,
+                    merge_provenance=dict(obs.merge_provenance or {}),
+                )
+            )
+        self.session.flush()
 
     # ------------------------------------------------------------------
     # Corpus & date-slice lifecycle metadata, rename, and safe deletion
@@ -693,6 +750,18 @@ class CorpusSliceService:
                 ("corpus_read_epochs", "corpus_id", [corpus_id]),
                 ("snapshot_message_facts", "snapshot_id", snapshot_ids),
                 ("snapshot_message_reactors", "snapshot_id", snapshot_ids),
+                ("snapshot_reaction_events", "snapshot_id", snapshot_ids),
+                ("snapshot_tone_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_sign_uses", "snapshot_id", snapshot_ids),
+                ("person_message_facts", "snapshot_id", snapshot_ids),
+                ("lab_message_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_voice_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_irony_pairs", "snapshot_id", snapshot_ids),
+                ("snapshot_frame_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_reply_opportunities", "snapshot_id", snapshot_ids),
+                ("snapshot_talk_shapes", "snapshot_id", snapshot_ids),
+                ("snapshot_lemma_shift", "snapshot_id", snapshot_ids),
+                ("snapshot_reaction_cascades", "snapshot_id", snapshot_ids),
             ):
                 aux_tbl = Base.metadata.tables.get(aux_name)
                 if aux_tbl is None or not target_ids or not conn_inspector.has_table(aux_name):

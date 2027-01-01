@@ -132,7 +132,7 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
     run = db_session.get(AnalysisRun, artifact.run_id)
 
     assert run is not None
-    assert run.configuration["resource_preflight"]["execution_class"] == "SMALL-N RESEARCH"
+    assert run.configuration["resource_preflight"]["execution_class"] == "MATRIX"
     assert repeated.id == artifact.id
     assert payload["state_specification"] == {
         "carry_forward_policy": "NONE",
@@ -303,8 +303,25 @@ def test_abstained_endpoint_and_observed_unsigned_position_remain_distinct(
         )
     )
     assert len(rows) >= 3
-    neutral_observation, neutral_annotation = rows[0]
-    _abstained_observation, abstained_annotation = rows[-1]
+    # Foundation annotations share created_at, so UUID order is unstable. Keep a
+    # neutralized endpoint that still has a different-holder comparison partner
+    # after the abstained endpoint is excluded.
+    pair = next(
+        (
+            ((left_observation, left_annotation), (right_observation, right_annotation))
+            for index, (left_observation, left_annotation) in enumerate(rows)
+            for right_observation, right_annotation in rows[index + 1 :]
+            if left_observation.holder_id != right_observation.holder_id
+        ),
+        None,
+    )
+    assert pair is not None
+    (neutral_observation, neutral_annotation), (_partner_observation, partner_annotation) = pair
+    abstained_annotation = next(
+        annotation
+        for _observation, annotation in rows
+        if annotation.id not in {neutral_annotation.id, partner_annotation.id}
+    )
     neutral_observation.position = "neutral"
     abstained_annotation.status = "ABSTAIN"
     db_session.commit()

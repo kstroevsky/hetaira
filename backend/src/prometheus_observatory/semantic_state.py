@@ -5,16 +5,24 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import permutations
 from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sklearn.decomposition import NMF, LatentDirichletAllocation
+from scipy import sparse
+from sklearn.decomposition import (
+    NMF,
+    LatentDirichletAllocation,
+    MiniBatchDictionaryLearning,
+    MiniBatchNMF,
+)
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 from sklearn.metrics import adjusted_rand_score, pairwise_distances
-from sqlalchemy import select
+from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -40,6 +48,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -48,6 +57,7 @@ from .models import (
     Message,
     MessageFeature,
     MessageRevision,
+    Participant,
     RecoveryReport,
     SegmentationRun,
     SnapshotMessageRevision,
@@ -95,6 +105,319 @@ STATE_FEATURES = (
     "participant_entropy",
     "mean_length",
 )
+SEMANTIC_TOKEN_PATTERN = r"(?u)\b[а-яёa-z][а-яёa-z]+\b"
+SCALAR_SCAN_BATCH = 500
+CORE_INSERT_BATCH = 1000
+ONLINE_TOPIC_VERSION = "minibatch-nmf-online-dictionary@0.1.0"
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticScanMessage:
+    id: str
+    conversation_id: str
+    sender_id: str | None
+    resolved_timestamp: datetime
+    source_timezone_assumption: str | None
+    reply_to_external_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticScanRevision:
+    id: str
+    text: str
+
+
+SemanticScanRow = tuple[SemanticScanMessage, SemanticScanRevision]
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped_at = datetime.now(UTC)
+    prepared = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped_at)
+        prepared.append(item)
+    for start in range(0, len(prepared), CORE_INSERT_BATCH):
+        session.execute(insert(model), prepared[start : start + CORE_INSERT_BATCH])
+
+
+def load_semantic_snapshot_rows(
+    session: Session,
+    *,
+    corpus_id: str,
+    snapshot_id: str,
+    batch_size: int = SCALAR_SCAN_BATCH,
+) -> list[SemanticScanRow]:
+    """Batched scalar scan with composite ownership and zero raw_metadata reads."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    rows: list[SemanticScanRow] = []
+    cursor_timestamp: datetime | None = None
+    cursor_id: str | None = None
+    while True:
+        statement = (
+            select(
+                Message.id,
+                Message.conversation_id,
+                Participant.id,
+                Message.resolved_timestamp,
+                Message.source_timezone_assumption,
+                Message.reply_to_external_id,
+                MessageRevision.id,
+                MessageRevision.text,
+                MessageRevision.message_id,
+            )
+            .select_from(Message)
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.message_id == Message.id,
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                ),
+            )
+            .join(
+                MessageRevision,
+                MessageRevision.id == SnapshotMessageRevision.revision_id,
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
+            .where(
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+                MessageRevision.text != "",
+            )
+            .order_by(Message.resolved_timestamp, Message.id)
+            .limit(batch_size)
+        )
+        if cursor_timestamp is not None and cursor_id is not None:
+            statement = statement.where(
+                or_(
+                    Message.resolved_timestamp > cursor_timestamp,
+                    and_(
+                        Message.resolved_timestamp == cursor_timestamp,
+                        Message.id > cursor_id,
+                    ),
+                )
+            )
+        batch = session.execute(statement).all()
+        if not batch:
+            break
+        for (
+            message_id,
+            conversation_id,
+            sender_id,
+            resolved_timestamp,
+            source_timezone_assumption,
+            reply_to_external_id,
+            revision_id,
+            text,
+            revision_message_id,
+        ) in batch:
+            if revision_message_id != message_id:
+                continue
+            rows.append(
+                (
+                    SemanticScanMessage(
+                        id=message_id,
+                        conversation_id=conversation_id,
+                        sender_id=sender_id,
+                        resolved_timestamp=_as_utc(resolved_timestamp),
+                        source_timezone_assumption=source_timezone_assumption,
+                        reply_to_external_id=reply_to_external_id,
+                    ),
+                    SemanticScanRevision(id=revision_id, text=text),
+                )
+            )
+        last = batch[-1]
+        cursor_timestamp = last[3]
+        cursor_id = last[0]
+        if len(batch) < batch_size:
+            break
+    return rows
+
+
+def scalar_rows_from_orm(
+    session: Session,
+    corpus_id: str,
+    orm_rows: Sequence[tuple[Message, MessageRevision]],
+) -> list[SemanticScanRow]:
+    """Project as-of ORM rows onto scalars without reading Message.raw_metadata."""
+    participant_ids = set(
+        session.scalars(select(Participant.id).where(Participant.corpus_id == corpus_id))
+    )
+    conversation_ids = set(
+        session.scalars(select(Conversation.id).where(Conversation.corpus_id == corpus_id))
+    )
+    output: list[SemanticScanRow] = []
+    for message, revision in orm_rows:
+        if revision.message_id != message.id:
+            continue
+        if message.conversation_id not in conversation_ids:
+            continue
+        sender_id = message.sender_id if message.sender_id in participant_ids else None
+        output.append(
+            (
+                SemanticScanMessage(
+                    id=message.id,
+                    conversation_id=message.conversation_id,
+                    sender_id=sender_id,
+                    resolved_timestamp=_as_utc(message.resolved_timestamp),
+                    source_timezone_assumption=message.source_timezone_assumption,
+                    reply_to_external_id=message.reply_to_external_id,
+                ),
+                SemanticScanRevision(id=revision.id, text=revision.text),
+            )
+        )
+    return output
+
+
+def exact_two_pass_document_frequency(
+    documents: Sequence[str],
+    *,
+    min_df: int = 2,
+    token_pattern: str = SEMANTIC_TOKEN_PATTERN,
+) -> tuple[sparse.csr_matrix, dict[str, int], np.ndarray]:
+    """Pass 1 counts DF; pass 2 keeps terms with DF >= min_df."""
+    counter = CountVectorizer(token_pattern=token_pattern, min_df=1)
+    raw_counts = counter.fit_transform(documents).tocsr()
+    document_frequency = np.asarray((raw_counts > 0).sum(axis=0)).ravel()
+    names = counter.get_feature_names_out()
+    kept = [
+        str(name)
+        for name, frequency in zip(names, document_frequency, strict=True)
+        if int(frequency) >= min_df
+    ]
+    if not kept:
+        raise ValueError("empty vocabulary after min_df")
+    vocabulary = {term: index for index, term in enumerate(kept)}
+    filtered = CountVectorizer(token_pattern=token_pattern, vocabulary=vocabulary)
+    matrix = filtered.fit_transform(documents).tocsr()
+    kept_df = np.asarray((matrix > 0).sum(axis=0)).ravel()
+    return matrix, vocabulary, kept_df
+
+
+def _dense_vector_block(vectors: Sequence[Any]) -> np.ndarray:
+    if not vectors:
+        return np.zeros((0, 0), dtype=float)
+    first = vectors[0]
+    if sparse.issparse(first):
+        return sparse.vstack([item.tocsr() for item in vectors], format="csr").toarray()
+    return np.asarray(vectors, dtype=float)
+
+
+def fit_sparse_tfidf_two_pass(
+    documents: Sequence[str],
+    *,
+    min_df: int = 2,
+    token_pattern: str = SEMANTIC_TOKEN_PATTERN,
+) -> tuple[sparse.csr_matrix, TfidfVectorizer]:
+    """Exact two-pass DF followed by sparse CSR TF-IDF on the frozen vocabulary."""
+    _counts, vocabulary, _df = exact_two_pass_document_frequency(
+        documents,
+        min_df=min_df,
+        token_pattern=token_pattern,
+    )
+    vectorizer = TfidfVectorizer(token_pattern=token_pattern, vocabulary=vocabulary)
+    matrix = vectorizer.fit_transform(documents).tocsr()
+    return matrix, vectorizer
+
+
+def fit_online_nmf_topics(
+    documents: Sequence[str],
+    *,
+    topic_count: int,
+    batch_size: int = 256,
+    random_state: int = TOPIC_BASE_RANDOM_STATE,
+    method: Literal["minibatch_nmf", "online_dictionary"] = "minibatch_nmf",
+) -> dict[str, Any]:
+    """Opt-in large-N topic helper. Frequent Directions is never used for NMF."""
+    if topic_count < 1:
+        raise ValueError("topic_count must be positive")
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    try:
+        matrix, vectorizer = fit_sparse_tfidf_two_pass(documents, min_df=2)
+    except ValueError:
+        return {
+            "status": "unavailable",
+            "reason": "insufficient_vocabulary",
+            "version": ONLINE_TOPIC_VERSION,
+            "method": method,
+            "frequent_directions": "forbidden_for_nmf",
+        }
+    if matrix.shape[1] < topic_count or matrix.shape[0] < topic_count:
+        return {
+            "status": "unavailable",
+            "reason": "insufficient_documents_or_vocabulary_for_topic_count",
+            "version": ONLINE_TOPIC_VERSION,
+            "method": method,
+            "frequent_directions": "forbidden_for_nmf",
+        }
+    if method == "minibatch_nmf":
+        model: MiniBatchNMF | MiniBatchDictionaryLearning = MiniBatchNMF(
+            n_components=topic_count,
+            random_state=random_state,
+            batch_size=batch_size,
+            max_iter=200,
+        )
+    elif method == "online_dictionary":
+        model = MiniBatchDictionaryLearning(
+            n_components=topic_count,
+            random_state=random_state,
+            batch_size=batch_size,
+            shuffle=False,
+            positive_dict=True,
+            positive_code=True,
+            max_iter=200,
+        )
+    else:
+        raise ValueError("method must be minibatch_nmf or online_dictionary")
+    for start in range(0, matrix.shape[0], batch_size):
+        model.partial_fit(matrix[start : start + batch_size])
+    components = np.asarray(model.components_, dtype=float)
+    weights = np.asarray(model.transform(matrix), dtype=float)
+    names = vectorizer.get_feature_names_out()
+    topics = []
+    for topic_id in range(topic_count):
+        top = components[topic_id].argsort()[::-1][:8]
+        topics.append(
+            {
+                "topic_id": topic_id,
+                "terms": [str(names[index]) for index in top],
+            }
+        )
+    return {
+        "status": "available",
+        "version": ONLINE_TOPIC_VERSION,
+        "method": method,
+        "topic_count": topic_count,
+        "batch_size": batch_size,
+        "random_state": random_state,
+        "document_order": "input_chronological_or_caller_declared",
+        "objective": (
+            "stationary_point_of_nonconvex_objective_under_declared_order_and_seed"
+        ),
+        "frequent_directions": "forbidden_for_nmf",
+        "registered_path": False,
+        "topics": topics,
+        "assignments": weights.argmax(axis=1).tolist(),
+        "fit_document_count": int(matrix.shape[0]),
+    }
 
 
 class TopicReliabilityReport(BaseModel):
@@ -494,25 +817,12 @@ class SemanticStateService:
             else None
         )
         rows = (
-            as_of.rows
+            scalar_rows_from_orm(self.session, corpus_id, as_of.rows)
             if as_of is not None
-            else list(
-                self.session.execute(
-                    select(Message, MessageRevision)
-                    .join(
-                        SnapshotMessageRevision,
-                        SnapshotMessageRevision.message_id == Message.id,
-                    )
-                    .join(
-                        MessageRevision,
-                        MessageRevision.id == SnapshotMessageRevision.revision_id,
-                    )
-                    .where(
-                        SnapshotMessageRevision.snapshot_id == snapshot.id,
-                        MessageRevision.text != "",
-                    )
-                    .order_by(Message.resolved_timestamp, Message.id)
-                )
+            else load_semantic_snapshot_rows(
+                self.session,
+                corpus_id=corpus_id,
+                snapshot_id=snapshot.id,
             )
         )
         rows = [(message, revision) for message, revision in rows if revision.text != ""]
@@ -736,76 +1046,74 @@ class SemanticStateService:
             semantic_window_eligibility,
             semantic_window_family,
         )
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="snapshot_manifest",
-                dependency_key=snapshot.id,
-                fingerprint=snapshot.manifest_hash,
-            )
-        )
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="segmentation_run",
-                dependency_key=segmentation.id,
-                fingerprint=segmentation.fingerprint,
-            )
-        )
+        fingerprint_rows = [
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "snapshot_manifest",
+                "dependency_key": snapshot.id,
+                "fingerprint": snapshot.manifest_hash,
+            },
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "segmentation_run",
+                "dependency_key": segmentation.id,
+                "fingerprint": segmentation.fingerprint,
+            },
+        ]
         if semantic_window_eligibility["status"] == "available":
-            self.session.add_all(
+            fingerprint_rows.extend(
                 [
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="semantic_window_recovery_report",
-                        dependency_key=semantic_window_eligibility["recovery_report_id"],
-                        fingerprint=semantic_window_eligibility["recovery_report_hash"],
-                    ),
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="semantic_window_recovery_contract",
-                        dependency_key=semantic_window_eligibility[
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "semantic_window_recovery_report",
+                        "dependency_key": semantic_window_eligibility["recovery_report_id"],
+                        "fingerprint": semantic_window_eligibility["recovery_report_hash"],
+                    },
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "semantic_window_recovery_contract",
+                        "dependency_key": semantic_window_eligibility[
                             "recovery_contract_report_id"
                         ],
-                        fingerprint=semantic_window_eligibility["recovery_contract_hash"],
-                    ),
+                        "fingerprint": semantic_window_eligibility["recovery_contract_hash"],
+                    },
                 ]
             )
         if latent_state_recovery["status"] == "bound":
-            self.session.add_all(
+            fingerprint_rows.extend(
                 [
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="latent_state_recovery_report",
-                        dependency_key=latent_state_recovery["recovery_report_id"],
-                        fingerprint=latent_state_recovery["recovery_report_hash"],
-                    ),
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="latent_state_recovery_contract",
-                        dependency_key=latent_state_recovery["recovery_contract_report_id"],
-                        fingerprint=latent_state_recovery["recovery_contract_hash"],
-                    ),
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "latent_state_recovery_report",
+                        "dependency_key": latent_state_recovery["recovery_report_id"],
+                        "fingerprint": latent_state_recovery["recovery_report_hash"],
+                    },
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "latent_state_recovery_contract",
+                        "dependency_key": latent_state_recovery["recovery_contract_report_id"],
+                        "fingerprint": latent_state_recovery["recovery_contract_hash"],
+                    },
                 ]
             )
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="observation_coverage",
-                dependency_key=observation_dependency["mode"],
-                fingerprint=hashlib.sha256(
+        fingerprint_rows.append(
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "observation_coverage",
+                "dependency_key": observation_dependency["mode"],
+                "fingerprint": hashlib.sha256(
                     json.dumps(
                         observation_dependency, sort_keys=True, separators=(",", ":")
                     ).encode()
                 ).hexdigest(),
-            )
+            }
         )
         dependency_fingerprint = (
             resolution.content_hash
@@ -816,23 +1124,24 @@ class SemanticStateService:
                 ).encode()
             ).hexdigest()
         )
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type=(
+        fingerprint_rows.append(
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": (
                     "feature_set_manifest"
                     if effective_requirement
                     else "representation_specification"
                 ),
-                dependency_key=(
+                "dependency_key": (
                     resolution.manifest_id
                     if resolution and resolution.manifest_id
                     else dependency_specification["representation"]
                 ),
-                fingerprint=dependency_fingerprint,
-            )
+                "fingerprint": dependency_fingerprint,
+            }
         )
+        _core_insert(self.session, DependencyFingerprint, fingerprint_rows)
         topic = self._topic_challengers(
             documents,
             months,
@@ -934,16 +1243,20 @@ class SemanticStateService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="population_manifest",
-                source_id=population_manifest.id,
-                target_type="analytical_artifact",
-                target_id=artifact.id,
-                relation="USES_POPULATION_MANIFEST",
-                run_id=run.id,
-            )
+        _core_insert(
+            self.session,
+            DerivationEdge,
+            [
+                {
+                    "id": new_id(),
+                    "source_type": "population_manifest",
+                    "source_id": population_manifest.id,
+                    "target_type": "analytical_artifact",
+                    "target_id": artifact.id,
+                    "relation": "USES_POPULATION_MANIFEST",
+                    "run_id": run.id,
+                }
+            ],
         )
         task.status = "completed"
         task.progress = 1
@@ -1171,7 +1484,7 @@ class SemanticStateService:
 
     @staticmethod
     def _temporal_scope(
-        rows: list[tuple[Message, MessageRevision]],
+        rows: list[SemanticScanRow],
         as_of: AsOfSnapshot | None,
         source_availability: SnapshotAvailability,
     ) -> dict[str, Any]:
@@ -1268,12 +1581,11 @@ class SemanticStateService:
     def _planned_topic_count(documents: list[str]) -> int | None:
         if len(documents) < 6:
             return None
-        vectorizer = CountVectorizer(
-            token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b",
-            min_df=2,
-        )
         try:
-            matrix = vectorizer.fit_transform(documents)
+            matrix, _vocabulary, _df = exact_two_pass_document_frequency(
+                documents,
+                min_df=2,
+            )
         except ValueError:
             return None
         if matrix.shape[1] < 2:
@@ -1350,12 +1662,11 @@ class SemanticStateService:
     ) -> dict[str, Any]:
         evaluation_documents = evaluation_documents or documents
         evaluation_months = evaluation_months or months
-        vectorizer = CountVectorizer(
-            token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b",
-            min_df=min_df,
-        )
         try:
-            count_matrix = vectorizer.fit_transform(documents)
+            count_matrix, vocabulary, _df = exact_two_pass_document_frequency(
+                documents,
+                min_df=min_df,
+            )
         except ValueError:
             return {"status": "unavailable", "reason": "insufficient_vocabulary"}
         if count_matrix.shape[1] < topic_count or count_matrix.shape[0] < topic_count:
@@ -1364,12 +1675,20 @@ class SemanticStateService:
                 "reason": "insufficient_documents_or_vocabulary_for_topic_count",
             }
 
-        evaluation_count = vectorizer.transform(evaluation_documents)
-        names = vectorizer.get_feature_names_out()
+        count_vectorizer = CountVectorizer(
+            token_pattern=SEMANTIC_TOKEN_PATTERN,
+            vocabulary=vocabulary,
+        )
+        count_vectorizer.fit(documents)
+        evaluation_count = count_vectorizer.transform(evaluation_documents)
+        names = np.asarray(sorted(vocabulary, key=vocabulary.get))
         if method == "nmf":
-            tfidf = TfidfVectorizer(vocabulary=vectorizer.vocabulary_)
-            training_matrix = tfidf.fit_transform(documents)
-            evaluation_matrix = tfidf.transform(evaluation_documents)
+            tfidf = TfidfVectorizer(
+                token_pattern=SEMANTIC_TOKEN_PATTERN,
+                vocabulary=vocabulary,
+            )
+            training_matrix = tfidf.fit_transform(documents).tocsr()
+            evaluation_matrix = tfidf.transform(evaluation_documents).tocsr()
             model = NMF(
                 n_components=topic_count,
                 init=nmf_init,
@@ -1938,9 +2257,11 @@ class SemanticStateService:
                     },
                 ).model_dump(mode="json", by_alias=True),
             }
-        count = CountVectorizer(token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2)
         try:
-            count_matrix = count.fit_transform(documents)
+            count_matrix, _vocabulary, _df = exact_two_pass_document_frequency(
+                documents,
+                min_df=2,
+            )
         except ValueError:
             unavailable = {"status": "unavailable", "reason": "insufficient_vocabulary"}
             return {
@@ -2087,9 +2408,7 @@ class SemanticStateService:
             return {**base, "status": "unavailable", "reason": "no_message_contexts"}
         if feature_resolution is None:
             try:
-                matrix = TfidfVectorizer(
-                    token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2
-                ).fit_transform(documents)
+                matrix, _vectorizer = fit_sparse_tfidf_two_pass(documents, min_df=2)
             except ValueError:
                 return {
                     **base,
@@ -2099,7 +2418,7 @@ class SemanticStateService:
                     "representation_role": "lexical_message_proxy",
                 }
             vectors = {
-                message.id: matrix.getrow(index).toarray().ravel()
+                message.id: matrix.getrow(index)
                 for index, (message, _revision) in enumerate(rows)
             }
             representation = "tfidf_lexical_message_proxy"
@@ -2144,7 +2463,7 @@ class SemanticStateService:
             representation_role = "contextual_message_proxy"
             feature_set_id = manifest.id
 
-        by_conversation: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+        by_conversation: dict[str, list[SemanticScanRow]] = defaultdict(list)
         for message, revision in rows:
             by_conversation[message.conversation_id].append((message, revision))
         inventory: list[dict[str, Any]] = []
@@ -2153,7 +2472,7 @@ class SemanticStateService:
             conversation_rows.sort(
                 key=lambda item: (item[0].resolved_timestamp, item[0].id)
             )
-            grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+            grouped: dict[str, list[SemanticScanRow]] = defaultdict(list)
             for message, revision in conversation_rows:
                 grouped[self._semantic_month(message.resolved_timestamp)].append(
                     (message, revision)
@@ -2235,7 +2554,7 @@ class SemanticStateService:
     def _semantic_month_window(
         conversation_id: str,
         month: str,
-        rows: list[tuple[Message, MessageRevision]],
+        rows: list[SemanticScanRow],
         observation: ObservationArtifacts | None,
         *,
         predictive_as_of: bool,
@@ -2308,12 +2627,12 @@ class SemanticStateService:
         conversation_id: str,
         window_id: str,
         months: list[str],
-        rows: list[tuple[Message, MessageRevision]],
+        rows: list[SemanticScanRow],
         observation: ObservationArtifacts | None,
         *,
         predictive_as_of: bool,
     ) -> dict[str, Any]:
-        grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+        grouped: dict[str, list[SemanticScanRow]] = defaultdict(list)
         for message, revision in rows:
             grouped[cls._semantic_month(message.resolved_timestamp)].append((message, revision))
         components = [
@@ -2367,8 +2686,8 @@ class SemanticStateService:
     @classmethod
     def _semantic_calendar_sensitivity(
         cls,
-        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
-        vectors: dict[str, np.ndarray],
+        by_conversation: dict[str, list[SemanticScanRow]],
+        vectors: dict[str, Any],
         *,
         observation_artifacts: dict[str, ObservationArtifacts],
         predictive_as_of: bool,
@@ -2380,7 +2699,7 @@ class SemanticStateService:
         comparisons: list[dict[str, Any]] = []
         boundary_conversations: list[dict[str, Any]] = []
         for conversation_id, conversation_rows in sorted(by_conversation.items()):
-            grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+            grouped: dict[str, list[SemanticScanRow]] = defaultdict(list)
             for message, revision in conversation_rows:
                 grouped[cls._semantic_month(message.resolved_timestamp)].append(
                     (message, revision)
@@ -2408,7 +2727,7 @@ class SemanticStateService:
             else:
                 raise ValueError(f"unsupported calendar sensitivity policy: {policy}")
 
-            windows: list[tuple[dict[str, Any], list[tuple[Message, MessageRevision]]]] = []
+            windows: list[tuple[dict[str, Any], list[SemanticScanRow]]] = []
             for window_id, months in declared:
                 window_rows = [
                     item for month in months for item in grouped.get(month, [])
@@ -2488,8 +2807,8 @@ class SemanticStateService:
     @classmethod
     def _semantic_occurrence_balanced_sensitivity(
         cls,
-        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
-        vectors: dict[str, np.ndarray],
+        by_conversation: dict[str, list[SemanticScanRow]],
+        vectors: dict[str, Any],
         *,
         observation_artifacts: dict[str, ObservationArtifacts],
         predictive_as_of: bool,
@@ -2535,7 +2854,7 @@ class SemanticStateService:
                     continue
                 term_inventory: list[dict[str, Any]] = []
                 windows: list[
-                    tuple[dict[str, Any], list[tuple[Message, MessageRevision]]]
+                    tuple[dict[str, Any], list[SemanticScanRow]]
                 ] = []
                 start_index = events[0][0]
                 accumulated = 0
@@ -2667,8 +2986,8 @@ class SemanticStateService:
     @classmethod
     def _semantic_sensitivity_specifications(
         cls,
-        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
-        vectors: dict[str, np.ndarray],
+        by_conversation: dict[str, list[SemanticScanRow]],
+        vectors: dict[str, Any],
         *,
         observation_artifacts: dict[str, ObservationArtifacts],
         predictive_as_of: bool,
@@ -2742,9 +3061,9 @@ class SemanticStateService:
         conversation_id: str,
         left_window: dict[str, Any],
         right_window: dict[str, Any],
-        left_rows: list[tuple[Message, MessageRevision]],
-        right_rows: list[tuple[Message, MessageRevision]],
-        vectors: dict[str, np.ndarray],
+        left_rows: list[SemanticScanRow],
+        right_rows: list[SemanticScanRow],
+        vectors: dict[str, Any],
         eligibility_policy: dict[str, Any],
         term_filter: set[str] | None = None,
     ) -> dict[str, Any]:
@@ -3025,7 +3344,7 @@ class SemanticStateService:
 
     @staticmethod
     def _semantic_term_support(
-        rows: list[tuple[Message, MessageRevision]],
+        rows: list[SemanticScanRow],
     ) -> tuple[dict[str, dict[str, Any]], int]:
         terms: dict[str, dict[str, Any]] = defaultdict(
             lambda: {
@@ -3053,9 +3372,9 @@ class SemanticStateService:
         return terms, token_count
 
     @staticmethod
-    def _bounded_exact_apd(left: list[np.ndarray], right: list[np.ndarray]) -> float:
-        left_matrix = np.asarray(left, dtype=float)
-        right_matrix = np.asarray(right, dtype=float)
+    def _bounded_exact_apd(left: list[Any], right: list[Any]) -> float:
+        left_matrix = _dense_vector_block(left)
+        right_matrix = _dense_vector_block(right)
         total = 0.0
         count = 0
         for start in range(0, len(left_matrix), 256):

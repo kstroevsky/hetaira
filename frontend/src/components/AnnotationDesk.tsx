@@ -1,5 +1,5 @@
 import { Plus, Snowflake } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type {
   AnnotationSet,
@@ -12,7 +12,22 @@ import type {
 import { CollectionPagination } from './CollectionPagination'
 import { MethodTip } from './MethodTip'
 import { usePagedItems } from './pagedCollection'
-import { decisionRu, isMarked, kindRu, labelsOf, SET_STATUS, SPLITS, valueRu } from './ui/annotationLabels'
+import {
+  decisionRu,
+  isMarked,
+  isToneTask,
+  kindRu,
+  labelsOf,
+  protocolRu,
+  SET_STATUS,
+  sliceByCodepoints,
+  sliceByUtf16FromCodepoints,
+  SPLITS,
+  type ToneJudgmentPayload,
+  utf16Offset,
+  validatedTargetSpan,
+  valueRu,
+} from './ui/annotationLabels'
 import { countRu, dateTimeRu, intRu, shareRu } from './ui/formatRu'
 import { MethodFigure } from './ui/MethodFrame'
 import { ReviewButtons } from './ui/ReviewButtons'
@@ -77,7 +92,7 @@ type AnnotationDeskProps = {
   onJudgmentStatusChange: (value: 'PRESENT' | 'ABSENT' | 'ABSTAIN') => void
   onAddDraft: () => void
   onRemoveDraft: (draftId: number) => void
-  onAnnotate: () => void
+  onAnnotate: (payload?: ToneJudgmentPayload) => void
   onReview: (annotationId: string, decision: 'confirmed' | 'disputed' | 'rejected') => void
   onFreeze: () => void
 }
@@ -92,6 +107,26 @@ function Alert({ what, error }: { what: string; error: Error | null }) {
 
 export function AnnotationDesk(props: AnnotationDeskProps) {
   const cardRef = useRef<HTMLElement>(null)
+  const [targetStart, setTargetStart] = useState(0)
+  const [targetEnd, setTargetEnd] = useState(0)
+  useEffect(() => {
+    setTargetStart(0)
+    setTargetEnd(0)
+  }, [props.selectedUnit?.id, props.kind])
+  const codepointLen = props.selectedUnit ? Array.from(props.selectedUnit.text).length : 0
+  const targetPayload = validatedTargetSpan(targetStart, targetEnd, codepointLen)
+  const saveJudgment = () => {
+    for (const draft of props.draftAnnotations) {
+      if (draft.kind === 'tone_of_thing') {
+        draft.value = {
+          ...draft.value,
+          target_start: targetPayload.target_start,
+          target_end: targetPayload.target_end,
+        }
+      }
+    }
+    props.onAnnotate(targetPayload)
+  }
   return (
     <>
       <DeskToolbar {...props} />
@@ -107,7 +142,15 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
             }}
           />
           <section aria-label="Реплика в контексте" ref={cardRef}>
-            <AnnotationEditor {...props} unit={props.selectedUnit} />
+            <AnnotationEditor
+              {...props}
+              unit={props.selectedUnit}
+              targetStart={targetStart}
+              targetEnd={targetEnd}
+              onTargetStart={setTargetStart}
+              onTargetEnd={setTargetEnd}
+              onSave={saveJudgment}
+            />
           </section>
           {props.usesTaskJudgments ? <JudgmentPanel {...props} /> : <ReviewPanel {...props} />}
         </div>
@@ -167,7 +210,7 @@ function DeskToolbar(props: AnnotationDeskProps) {
 
 function Progress(props: AnnotationDeskProps) {
   const { statistics, units } = props
-  const splits = (Object.keys(SPLITS) as AnnotationUnit['split'][])
+  const splits = Object.keys(SPLITS)
     .map((split) => ({ split, items: units.filter((unit) => unit.split === split) }))
     .filter((item) => item.items.length)
   if (!splits.length) return null
@@ -252,7 +295,7 @@ function UnitQueue(props: AnnotationDeskProps) {
             <span className="vw-pick-text">
               <span className="mt-serif an-clip">{unit.text}</span>
               <small>
-                {SPLITS[unit.split].toLowerCase()}
+                {(SPLITS[unit.split] ?? unit.split).toLowerCase()}
                 {isDouble(unit) ? ', двое' : ''}
                 {isMarked(unit) ? ', размечена' : unit.status === 'disputed' ? ', спорная' : ''}
               </small>
@@ -265,7 +308,218 @@ function UnitQueue(props: AnnotationDeskProps) {
   )
 }
 
-function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit }) {
+function toneCensusUnit(props: AnnotationDeskProps): boolean {
+  const protocol = String(props.activeSet?.sampling_spec?.judgment_protocol ?? '')
+  return protocol === 'single_reader_census_v1' || isToneTask(props.kind)
+}
+
+function visibleContextMessages(props: AnnotationDeskProps) {
+  const messages = props.unitContext?.messages ?? []
+  const nextTurns = Number(props.unitContext?.context_policy?.next_turns ?? 1)
+  const hideNext = nextTurns <= 0 && props.kind !== 'tone_reaction_move'
+  return hideNext ? messages.filter((message) => message.context_role !== 'next') : messages
+}
+
+/** Snap a UTF-16 index onto a Unicode codepoint boundary without splitting surrogate pairs. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function snapUtf16ToCodepointBoundary(
+  text: string,
+  utf16Index: number,
+  edge: 'start' | 'end',
+): number {
+  const clamped = Math.max(0, Math.min(text.length, utf16Index))
+  if (clamped <= 0 || clamped >= text.length) return clamped
+  const current = text.charCodeAt(clamped)
+  const previous = text.charCodeAt(clamped - 1)
+  const splitsPair =
+    current >= 0xdc00 && current <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+  if (!splitsPair) return clamped
+  return edge === 'start' ? clamped - 1 : clamped + 1
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function codepointIndexFromUtf16Offset(text: string, utf16Index: number): number {
+  const snapped = snapUtf16ToCodepointBoundary(text, utf16Index, 'start')
+  let utf16 = 0
+  let codepoints = 0
+  for (const sign of text) {
+    if (utf16 >= snapped) break
+    utf16 += sign.length
+    codepoints += 1
+  }
+  return codepoints
+}
+
+/** Convert a DOM UTF-16 selection into an exact half-open Unicode codepoint range. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper tested without rendering
+export function codepointRangeFromUtf16Offsets(
+  text: string,
+  utf16Start: number,
+  utf16End: number,
+): { start: number; end: number } {
+  const left = Math.min(utf16Start, utf16End)
+  const right = Math.max(utf16Start, utf16End)
+  const snappedStart = snapUtf16ToCodepointBoundary(text, left, 'start')
+  const snappedEnd = snapUtf16ToCodepointBoundary(text, right, 'end')
+  return {
+    start: codepointIndexFromUtf16Offset(text, snappedStart),
+    end: codepointIndexFromUtf16Offset(text, snappedEnd),
+  }
+}
+
+function utf16OffsetWithin(root: Node, node: Node, offset: number): number {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let total = 0
+  let current = walker.nextNode()
+  while (current) {
+    if (current === node) return total + offset
+    total += current.textContent?.length ?? 0
+    current = walker.nextNode()
+  }
+  if (node === root) return Math.min(offset, total)
+  return total
+}
+
+function SelectableCodepointText({
+  text,
+  start,
+  end,
+  onRange,
+  label,
+}: {
+  text: string
+  start: number
+  end: number
+  onRange: (start: number, end: number) => void
+  label: string
+}) {
+  const rootRef = useRef<HTMLParagraphElement>(null)
+  const signs = Array.from(text)
+  const applySelection = () => {
+    const selection = window.getSelection()
+    const root = rootRef.current
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !root) return
+    if (!selection.anchorNode || !selection.focusNode) return
+    if (!root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return
+    const range = selection.getRangeAt(0)
+    const utf16Start = utf16OffsetWithin(root, range.startContainer, range.startOffset)
+    const utf16End = utf16OffsetWithin(root, range.endContainer, range.endOffset)
+    const next = codepointRangeFromUtf16Offsets(text, utf16Start, utf16End)
+    if (next.end > next.start) onRange(next.start, next.end)
+  }
+  return (
+    <p
+      ref={rootRef}
+      className="mt-serif an-select-text"
+      aria-label={label}
+      onMouseUp={applySelection}
+      onKeyUp={applySelection}
+    >
+      {signs.map((sign, index) => {
+        const selected = end > start && index >= start && index < end
+        return (
+          <span
+            key={`${sign}-${index}`}
+            data-codepoint-index={index}
+            className={selected ? 'an-selected' : undefined}
+            style={selected ? { background: 'rgba(255, 214, 102, 0.55)' } : undefined}
+            onClick={() => onRange(index, index + 1)}
+          >
+            {sign}
+          </span>
+        )
+      })}
+    </p>
+  )
+}
+
+function TargetSpanPicker({
+  text,
+  start,
+  end,
+  onStart,
+  onEnd,
+}: {
+  text: string
+  start: number
+  end: number
+  onStart: (value: number) => void
+  onEnd: (value: number) => void
+}) {
+  const signs = Array.from(text)
+  const safeEnd = end
+  const utf16Start = utf16Offset(text, start)
+  const utf16End = utf16Offset(text, safeEnd)
+  const preview = sliceByUtf16FromCodepoints(text, start, safeEnd)
+  const codepointPreview = sliceByCodepoints(text, start, safeEnd)
+  return (
+    <section className="ov-sec an-target" aria-label="Цель оценки">
+      <h3>
+        Цель оценки <small>необязательно, знаки Unicode</small>
+      </h3>
+      <p className="ov-note">Выделите фрагмент в тексте или задайте границы числами.</p>
+      <SelectableCodepointText
+        text={text}
+        start={start}
+        end={safeEnd}
+        label="Текст цели оценки"
+        onRange={(nextStart, nextEnd) => {
+          onStart(nextStart)
+          onEnd(nextEnd)
+        }}
+      />
+      <div className="vw-acts an-span">
+        <input
+          className="vw-in"
+          type="number"
+          aria-label="Начало цели"
+          min={0}
+          max={signs.length}
+          value={start}
+          onChange={(event) => onStart(Number(event.target.value))}
+        />
+        <input
+          className="vw-in"
+          type="number"
+          aria-label="Конец цели"
+          min={0}
+          max={signs.length}
+          value={safeEnd}
+          onChange={(event) => onEnd(Number(event.target.value))}
+        />
+        <button
+          type="button"
+          className="vw-btn"
+          onClick={() => {
+            onStart(0)
+            onEnd(0)
+          }}
+        >
+          Без цели
+        </button>
+      </div>
+      <p className="ov-note">
+        Кодовые точки {start}–{safeEnd}, UTF-16 {utf16Start}–{utf16End}
+      </p>
+      {start === 0 && safeEnd === 0 ? (
+        <p className="ov-note">Цель не указана.</p>
+      ) : (
+        <blockquote className="mt-serif">«{preview || codepointPreview || 'пустой фрагмент'}»</blockquote>
+      )}
+    </section>
+  )
+}
+
+function AnnotationEditor(
+  props: AnnotationDeskProps & {
+    unit: AnnotationUnit
+    targetStart: number
+    targetEnd: number
+    onTargetStart: (value: number) => void
+    onTargetEnd: (value: number) => void
+    onSave: () => void
+  },
+) {
   const { unit } = props
   const text = Array.from(unit.text)
   const safeEnd = props.end || text.length
@@ -276,13 +530,23 @@ function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit })
       item.task === props.kind && item.slot === props.slot && item.status !== 'NOT_ANNOTATED',
   )
   const present = !props.usesTaskJudgments || props.judgmentStatus === 'PRESENT'
+  const toneUnit = toneCensusUnit(props)
+  const protocol = String(props.activeSet?.sampling_spec?.judgment_protocol ?? '')
+  const contextMessages = visibleContextMessages(props)
+  const showTarget = present && !saved && !frozen && props.kind === 'tone_of_thing'
   return (
     <>
       <h2>Реплика в контексте</h2>
+      {toneUnit ? (
+        <p className="ov-note">
+          {protocolRu(protocol || 'single_reader_census_v1')}. Класс признака и слой выборки читателю
+          не показывают.
+        </p>
+      ) : null}
       <Alert what="Контекст не загрузился" error={props.contextError} />
       {props.unitContext ? (
         <ol className="an-context" aria-label="Соседние реплики">
-          {props.unitContext.messages.map((message) => (
+          {contextMessages.map((message) => (
             <li key={message.message_id} className={message.labelable ? 'here' : undefined}>
               <div className="vw-by">
                 <b>{message.sender_name}</b>
@@ -300,7 +564,16 @@ function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit })
           </li>
         </ol>
       )}
-      {present && !saved && !frozen ? props.targetPicker : null}
+      {present && !saved && !frozen && !toneUnit ? props.targetPicker : null}
+      {showTarget ? (
+        <TargetSpanPicker
+          text={unit.text}
+          start={props.targetStart}
+          end={props.targetEnd}
+          onStart={props.onTargetStart}
+          onEnd={props.onTargetEnd}
+        />
+      ) : null}
       <div className="an-form">
         {present ? (
           <>
@@ -311,6 +584,18 @@ function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit })
                 {whole ? ', вся реплика' : ''}
               </small>
             </h3>
+            {showTarget ? null : (
+              <SelectableCodepointText
+                text={unit.text}
+                start={props.start}
+                end={safeEnd}
+                label="Текст реплики для выделения"
+                onRange={(nextStart, nextEnd) => {
+                  props.onStartChange(nextStart)
+                  props.onEndChange(nextEnd)
+                }}
+              />
+            )}
             <div className="vw-acts an-span">
               <input
                 className="vw-in"
@@ -408,7 +693,7 @@ function AnnotationEditor(props: AnnotationDeskProps & { unit: AnnotationUnit })
           <button
             type="button"
             className="vw-btn primary"
-            onClick={props.onAnnotate}
+            onClick={props.onSave}
             disabled={props.annotatePending || Boolean(saved) || frozen}
           >
             Сохранить решение

@@ -4,7 +4,6 @@ import { buildExperimentalDynamics, fetchExperimentalDynamics } from '../api/cli
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { useParticipantNames } from '../hooks/useParticipantNames'
 import { AnalysisPreflight } from './AnalysisPreflight'
-import { unitSquares } from './charts/unitSquares'
 import { MethodTip } from './MethodTip'
 import {
   MethodEmpty,
@@ -19,7 +18,7 @@ import {
   NotAvailable,
   RunButton,
 } from './ui/MethodFrame'
-import { calendarMonths, monthRu, numRu, reasonRu } from './ui/methodLabels'
+import { numRu, reasonRu } from './ui/methodLabels'
 import { pluralRu } from './ui/pluralRu'
 import { useMore } from './ui/useMore'
 
@@ -27,7 +26,13 @@ const LABEL = 'Экспериментальные модели'
 /** The method's own floor: below it a pair gets no estimate. */
 const NEEDED = 20
 
-export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }) {
+export function ExperimentalDynamicsWorkbench({
+  corpusId,
+  onOpenHowWeSpeak,
+}: {
+  corpusId: string
+  onOpenHowWeSpeak?: () => void
+}) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: ['experimental-dynamics', corpusId],
@@ -52,7 +57,7 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
       <MethodEmpty
         label={LABEL}
         title="Эксперименты ещё не запускались"
-        text="Передача информации и эмоциональная лексика. У этих методов нет научного статуса, и в выводы они не попадут."
+        text="Передача информации между участниками. Словарная тональность снята: как говорят в этом чате, смотрите в «Обзор → Как мы говорим». У этих методов нет научного статуса, и в выводы они не попадут."
         kind="experiments"
         caption="Оценка и её неопределённость."
         action={
@@ -63,6 +68,13 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
       >
         <MethodError error={build.error} />
         <AnalysisPreflight corpusId={corpusId} runType="experimental-information-affect" />
+        {onOpenHowWeSpeak ? (
+          <p>
+            <button type="button" className="ov-link" onClick={onOpenHowWeSpeak}>
+              Открыть «Обзор → Как мы говорим»
+            </button>
+          </p>
+        ) : null}
       </MethodEmpty>
     )
   if (!query.data || !information)
@@ -76,9 +88,8 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
   const neededAt = (NEEDED / scale) * 100
   const decompositions = information.partial_information ?? []
 
-  const silent = affect.messages - affect.messages_with_nonzero_signal
-  const units = unitSquares([affect.messages_with_nonzero_signal, silent])
-  const byMonth = new Map(affect.monthly_trajectory.map((item) => [String(item.month), item]))
+  const affectRetired = affect.status === 'retired'
+  const legacyLexicon = !affectRetired && (affect.monthly_trajectory?.length ?? 0) > 0
 
   return (
     <MethodPage
@@ -160,44 +171,20 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
       ) : null}
 
       <div className="vw-two">
-        <MethodFigure
-          title={
+        <NotAvailable title={legacyLexicon ? 'Старый словарный способ' : 'Словарная тональность снята'}>
+          {legacyLexicon
+            ? 'Этот артефакт посчитан старым словарным способом. Трёхзначные оценки «Тональность» и «Напряжение» больше не показываются.'
+            : 'Словарные оценки тональности и напряжения больше не считаются.'}{' '}
+          Как люди говорят в этом чате, смотрите в «Обзор → Как мы говорим».
+          {onOpenHowWeSpeak ? (
             <>
-              Эмоциональные слова есть в {affect.messages_with_nonzero_signal} из {affect.messages}{' '}
-              {pluralRu(affect.messages, 'реплики', 'реплик', 'реплик')} <MethodTip tip="affect" />
+              {' '}
+              <button type="button" className="ov-link" onClick={onOpenHowWeSpeak}>
+                Открыть «Обзор → Как мы говорим»
+              </button>
             </>
-          }
-          sub={
-            units.perSquare === 1 ? undefined : `Квадрат — примерно ${units.perSquare} реплик.`
-          }
-          cap="Словарь ищет слова, а не чувства. О состоянии участников он ничего не говорит."
-        >
-          {affect.messages ? (
-            <div className="hx-units" aria-hidden="true">
-              {units.squares.flatMap((count, group) =>
-                Array.from({ length: count }, (_, i) => (
-                  <i key={`${group}-${i}`} className={group ? 'hx-u-hollow' : 'hx-u-accent'} />
-                )),
-              )}
-            </div>
           ) : null}
-          {byMonth.size ? (
-            <MethodTable
-              minWidth={280}
-              head={['Месяц', 'Тональность', 'Напряжение']}
-              numeric={[1, 2]}
-              rows={calendarMonths([...byMonth.keys()]).map((month) => {
-                const item = byMonth.get(month)
-                return {
-                  key: month,
-                  cells: item
-                    ? [monthRu(month), numRu(Number(item.valence), 3), numRu(Number(item.arousal), 3)]
-                    : [monthRu(month), 'нет реплик', 'нет реплик'],
-                }
-              })}
-            />
-          ) : null}
-        </MethodFigure>
+        </NotAvailable>
         <MethodSection
           rule={false}
           title={
@@ -240,7 +227,7 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
         completedAt={data.generated_at}
         limits={[
           'Передача информации предсказательна, а не причинна.',
-          'Лексический сигнал не равен внутренней эмоции.',
+          'Словарная тональность снята; тон читается на экране «Как мы говорим».',
           'Результаты этого экрана нельзя закрепить в исследовании.',
         ]}
         tech={[

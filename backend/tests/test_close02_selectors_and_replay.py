@@ -615,12 +615,12 @@ def test_execution_replay_detects_deterministic_discrepancy_independent_of_numer
         "output"
     ]
 
-    # Small perturbation within mean_affect_valence tolerance (1e-6) -> bitwise discrepancy,
-    # yet numerical tolerance stays EQUIVALENT.
+    # Tiny bitwise drift that leaves the remaining declared metric (`message_count`)
+    # unchanged stays numerically EQUIVALENT after lexicon retirement.
     def tiny_drift(_run: AnalysisRun) -> dict[str, Any]:
         drifted = copy.deepcopy(baseline_output)
-        drifted["linguistic_affect_dynamics"]["monthly_trajectory"][0]["valence"] = (
-            float(drifted["linguistic_affect_dynamics"]["monthly_trajectory"][0]["valence"]) + 1e-8
+        drifted["linguistic_affect_dynamics"]["interpretation"] = (
+            f"{drifted['linguistic_affect_dynamics']['interpretation']}|bitwise-tiny"
         )
         return drifted
 
@@ -633,12 +633,13 @@ def test_execution_replay_detects_deterministic_discrepancy_independent_of_numer
     assert within["comparison"]["bitwise"]["status"] == "deterministic_replay_discrepancy"
     assert within["comparison"]["bitwise"]["equal"] is False
     assert within["comparison"]["numerical"]["status"] == "equivalent"
+    assert within["comparison"]["numerical"]["results"]["message_count"]["status"] == "equivalent"
 
-    # Large perturbation beyond tolerance -> both bitwise discrepancy AND numerical different.
+    # Large perturbation of the remaining active numeric metric -> numerical different.
     def large_drift(_run: AnalysisRun) -> dict[str, Any]:
         drifted = copy.deepcopy(baseline_output)
-        drifted["linguistic_affect_dynamics"]["monthly_trajectory"][0]["valence"] = (
-            float(drifted["linguistic_affect_dynamics"]["monthly_trajectory"][0]["valence"]) + 0.5
+        drifted["linguistic_affect_dynamics"]["messages"] = (
+            int(drifted["linguistic_affect_dynamics"]["messages"]) + 1
         )
         return drifted
 
@@ -649,9 +650,7 @@ def test_execution_replay_detects_deterministic_discrepancy_independent_of_numer
     )
     assert beyond["comparison"]["bitwise"]["status"] == "deterministic_replay_discrepancy"
     assert beyond["comparison"]["numerical"]["status"] == "different"
-    assert beyond["comparison"]["numerical"]["results"]["mean_affect_valence"]["status"] == (
-        "different"
-    )
+    assert beyond["comparison"]["numerical"]["results"]["message_count"]["status"] == "different"
 
 
 def test_execution_replay_supports_observatory_overview_without_mutating_artifact(

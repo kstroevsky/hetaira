@@ -20,9 +20,11 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { LazyChallengePacketPanel, LazyParticipantProfileSections } from '../lazyViews'
 import { ParticipantAccountLinksCard } from './ParticipantAccountLinksCard'
 import { ParticipantSliceComparison, TurnQuotes } from './ParticipantSliceComparison'
 import { CollapsibleFold } from './ui/EpistemicMarks'
+import { LazyViewBoundary } from './ui/LazyViewBoundary'
 import { countRu, intRu, shareRu } from './ui/formatRu'
 import {
   MeanTickComparison,
@@ -89,6 +91,11 @@ export function ParticipantPortraitPanel({
     }
   }, [])
 
+  const [profileOpenScope, setProfileOpenScope] = useState<string | null>(null)
+  const [challengeTarget, setChallengeTarget] = useState<{
+    scopeKey: string
+    claimId: string
+  } | null>(null)
   const [identityOpen, setIdentityOpen] = useState(false)
   const [newDisplayName, setNewDisplayName] = useState('')
   const [correctionReason, setCorrectionReason] = useState('')
@@ -104,6 +111,8 @@ export function ParticipantPortraitPanel({
     setCorrectionError(null)
     setCorrectionNotice(null)
     correctionIdemRef.current = { sig: '', key: '' }
+    setProfileOpenScope(null)
+    setChallengeTarget(null)
   }, [scopeKey])
 
   const identityCorrectionMutation = useMutation({
@@ -200,6 +209,10 @@ export function ParticipantPortraitPanel({
   })
 
   const data = portraitQuery.data
+  const portraitScopeKey = `${corpusId}:${participantId}:${snapshotId ?? data?.snapshot_id ?? 'latest'}`
+  const profileOpen = profileOpenScope === portraitScopeKey
+  const challengeClaimId =
+    challengeTarget && challengeTarget.scopeKey === portraitScopeKey ? challengeTarget.claimId : null
 
   const partners = data?.coverage.available_partners ?? []
   const threads = data?.coverage.available_threads ?? []
@@ -840,6 +853,50 @@ export function ParticipantPortraitPanel({
           onNavigatePlacement('participant', nextParticipantId, lens)
         }
       />
+
+      <section className="ov-sec" aria-label="Профиль участника">
+        <h2>Профиль участника</h2>
+        <p className="ov-note">
+          Привычки, факты и наблюдаемые линии открываются отдельно от краткого портрета.
+        </p>
+        <button
+          type="button"
+          className="vw-btn"
+          aria-expanded={profileOpen}
+          onClick={() =>
+            setProfileOpenScope((openScope) =>
+              openScope === portraitScopeKey ? null : portraitScopeKey,
+            )
+          }
+        >
+          {profileOpen ? 'Скрыть профиль участника' : 'Открыть профиль участника'}
+        </button>
+        {profileOpen ? (
+          <LazyViewBoundary resetKey={`${corpusId}:${participantId}:${data.snapshot_id}:profile`}>
+            <LazyParticipantProfileSections
+              corpusId={corpusId}
+              participantId={participantId}
+              snapshotId={data.snapshot_id}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+              onChallengeClaim={(claimId) => {
+                if (claimId.trim()) {
+                  setChallengeTarget({ scopeKey: portraitScopeKey, claimId })
+                }
+              }}
+            />
+          </LazyViewBoundary>
+        ) : null}
+        {challengeClaimId ? (
+          <LazyViewBoundary resetKey={`${corpusId}:${data.snapshot_id}:${challengeClaimId}:challenge`}>
+            <LazyChallengePacketPanel
+              corpusId={corpusId}
+              snapshotId={data.snapshot_id}
+              claimId={challengeClaimId}
+              onClose={() => setChallengeTarget(null)}
+            />
+          </LazyViewBoundary>
+        ) : null}
+      </section>
 
       {children}
     </section>

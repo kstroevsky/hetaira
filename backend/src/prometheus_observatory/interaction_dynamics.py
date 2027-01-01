@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from statistics import NormalDist
@@ -12,7 +13,7 @@ from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
@@ -34,6 +35,7 @@ from .measurement_uncertainty import (
 from .models import (
     AnalysisRun,
     Annotation,
+    Conversation,
     CorpusSnapshot,
     DerivationEdge,
     MeasurementDefinition,
@@ -50,6 +52,7 @@ from .models import (
     SourceCompletenessProfile,
     Span,
     new_id,
+    now_utc,
 )
 from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
@@ -90,6 +93,26 @@ PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", 
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
 TOKEN = re.compile(r"\w+", re.UNICODE)
 EMOJI = re.compile("[\U0001f300-\U0001faff]")
+SCAN_BATCH = 1000
+INSERT_BATCH = 1000
+
+
+def _fetch_scalar_rows(
+    session: Session, statement: Any, *, batch_size: int = SCAN_BATCH
+) -> list[Any]:
+    result = session.execute(statement.execution_options(yield_per=batch_size))
+    rows: list[Any] = []
+    while True:
+        chunk = result.fetchmany(batch_size)
+        if not chunk:
+            break
+        rows.extend(chunk)
+    return rows
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    for start in range(0, len(rows), INSERT_BATCH):
+        session.execute(insert(model), rows[start : start + INSERT_BATCH])
 
 
 class InteractionDynamicsService:
@@ -473,24 +496,38 @@ class InteractionDynamicsService:
         }
 
     def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
-        return {
-            message.id: {
-                "id": message.id,
-                "conversation_id": message.conversation_id,
-                "external_id": message.external_id,
-                "reply_to_external_id": message.reply_to_external_id,
-                "sender_id": message.sender_id,
-                "sent_at": message.resolved_timestamp,
-                "text": revision.text,
-                "revision_id": revision.id,
-            }
-            for message, revision in self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
-                .order_by(Message.resolved_timestamp, Message.id)
+        snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+        statement = (
+            select(
+                Message.id,
+                Message.conversation_id,
+                Message.external_id,
+                Message.reply_to_external_id,
+                Message.sender_id,
+                Message.resolved_timestamp,
+                MessageRevision.text,
+                MessageRevision.id.label("revision_id"),
             )
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+        if snapshot is not None:
+            statement = statement.where(Conversation.corpus_id == snapshot.corpus_id)
+        return {
+            row.id: {
+                "id": row.id,
+                "conversation_id": row.conversation_id,
+                "external_id": row.external_id,
+                "reply_to_external_id": row.reply_to_external_id,
+                "sender_id": row.sender_id,
+                "sent_at": row.resolved_timestamp,
+                "text": row.text,
+                "revision_id": row.revision_id,
+            }
+            for row in _fetch_scalar_rows(self.session, statement)
         }
 
     def _reply_uncertainty_dependency(
@@ -838,10 +875,12 @@ class InteractionDynamicsService:
         segmentation_run: SegmentationRun,
         dependencies: dict[str, Any],
     ) -> dict[str, Any]:
-        baselines = self._prior_style_baselines(messages)
+        style_cache = self._style_cache(messages)
+        baselines = self._prior_style_baselines(messages, style_cache)
         episode_by_message = self._episode_membership(segmentation_run.id)
         explicit_reply_source_ids = {event["source"]["id"] for event in events}
         dialogue_acts = self._coordination_dialogue_acts(dependencies["dialogue_act"])
+        nonresponse_index = self._nonresponse_index(messages, explicit_reply_source_ids)
         by_pair: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         excluded = Counter()
         matching_missingness = Counter()
@@ -857,7 +896,8 @@ class InteractionDynamicsService:
             if baseline_vector is None:
                 excluded["no_prior_responder_baseline"] += 1
                 continue
-            target_style, reply_style = self._style(target["text"]), self._style(reply["text"])
+            target_style = style_cache[target["id"]]
+            reply_style = style_cache[reply["id"]]
             reply_similarity = self._similarity(target_style, reply_style)
             baseline_similarity = self._similarity(target_style, baseline_vector)
             matched, matched_reason = self._matched_nonresponse(
@@ -867,9 +907,10 @@ class InteractionDynamicsService:
                 explicit_reply_source_ids=explicit_reply_source_ids,
                 dialogue_acts=dialogue_acts,
                 dialogue_act_dependency=dependencies["dialogue_act"],
+                nonresponse_index=nonresponse_index,
             )
             matched_similarity = (
-                self._similarity(target_style, self._style(matched["text"]))
+                self._similarity(target_style, style_cache[matched["id"]])
                 if matched is not None
                 else None
             )
@@ -1035,10 +1076,11 @@ class InteractionDynamicsService:
         messages: dict[str, dict[str, Any]],
         events: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        style_cache = self._style_cache(messages)
         vectors_by_sender: dict[str, list[dict[str, float]]] = defaultdict(list)
         for message in messages.values():
             if message["sender_id"] and message["text"]:
-                vectors_by_sender[message["sender_id"]].append(self._style(message["text"]))
+                vectors_by_sender[message["sender_id"]].append(style_cache[message["id"]])
         baselines = {
             sender: self._mean_vectors(vectors)
             for sender, vectors in vectors_by_sender.items()
@@ -1058,8 +1100,8 @@ class InteractionDynamicsService:
             if baseline_vector is None:
                 excluded["missing_responder_snapshot_baseline"] += 1
                 continue
-            target_style = self._style(target["text"])
-            reply_similarity = self._similarity(target_style, self._style(reply["text"]))
+            target_style = style_cache[target["id"]]
+            reply_similarity = self._similarity(target_style, style_cache[reply["id"]])
             baseline_similarity = self._similarity(target_style, baseline_vector)
             by_pair[(target["sender_id"], reply["sender_id"])].append(
                 {
@@ -1141,7 +1183,8 @@ class InteractionDynamicsService:
         if dependency.get("status") != "resolved":
             return {}
         labels: dict[str, set[str]] = defaultdict(set)
-        for message_id, value in self.session.execute(
+        for message_id, value in _fetch_scalar_rows(
+            self.session,
             select(MessageRevision.message_id, Annotation.value)
             .join(Span, Span.revision_id == MessageRevision.id)
             .join(
@@ -1151,12 +1194,31 @@ class InteractionDynamicsService:
             .where(
                 Annotation.run_id == dependency["run_id"],
                 Annotation.kind == "dialogue_act",
-            )
+            ),
         ):
             label = value.get("label")
             if label:
                 labels[message_id].add(str(label))
         return {message_id: frozenset(values) for message_id, values in labels.items()}
+
+    @staticmethod
+    def _nonresponse_index(
+        messages: dict[str, dict[str, Any]],
+        explicit_reply_source_ids: set[str],
+    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for message in messages.values():
+            sender_id = message["sender_id"]
+            if (
+                not sender_id
+                or not message["text"]
+                or message["id"] in explicit_reply_source_ids
+            ):
+                continue
+            grouped[(message["conversation_id"], sender_id)].append(message)
+        for rows in grouped.values():
+            rows.sort(key=lambda item: (item["sent_at"], item["id"]))
+        return grouped
 
     @staticmethod
     def _matched_nonresponse(
@@ -1167,33 +1229,32 @@ class InteractionDynamicsService:
         explicit_reply_source_ids: set[str],
         dialogue_acts: dict[str, frozenset[str]],
         dialogue_act_dependency: dict[str, Any],
+        nonresponse_index: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
         target_acts = dialogue_acts.get(target["id"])
         require_dialogue_act = dialogue_act_dependency.get("status") == "resolved"
         if require_dialogue_act and target_acts is None:
             return None, "target_dialogue_act_unavailable"
-        candidates = []
-        pre_event_nonresponses = 0
-        for message in messages.values():
-            if (
-                message["conversation_id"] != target["conversation_id"]
-                or message["sender_id"] != responder_id
-                or not message["text"]
-                or message["sent_at"] >= target["sent_at"]
-                or message["id"] in explicit_reply_source_ids
-            ):
-                continue
-            pre_event_nonresponses += 1
+        index = nonresponse_index or InteractionDynamicsService._nonresponse_index(
+            messages, explicit_reply_source_ids
+        )
+        rows = index.get((target["conversation_id"], responder_id), [])
+        sent_ats = [row["sent_at"] for row in rows]
+        cut = bisect_left(sent_ats, target["sent_at"])
+        pre_event_nonresponses = cut
+        matched: dict[str, Any] | None = None
+        for message in reversed(rows[:cut]):
             if require_dialogue_act:
                 candidate_acts = dialogue_acts.get(message["id"])
                 if target_acts is None or candidate_acts != target_acts:
                     continue
-            candidates.append(message)
-        if not candidates:
+            matched = message
+            break
+        if matched is None:
             if require_dialogue_act and pre_event_nonresponses:
                 return None, "no_pre_event_dialogue_act_match"
             return None, "no_pre_event_responder_nonresponse"
-        return max(candidates, key=lambda item: (item["sent_at"], item["id"])), None
+        return matched, None
 
     @staticmethod
     def _episode_cluster_interval(
@@ -1248,9 +1309,18 @@ class InteractionDynamicsService:
             "reason": None,
         }
 
+    def _style_cache(self, messages: dict[str, dict[str, Any]]) -> dict[str, dict[str, float]]:
+        return {
+            message_id: self._style(message["text"] or "")
+            for message_id, message in messages.items()
+        }
+
     def _prior_style_baselines(
-        self, messages: dict[str, dict[str, Any]]
+        self,
+        messages: dict[str, dict[str, Any]],
+        style_cache: dict[str, dict[str, float]] | None = None,
     ) -> dict[str, dict[str, float]]:
+        cache = style_cache or self._style_cache(messages)
         by_conversation: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for message in messages.values():
             by_conversation[message["conversation_id"]].append(message)
@@ -1281,7 +1351,7 @@ class InteractionDynamicsService:
                     sender_id = message["sender_id"]
                     if not sender_id or not message["text"]:
                         continue
-                    for key, value in self._style(message["text"]).items():
+                    for key, value in cache[message["id"]].items():
                         totals[sender_id][key] += value
                     counts[sender_id] += 1
                 index = end
@@ -2034,10 +2104,19 @@ class InteractionDynamicsService:
     def _style(text: str) -> dict[str, float]:
         words = [word.casefold() for word in TOKEN.findall(text)]
         total = max(len(words), 1)
+        if words:
+            word_array = np.asarray(words)
+            function_words = float(np.isin(word_array, list(FUNCTION_WORDS)).sum()) / total
+            pronouns = float(np.isin(word_array, list(PRONOUNS)).sum()) / total
+            particles = float(np.isin(word_array, list(PARTICLES)).sum()) / total
+        else:
+            function_words = 0.0
+            pronouns = 0.0
+            particles = 0.0
         return {
-            "function_words": sum(w in FUNCTION_WORDS for w in words) / total,
-            "pronouns": sum(w in PRONOUNS for w in words) / total,
-            "particles": sum(w in PARTICLES for w in words) / total,
+            "function_words": function_words,
+            "pronouns": pronouns,
+            "particles": particles,
             "punctuation": sum(text.count(mark) for mark in ".,!?;:") / max(len(text), 1),
             "emoji": len(EMOJI.findall(text)) / max(len(text), 1),
             "length": min(len(words), 100) / 100,
@@ -2045,11 +2124,18 @@ class InteractionDynamicsService:
 
     @staticmethod
     def _mean_vectors(vectors: list[dict[str, float]]) -> dict[str, float]:
-        return {key: sum(item[key] for item in vectors) / len(vectors) for key in vectors[0]}
+        keys = list(vectors[0])
+        matrix = np.asarray([[item[key] for key in keys] for item in vectors], dtype=float)
+        means = matrix.mean(axis=0)
+        return {key: float(means[index]) for index, key in enumerate(keys)}
 
     @staticmethod
     def _similarity(left: dict[str, float], right: dict[str, float]) -> float:
-        return sum(1 - min(abs(left[key] - right[key]), 1) for key in left) / len(left)
+        keys = list(left)
+        left_values = np.asarray([left[key] for key in keys], dtype=float)
+        right_values = np.asarray([right[key] for key in keys], dtype=float)
+        scores = 1.0 - np.minimum(np.abs(left_values - right_values), 1.0)
+        return float(scores.sum() / len(keys))
 
     @staticmethod
     def _standard_error(values: list[float]) -> float:
@@ -2067,9 +2153,22 @@ class InteractionDynamicsService:
         greenwood_sum = 0.0
         z_value = NormalDist().inv_cdf(0.975)
         output: list[dict[str, Any]] = []
+        if not observations:
+            return output
+        durations = np.fromiter(
+            (duration for duration, _observed in observations),
+            dtype=float,
+            count=len(observations),
+        )
+        observed_flags = np.fromiter(
+            (observed for _duration, observed in observations),
+            dtype=bool,
+            count=len(observations),
+        )
         for time in sorted({duration for duration, _observed in observations}):
-            deaths = sum(duration == time and observed for duration, observed in observations)
-            censored = sum(duration == time and not observed for duration, observed in observations)
+            at_time = durations == time
+            deaths = int(np.count_nonzero(at_time & observed_flags))
+            censored = int(np.count_nonzero(at_time & ~observed_flags))
             if deaths and at_risk:
                 survival *= 1 - deaths / at_risk
                 if deaths < at_risk:
@@ -2374,12 +2473,13 @@ class InteractionDynamicsService:
 
     @staticmethod
     def _survival_at(curve: list[dict[str, Any]], time: float) -> float:
-        survival = 1.0
-        for point in curve:
-            if float(point["minutes"]) > time:
-                break
-            survival = float(point["survival"])
-        return survival
+        if not curve:
+            return 1.0
+        times = [float(point["minutes"]) for point in curve]
+        index = bisect_right(times, time) - 1
+        if index < 0:
+            return 1.0
+        return float(curve[index]["survival"])
 
     def _persist(
         self,
@@ -2400,58 +2500,70 @@ class InteractionDynamicsService:
                     manifest={"causal": False, "event_source": "explicit_replies"},
                 )
             )
-        result = MeasurementResult(
-            id=new_id(),
-            definition_id=definition_id,
+        result_id = new_id()
+        created_at = now_utc()
+        validity_report = provisional_validity_report(
             run_id=run.id,
-            subject_type="corpus",
-            subject_id=corpus_id,
-            result=payload,
-            provenance={
-                "snapshot_id": run.snapshot_id,
-                "run_id": run.id,
-                "analysis_version": ANALYSIS_VERSION,
-                "population_manifest_id": event_population_manifest_id,
-            },
-            validity_report=provisional_validity_report(
-                run_id=run.id,
-                execution_status="completed",
-                sample_size=payload.get("sample_size"),
-                uncertainty_available=bool(
-                    payload.get("uncertainty", {}).get("status") == "available"
-                ),
-                unavailable_reasons=(
-                    [str(payload["uncertainty"]["reason"])]
-                    if payload.get("uncertainty", {}).get("reason")
-                    else []
-                ),
+            execution_status="completed",
+            sample_size=payload.get("sample_size"),
+            uncertainty_available=bool(
+                payload.get("uncertainty", {}).get("status") == "available"
+            ),
+            unavailable_reasons=(
+                [str(payload["uncertainty"]["reason"])]
+                if payload.get("uncertainty", {}).get("reason")
+                else []
             ),
         )
-        self.session.add(result)
-        self.session.flush()
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="population_manifest",
-                source_id=event_population_manifest_id,
-                target_type="measurement",
-                target_id=result.id,
-                relation="USES_POPULATION_MANIFEST",
-                run_id=run.id,
-            )
+        _core_insert(
+            self.session,
+            MeasurementResult,
+            [
+                {
+                    "id": result_id,
+                    "definition_id": definition_id,
+                    "run_id": run.id,
+                    "subject_type": "corpus",
+                    "subject_id": corpus_id,
+                    "result": payload,
+                    "provenance": {
+                        "snapshot_id": run.snapshot_id,
+                        "run_id": run.id,
+                        "analysis_version": ANALYSIS_VERSION,
+                        "population_manifest_id": event_population_manifest_id,
+                    },
+                    "validity_report": validity_report,
+                    "created_at": created_at,
+                }
+            ],
         )
+        self.session.flush()
+        edge_rows = [
+            {
+                "id": new_id(),
+                "source_type": "population_manifest",
+                "source_id": event_population_manifest_id,
+                "target_type": "measurement",
+                "target_id": result_id,
+                "relation": "USES_POPULATION_MANIFEST",
+                "run_id": run.id,
+                "created_at": created_at,
+            }
+        ]
         opportunity_set_id = payload.get("opportunity_set_id") or payload.get(
             "opportunity", {}
         ).get("opportunity_set_id")
         if opportunity_set_id:
-            self.session.add(
-                DerivationEdge(
-                    id=new_id(),
-                    source_type="opportunity_set",
-                    source_id=str(opportunity_set_id),
-                    target_type="measurement",
-                    target_id=result.id,
-                    relation="USES_OPPORTUNITY_SET",
-                    run_id=run.id,
-                )
+            edge_rows.append(
+                {
+                    "id": new_id(),
+                    "source_type": "opportunity_set",
+                    "source_id": str(opportunity_set_id),
+                    "target_type": "measurement",
+                    "target_id": result_id,
+                    "relation": "USES_OPPORTUNITY_SET",
+                    "run_id": run.id,
+                    "created_at": created_at,
+                }
             )
+        _core_insert(self.session, DerivationEdge, edge_rows)

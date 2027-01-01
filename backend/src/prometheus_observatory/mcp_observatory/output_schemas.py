@@ -123,6 +123,18 @@ _DATA: dict[str, dict[str, Any]] = {
             ),
         ),
     },
+    "inspect_community_tone": {
+        "messages": _COUNT,
+        "class_shares": {"type": "object"},
+        "cue_shares": {"type": "object"},
+        "named_feeling_messages": _COUNT,
+        "unresolved_sender_messages": _COUNT,
+        "single_message_badges": _FLAG,
+        "person_columns": _FLAG,
+        "period": {"type": ["string", "null"]},
+        "topic": {"type": ["string", "null"]},
+        "topic_filter": _TEXT,
+    },
     "inspect_person": {
         "person": _PERSON,
         "period": _PERIOD,
