@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,7 +13,7 @@ import igraph as ig
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from sqlalchemy import select
+from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
@@ -70,6 +71,171 @@ ANALYSIS_VERSION = "network-sequence-dynamics@0.14.0"
 NETWORK_POPULATION_SELECTOR_VERSION = "network-sequence-message-population@1"
 COMMUNITY_RECOVERY_ENGINE = "community"
 COMMUNITY_LINEAGE_POLICY_VERSION = "community-lineage-policy@0.1.0"
+SCALAR_SCAN_BATCH = 500
+CORE_INSERT_BATCH = 1000
+DELTA_TEMPORAL_MOTIF_VERSION = (
+    "delta-temporal-motifs-paranjape-benson-leskovec-wsdm2017@0.1.0"
+)
+HAWKES_EXPONENTIAL_VERSION = "hawkes-exponential-ozaki-laub-taimre-pollett@0.1.0"
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped_at = datetime.now(UTC)
+    prepared = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped_at)
+        prepared.append(item)
+    for start in range(0, len(prepared), CORE_INSERT_BATCH):
+        session.execute(insert(model), prepared[start : start + CORE_INSERT_BATCH])
+
+
+def _timestamp_seconds(value: Any) -> float:
+    if isinstance(value, datetime):
+        return _as_utc(value).timestamp()
+    return float(value)
+
+
+def count_delta_temporal_motifs(
+    events: Sequence[Any],
+    delta_seconds: float,
+) -> dict[str, Any]:
+    """Count 3-edge δ-temporal motifs (Paranjape–Benson–Leskovec WSDM 2017).
+
+    An instance is an ordered triple of distinct temporal edges whose last-minus-first
+    timestamp is at most ``delta_seconds``. Motif identity is the chronological
+    sequence of directed edges after canonical node relabeling by first appearance.
+    """
+    if delta_seconds < 0:
+        raise ValueError("delta_seconds must be non-negative")
+    parsed: list[tuple[float, int, str, str]] = []
+    for index, event in enumerate(events):
+        if isinstance(event, dict):
+            source = str(event["source"] if "source" in event else event["u"])
+            target = str(event["target"] if "target" in event else event["v"])
+            timestamp = event["timestamp"] if "timestamp" in event else event["t"]
+        else:
+            source, target, timestamp = event
+            source = str(source)
+            target = str(target)
+        parsed.append((_timestamp_seconds(timestamp), index, source, target))
+    parsed.sort(key=lambda item: (item[0], item[1]))
+    counts: dict[str, int] = defaultdict(int)
+    instance_count = 0
+    event_count = len(parsed)
+    for left in range(event_count):
+        t_left = parsed[left][0]
+        for mid in range(left + 1, event_count):
+            if parsed[mid][0] - t_left > delta_seconds:
+                break
+            for right in range(mid + 1, event_count):
+                if parsed[right][0] - t_left > delta_seconds:
+                    break
+                nodes: dict[str, int] = {}
+
+                def _label(node: str, mapping: dict[str, int] = nodes) -> int:
+                    if node not in mapping:
+                        mapping[node] = len(mapping)
+                    return mapping[node]
+
+                signature = tuple(
+                    (_label(parsed[position][2]), _label(parsed[position][3]))
+                    for position in (left, mid, right)
+                )
+                key = "|".join(f"{src}->{dst}" for src, dst in signature)
+                counts[key] += 1
+                instance_count += 1
+    return {
+        "status": "available",
+        "version": DELTA_TEMPORAL_MOTIF_VERSION,
+        "delta_seconds": float(delta_seconds),
+        "event_count": event_count,
+        "instance_count": instance_count,
+        "motif_counts": dict(sorted(counts.items())),
+        "registered_static_motif_path": False,
+        "estimand": "bounded_window_delta_temporal_three_edge_motifs",
+    }
+
+
+def _finite_hawkes_parameter(name: str, value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite real number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite")
+    return number
+
+
+def hawkes_exponential_loglik_and_intensity(
+    timestamps: Sequence[Any],
+    mu: float,
+    alpha: float,
+    beta: float,
+) -> dict[str, Any]:
+    """O(N) exponential-kernel Hawkes likelihood and intensity (Ozaki 1979; Laub et al.)."""
+    mu = _finite_hawkes_parameter("mu", mu)
+    alpha = _finite_hawkes_parameter("alpha", alpha)
+    beta = _finite_hawkes_parameter("beta", beta)
+    if mu <= 0 or beta <= 0:
+        raise ValueError("mu and beta must be positive")
+    if alpha < 0:
+        raise ValueError("alpha must be non-negative")
+    try:
+        times = np.asarray([_timestamp_seconds(item) for item in timestamps], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("timestamps must be finite real numbers") from exc
+    if times.size == 0:
+        return {
+            "status": "unavailable",
+            "reason": "empty_event_sequence",
+            "version": HAWKES_EXPONENTIAL_VERSION,
+            "log_likelihood": None,
+            "intensity": [],
+        }
+    if not np.all(np.isfinite(times)):
+        raise ValueError("timestamps must be finite")
+    if np.any(np.diff(times) < 0):
+        raise ValueError("timestamps must be sorted in non-decreasing order")
+    intensity = np.empty(times.size, dtype=float)
+    recursive_sum = 0.0
+    intensity[0] = mu
+    for index in range(1, times.size):
+        recursive_sum = math.exp(-beta * (times[index] - times[index - 1])) * (
+            1.0 + recursive_sum
+        )
+        intensity[index] = mu + alpha * recursive_sum
+    if (not np.all(np.isfinite(intensity))) or np.any(intensity <= 0):
+        raise ValueError("hawkes intensity must be finite and positive")
+    horizon = float(times[-1])
+    if not math.isfinite(horizon):
+        raise ValueError("horizon must be finite")
+    compensator = mu * horizon + (alpha / beta) * float(
+        np.sum(1.0 - np.exp(-beta * (horizon - times)))
+    )
+    log_likelihood = float(np.sum(np.log(intensity)) - compensator)
+    if not math.isfinite(compensator) or not math.isfinite(log_likelihood):
+        raise ValueError("hawkes log-likelihood must be finite")
+    return {
+        "status": "available",
+        "version": HAWKES_EXPONENTIAL_VERSION,
+        "kernel": "exponential",
+        "mu": mu,
+        "alpha": alpha,
+        "beta": beta,
+        "log_likelihood": log_likelihood,
+        "intensity": intensity.tolist(),
+        "registered_moment_baseline_path": False,
+    }
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
@@ -328,7 +494,7 @@ class NetworkSequenceService:
                 raise RuntimeError("auto-created reasoning run does not match selected snapshot")
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
-        messages = self._messages(snapshot.id)
+        messages = self._messages(snapshot.id, corpus_id=corpus_id)
         population_service = self._population_service()
         population_manifest = population_service.commit(
             snapshot_id=snapshot.id,
@@ -415,52 +581,51 @@ class NetworkSequenceService:
         )
         self.session.add_all([run, task])
         self.session.flush()
-        self.session.add_all(
-            [
-                DependencyFingerprint(
-                    id=new_id(),
-                    task_id=task.id,
-                    dependency_type="network_sequence_inputs",
-                    dependency_key=snapshot.id,
-                    fingerprint=fingerprint,
-                ),
-                DependencyFingerprint(
-                    id=new_id(),
-                    task_id=task.id,
-                    dependency_type="opportunity_set",
-                    dependency_key=opportunity_set.id,
-                    fingerprint=opportunity_set.content_hash,
-                ),
-                DependencyFingerprint(
-                    id=new_id(),
-                    task_id=task.id,
-                    dependency_type="segmentation_run",
-                    dependency_key=segmentation.id,
-                    fingerprint=segmentation.fingerprint,
-                ),
-            ]
-        )
+        fingerprint_rows = [
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "network_sequence_inputs",
+                "dependency_key": snapshot.id,
+                "fingerprint": fingerprint,
+            },
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "opportunity_set",
+                "dependency_key": opportunity_set.id,
+                "fingerprint": opportunity_set.content_hash,
+            },
+            {
+                "id": new_id(),
+                "task_id": task.id,
+                "dependency_type": "segmentation_run",
+                "dependency_key": segmentation.id,
+                "fingerprint": segmentation.fingerprint,
+            },
+        ]
         if community_recovery_binding.get("status") == "bound":
-            self.session.add_all(
+            fingerprint_rows.extend(
                 [
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="community_recovery_report",
-                        dependency_key=community_recovery_binding["recovery_report_id"],
-                        fingerprint=community_recovery_binding["recovery_report_hash"],
-                    ),
-                    DependencyFingerprint(
-                        id=new_id(),
-                        task_id=task.id,
-                        dependency_type="community_recovery_contract",
-                        dependency_key=community_recovery_binding[
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "community_recovery_report",
+                        "dependency_key": community_recovery_binding["recovery_report_id"],
+                        "fingerprint": community_recovery_binding["recovery_report_hash"],
+                    },
+                    {
+                        "id": new_id(),
+                        "task_id": task.id,
+                        "dependency_type": "community_recovery_contract",
+                        "dependency_key": community_recovery_binding[
                             "recovery_contract_report_id"
                         ],
-                        fingerprint=community_recovery_binding["recovery_contract_hash"],
-                    ),
+                        "fingerprint": community_recovery_binding["recovery_contract_hash"],
+                    },
                 ]
             )
+        _core_insert(self.session, DependencyFingerprint, fingerprint_rows)
         task.progress = 0.2
         layers = self._layers(
             corpus_id,
@@ -541,16 +706,20 @@ class NetworkSequenceService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add(
-            DerivationEdge(
-                id=new_id(),
-                source_type="population_manifest",
-                source_id=population_manifest.id,
-                target_type="analytical_artifact",
-                target_id=artifact.id,
-                relation="USES_POPULATION_MANIFEST",
-                run_id=run.id,
-            )
+        _core_insert(
+            self.session,
+            DerivationEdge,
+            [
+                {
+                    "id": new_id(),
+                    "source_type": "population_manifest",
+                    "source_id": population_manifest.id,
+                    "target_type": "analytical_artifact",
+                    "target_id": artifact.id,
+                    "relation": "USES_POPULATION_MANIFEST",
+                    "run_id": run.id,
+                }
+            ],
         )
         task.status = "completed"
         task.progress = 1
@@ -578,24 +747,96 @@ class NetworkSequenceService:
             run_id=run_id,
         )
 
-    def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
-        return {
-            message.id: {
-                "id": message.id,
-                "conversation_id": message.conversation_id,
-                "sender_id": message.sender_id,
-                "sent_at": message.resolved_timestamp,
-                "text": revision.text,
-                "revision_id": revision.id,
-            }
-            for message, revision in self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+    def _messages(
+        self,
+        snapshot_id: str,
+        *,
+        corpus_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        if corpus_id is None:
+            snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+            if snapshot is None:
+                raise LookupError("corpus snapshot not found")
+            corpus_id = snapshot.corpus_id
+        messages: dict[str, dict[str, Any]] = {}
+        cursor_timestamp: datetime | None = None
+        cursor_id: str | None = None
+        while True:
+            statement = (
+                select(
+                    Message.id,
+                    Message.conversation_id,
+                    Participant.id,
+                    Message.resolved_timestamp,
+                    MessageRevision.text,
+                    MessageRevision.id,
+                    MessageRevision.message_id,
+                )
+                .select_from(Message)
+                .join(
+                    SnapshotMessageRevision,
+                    and_(
+                        SnapshotMessageRevision.message_id == Message.id,
+                        SnapshotMessageRevision.snapshot_id == snapshot_id,
+                    ),
+                )
+                .join(
+                    MessageRevision,
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
                 .order_by(Message.resolved_timestamp, Message.id)
+                .limit(SCALAR_SCAN_BATCH)
             )
-        }
+            if cursor_timestamp is not None and cursor_id is not None:
+                statement = statement.where(
+                    or_(
+                        Message.resolved_timestamp > cursor_timestamp,
+                        and_(
+                            Message.resolved_timestamp == cursor_timestamp,
+                            Message.id > cursor_id,
+                        ),
+                    )
+                )
+            batch = self.session.execute(statement).all()
+            if not batch:
+                break
+            for (
+                message_id,
+                conversation_id,
+                sender_id,
+                resolved_timestamp,
+                text,
+                revision_id,
+                revision_message_id,
+            ) in batch:
+                if revision_message_id != message_id:
+                    continue
+                messages[message_id] = {
+                    "id": message_id,
+                    "conversation_id": conversation_id,
+                    "sender_id": sender_id,
+                    "sent_at": _as_utc(resolved_timestamp),
+                    "text": text,
+                    "revision_id": revision_id,
+                }
+            last = batch[-1]
+            cursor_timestamp = last[3]
+            cursor_id = last[0]
+            if len(batch) < SCALAR_SCAN_BATCH:
+                break
+        return messages
 
     def _reply_events(
         self, snapshot_id: str, messages: dict[str, dict[str, Any]]
@@ -1249,13 +1490,11 @@ class NetworkSequenceService:
         transitive = 0
         for edge_set in by_conversation.values():
             reciprocal += sum((right, left) in edge_set for left, right in edge_set) // 2
-            vertices = {node for edge in edge_set for node in edge}
-            transitive += sum(
-                (left, right) in edge_set
-                and (right, third) in edge_set
-                and (left, third) in edge_set
-                for left, right, third in itertools.permutations(vertices, 3)
-            )
+            outgoing: dict[str, set[str]] = defaultdict(set)
+            for left, right in edge_set:
+                outgoing[left].add(right)
+            for left, right in edge_set:
+                transitive += len(outgoing[left] & outgoing[right])
         return {"reciprocal_dyads": reciprocal, "transitive_triads": transitive}
 
     def _motifs(
