@@ -60,9 +60,17 @@ from .payload_storage import ImmutablePayloadStorage
 from .selectors import resolve_completed_dependency_run, resolve_corpus_snapshot
 from .snapshot_scan import (
     SnapshotCursor,
+    after_snapshot_cursor,
     restore_snapshot_scan,
-    snapshot_message_rows_statement,
     snapshot_scan_checkpoint,
+)
+from .streaming_engine import (
+    BudgetWatchdog,
+    bulk_insert_chunks,
+    conversation_sequence_map,
+    delete_uncheckpointed_run_tail,
+    iter_snapshot_scalar_batches,
+    load_revision_texts,
 )
 from .text import normalize_text
 from .validity import provisional_validity_report
@@ -95,6 +103,12 @@ DISCOURSE_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 
+def _json_result_bytes(payload: Any) -> int:
+    return len(
+        json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":")).encode()
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class MessageRow:
     message_id: str
@@ -109,6 +123,9 @@ class MessageRow:
     sequence_index: int | None = None
 
     def checkpoint(self) -> dict[str, Any]:
+        return self.compact_checkpoint()
+
+    def compact_checkpoint(self) -> dict[str, Any]:
         return {
             "message_id": self.message_id,
             "revision_id": self.revision_id,
@@ -117,13 +134,15 @@ class MessageRow:
             "reply_to_external_id": self.reply_to_external_id,
             "sender_id": self.sender_id,
             "sent_at": self.sent_at.isoformat(),
-            "text": self.text,
             "text_hash": self.text_hash,
             "sequence_index": self.sequence_index,
         }
 
     @classmethod
     def from_checkpoint(cls, value: dict[str, Any]) -> MessageRow:
+        sent_at = datetime.fromisoformat(value["sent_at"])
+        if sent_at.tzinfo is None:
+            sent_at = sent_at.replace(tzinfo=UTC)
         return cls(
             message_id=value["message_id"],
             revision_id=value["revision_id"],
@@ -131,8 +150,8 @@ class MessageRow:
             external_id=value["external_id"],
             reply_to_external_id=value.get("reply_to_external_id"),
             sender_id=value.get("sender_id"),
-            sent_at=datetime.fromisoformat(value["sent_at"]),
-            text=value["text"],
+            sent_at=sent_at,
+            text=str(value.get("text") or ""),
             text_hash=value["text_hash"],
             sequence_index=(
                 int(value["sequence_index"])
@@ -405,6 +424,8 @@ class ConversationGraphService:
                 None,
             )
             if existing is not None:
+                if execute and existing.status in {"pending", "failed", "cancelled", "running"}:
+                    return self.resume(existing.id)
                 return existing
 
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
@@ -436,7 +457,12 @@ class ConversationGraphService:
             status="running" if execute else "pending",
             progress=0,
             idempotency_key=f"{run.id}:explicit_discourse_stream",
-            checkpoint={"pairs_scanned": 0, "relations_created": 0},
+            checkpoint={
+                "pairs_scanned": 0,
+                "relations_created": 0,
+                "cursor": None,
+                "relation_type_counts": {},
+            },
         )
         self.session.add(task)
         self.session.flush()
@@ -452,237 +478,276 @@ class ConversationGraphService:
         self.session.commit()
         if not execute:
             return run
+        return self.execute(run.id)
 
-        try:
-            src_msg = aliased(Message)
-            tgt_msg = aliased(Message)
-            src_rev = aliased(MessageRevision)
-            tgt_rev = aliased(MessageRevision)
-            src_smr = aliased(SnapshotMessageRevision)
-            tgt_smr = aliased(SnapshotMessageRevision)
+    def _run_explicit_streaming(self, run: AnalysisRun) -> None:
+        snapshot = self._snapshot(run.snapshot_id)
+        corpus_id = snapshot.corpus_id
+        batch_size = int(run.configuration["batch_size"])
+        task = self._tasks(run.id)["explicit_discourse_stream"]
+        checkpoint = dict(task.checkpoint or {})
+        last_sent_at = (
+            datetime.fromisoformat(checkpoint["cursor"]["sent_at"])
+            if checkpoint.get("cursor")
+            else None
+        )
+        last_msg_id = checkpoint["cursor"]["message_id"] if checkpoint.get("cursor") else None
+        if last_sent_at is not None and last_sent_at.tzinfo is None:
+            last_sent_at = last_sent_at.replace(tzinfo=UTC)
+        pairs_scanned = int(checkpoint.get("pairs_scanned", 0))
+        relations_created = int(checkpoint.get("relations_created", 0))
+        relation_type_counts: Counter[str] = Counter(checkpoint.get("relation_type_counts", {}))
+        provenance_payload = self._provenance(run, ANALYSIS_VERSION)
+        watchdog = self._budget_watchdog(run)
+        if last_sent_at is not None and last_msg_id is not None:
+            tail_ids = self._explicit_streaming_tail_source_ids(
+                snapshot.id, corpus_id, last_sent_at, last_msg_id
+            )
+            if tail_ids:
+                delete_uncheckpointed_run_tail(
+                    self.session, run.id, source_message_ids=tail_ids
+                )
+                self.session.flush()
 
-            last_sent_at: datetime | None = None
-            last_msg_id: str | None = None
-            pairs_scanned = 0
-            relations_created = 0
-            relation_type_counts: Counter[str] = Counter()
-            provenance_payload = self._provenance(run, ANALYSIS_VERSION)
+        src_msg = aliased(Message)
+        tgt_msg = aliased(Message)
+        src_rev = aliased(MessageRevision)
+        tgt_rev = aliased(MessageRevision)
+        src_smr = aliased(SnapshotMessageRevision)
+        tgt_smr = aliased(SnapshotMessageRevision)
 
-            while True:
-                stmt = (
-                    select(
-                        src_msg.id,
-                        src_rev.id,
-                        src_msg.conversation_id,
-                        src_msg.external_id,
-                        src_msg.reply_to_external_id,
-                        src_msg.sender_id,
-                        src_msg.sent_at,
-                        src_rev.text,
-                        src_rev.text_hash,
-                        tgt_msg.id,
-                        tgt_rev.id,
-                        tgt_msg.external_id,
-                        tgt_msg.reply_to_external_id,
-                        tgt_msg.sender_id,
-                        tgt_msg.sent_at,
-                        tgt_rev.text,
-                        tgt_rev.text_hash,
-                    )
-                    .select_from(src_smr)
-                    .join(src_msg, src_msg.id == src_smr.message_id)
-                    .join(Conversation, Conversation.id == src_msg.conversation_id)
-                    .join(
-                        src_rev,
-                        and_(
-                            src_rev.id == src_smr.revision_id,
-                            src_rev.message_id == src_msg.id,
-                        ),
-                    )
-                    .join(
-                        tgt_msg,
-                        and_(
-                            tgt_msg.conversation_id == src_msg.conversation_id,
-                            tgt_msg.external_id == src_msg.reply_to_external_id,
-                            tgt_msg.id != src_msg.id,
-                        ),
-                    )
-                    .join(
-                        tgt_smr,
-                        and_(
-                            tgt_smr.snapshot_id == snapshot.id,
-                            tgt_smr.message_id == tgt_msg.id,
-                        ),
-                    )
-                    .join(
-                        tgt_rev,
-                        and_(
-                            tgt_rev.id == tgt_smr.revision_id,
-                            tgt_rev.message_id == tgt_msg.id,
-                        ),
-                    )
-                    .where(
-                        src_smr.snapshot_id == snapshot.id,
-                        Conversation.corpus_id == corpus_id,
-                        src_msg.reply_to_external_id.is_not(None),
+        while True:
+            if self._is_cancelled(run.id):
+                return
+            stmt = (
+                select(
+                    src_msg.id,
+                    src_rev.id,
+                    src_msg.conversation_id,
+                    src_msg.external_id,
+                    src_msg.reply_to_external_id,
+                    src_msg.sender_id,
+                    src_msg.sent_at,
+                    src_rev.text,
+                    src_rev.text_hash,
+                    tgt_msg.id,
+                    tgt_rev.id,
+                    tgt_msg.external_id,
+                    tgt_msg.reply_to_external_id,
+                    tgt_msg.sender_id,
+                    tgt_msg.sent_at,
+                    tgt_rev.text,
+                    tgt_rev.text_hash,
+                )
+                .select_from(src_smr)
+                .join(src_msg, src_msg.id == src_smr.message_id)
+                .join(Conversation, Conversation.id == src_msg.conversation_id)
+                .join(
+                    src_rev,
+                    and_(
+                        src_rev.id == src_smr.revision_id,
+                        src_rev.message_id == src_msg.id,
+                    ),
+                )
+                .join(
+                    tgt_msg,
+                    and_(
+                        tgt_msg.conversation_id == src_msg.conversation_id,
+                        tgt_msg.external_id == src_msg.reply_to_external_id,
+                        tgt_msg.id != src_msg.id,
+                    ),
+                )
+                .join(
+                    tgt_smr,
+                    and_(
+                        tgt_smr.snapshot_id == snapshot.id,
+                        tgt_smr.message_id == tgt_msg.id,
+                    ),
+                )
+                .join(
+                    tgt_rev,
+                    and_(
+                        tgt_rev.id == tgt_smr.revision_id,
+                        tgt_rev.message_id == tgt_msg.id,
+                    ),
+                )
+                .where(
+                    src_smr.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    src_msg.reply_to_external_id.is_not(None),
+                )
+            )
+            if last_sent_at is not None and last_msg_id is not None:
+                stmt = stmt.where(
+                    or_(
+                        src_msg.sent_at > last_sent_at,
+                        and_(src_msg.sent_at == last_sent_at, src_msg.id > last_msg_id),
                     )
                 )
-                if last_sent_at is not None and last_msg_id is not None:
-                    stmt = stmt.where(
-                        or_(
-                            src_msg.sent_at > last_sent_at,
-                            and_(src_msg.sent_at == last_sent_at, src_msg.id > last_msg_id),
-                        )
-                    )
-                stmt = stmt.order_by(src_msg.sent_at.asc(), src_msg.id.asc()).limit(batch_size)
-                batch = self.session.execute(stmt).all()
-                if not batch:
-                    break
+            stmt = stmt.order_by(src_msg.sent_at.asc(), src_msg.id.asc()).limit(batch_size)
+            batch = self.session.execute(stmt).all()
+            if not batch:
+                break
 
-                annotations_batch: list[Annotation] = []
-                relations_batch: list[DiscourseRelation] = []
-                for row in batch:
-                    (
-                        s_id,
-                        s_rev_id,
-                        conv_id,
-                        s_ext,
-                        s_reply_ext,
-                        s_sender,
-                        s_sent,
-                        s_text,
-                        s_hash,
-                        t_id,
-                        t_rev_id,
-                        t_ext,
-                        t_reply_ext,
-                        t_sender,
-                        t_sent,
-                        t_text,
-                        t_hash,
-                    ) = row
-                    last_sent_at = s_sent
-                    last_msg_id = s_id
-                    pairs_scanned += 1
-                    if not (s_text or "").strip() or not (t_text or "").strip():
-                        continue
-                    src_row = MessageRow(
-                        message_id=s_id,
-                        revision_id=s_rev_id,
-                        conversation_id=conv_id,
-                        external_id=s_ext,
-                        reply_to_external_id=s_reply_ext,
-                        sender_id=s_sender,
-                        sent_at=s_sent,
-                        text=s_text,
-                        text_hash=s_hash,
+            annotation_rows: list[dict[str, Any]] = []
+            relation_rows: list[dict[str, Any]] = []
+            created_at = datetime.now(UTC)
+            for row in batch:
+                (
+                    s_id,
+                    s_rev_id,
+                    conv_id,
+                    s_ext,
+                    s_reply_ext,
+                    s_sender,
+                    s_sent,
+                    s_text,
+                    s_hash,
+                    t_id,
+                    t_rev_id,
+                    t_ext,
+                    t_reply_ext,
+                    t_sender,
+                    t_sent,
+                    t_text,
+                    t_hash,
+                ) = row
+                s_sent = utc(s_sent) or s_sent
+                t_sent = utc(t_sent) or t_sent
+                last_sent_at = s_sent
+                last_msg_id = s_id
+                pairs_scanned += 1
+                s_text = normalize_text(s_text or "")
+                t_text = normalize_text(t_text or "")
+                if not s_text.strip() or not t_text.strip():
+                    continue
+                src_row = MessageRow(
+                    message_id=s_id,
+                    revision_id=s_rev_id,
+                    conversation_id=conv_id,
+                    external_id=s_ext,
+                    reply_to_external_id=s_reply_ext,
+                    sender_id=s_sender,
+                    sent_at=s_sent,
+                    text=s_text,
+                    text_hash=s_hash,
+                )
+                tgt_row = MessageRow(
+                    message_id=t_id,
+                    revision_id=t_rev_id,
+                    conversation_id=conv_id,
+                    external_id=t_ext,
+                    reply_to_external_id=t_reply_ext,
+                    sender_id=t_sender,
+                    sent_at=t_sent,
+                    text=t_text,
+                    text_hash=t_hash,
+                )
+                score = self._sparse_cosine(
+                    self._term_counts(s_text), self._term_counts(t_text)
+                )
+                proposals = self._discourse_proposals(src_row, tgt_row, score)
+                for proposal in proposals:
+                    rel_type = proposal["relation_type"]
+                    ann_id = new_id()
+                    annotation_rows.append(
+                        {
+                            "id": ann_id,
+                            "snapshot_id": snapshot.id,
+                            "run_id": run.id,
+                            "object_type": "message_pair",
+                            "object_id": s_id,
+                            "kind": "discourse_relation",
+                            "value": {
+                                "relation_type": rel_type,
+                                "source_message_id": s_id,
+                                "target_message_id": t_id,
+                                "method": ANALYSIS_VERSION,
+                                "mode": "explicit_streaming",
+                                "accepted_edge": False,
+                                "eligibility_reasons": ["source_native_explicit_reply"],
+                                "structural_basis": proposal["structural_basis"],
+                                "context_evidence": [
+                                    self._row_evidence(src_row),
+                                    self._row_evidence(tgt_row),
+                                ],
+                            },
+                            "evidence": proposal["evidence"],
+                            "status": "provisional",
+                            "raw_confidence": None,
+                            "calibrated_confidence": None,
+                            "alternatives": [],
+                            "provenance": provenance_payload,
+                            "created_at": created_at,
+                        }
                     )
-                    tgt_row = MessageRow(
-                        message_id=t_id,
-                        revision_id=t_rev_id,
-                        conversation_id=conv_id,
-                        external_id=t_ext,
-                        reply_to_external_id=t_reply_ext,
-                        sender_id=t_sender,
-                        sent_at=t_sent,
-                        text=t_text,
-                        text_hash=t_hash,
+                    relation_rows.append(
+                        {
+                            "id": new_id(),
+                            "snapshot_id": snapshot.id,
+                            "run_id": run.id,
+                            "source_message_id": s_id,
+                            "target_message_id": t_id,
+                            "source_revision_id": s_rev_id,
+                            "target_revision_id": t_rev_id,
+                            "relation_type": rel_type,
+                            "annotation_id": ann_id,
+                            "scoring_method": ANALYSIS_VERSION,
+                            "raw_score": score,
+                            "status": "provisional",
+                            "created_at": created_at,
+                        }
                     )
-                    score = self._sparse_cosine(
-                        self._term_counts(s_text), self._term_counts(t_text)
-                    )
-                    proposals = self._discourse_proposals(src_row, tgt_row, score)
-                    for proposal in proposals:
-                        rel_type = proposal["relation_type"]
-                        ann_id = new_id()
-                        annotations_batch.append(
-                            Annotation(
-                                id=ann_id,
-                                snapshot_id=snapshot.id,
-                                run_id=run.id,
-                                object_type="message_pair",
-                                object_id=s_id,
-                                kind="discourse_relation",
-                                value={
-                                    "relation_type": rel_type,
-                                    "source_message_id": s_id,
-                                    "target_message_id": t_id,
-                                    "method": ANALYSIS_VERSION,
-                                    "mode": "explicit_streaming",
-                                    "accepted_edge": False,
-                                    "eligibility_reasons": ["source_native_explicit_reply"],
-                                    "structural_basis": proposal["structural_basis"],
-                                    "context_evidence": [
-                                        self._row_evidence(src_row),
-                                        self._row_evidence(tgt_row),
-                                    ],
-                                },
-                                evidence=proposal["evidence"],
-                                status="provisional",
-                                raw_confidence=None,
-                                calibrated_confidence=None,
-                                alternatives=[],
-                                provenance=provenance_payload,
-                            )
-                        )
-                        relations_batch.append(
-                            DiscourseRelation(
-                                id=new_id(),
-                                snapshot_id=snapshot.id,
-                                run_id=run.id,
-                                source_message_id=s_id,
-                                target_message_id=t_id,
-                                source_revision_id=s_rev_id,
-                                target_revision_id=t_rev_id,
-                                relation_type=rel_type,
-                                annotation_id=ann_id,
-                                scoring_method=ANALYSIS_VERSION,
-                                raw_score=score,
-                                status="provisional",
-                            )
-                        )
-                        relation_type_counts[rel_type] += 1
-                        relations_created += 1
+                    relation_type_counts[rel_type] += 1
+                    relations_created += 1
 
-                if annotations_batch:
-                    self.session.add_all(annotations_batch)
-                    self.session.flush()
-                    self.session.add_all(relations_batch)
-                task.checkpoint = {
-                    "pairs_scanned": pairs_scanned,
-                    "relations_created": relations_created,
-                }
-                self.session.commit()
-                if len(batch) < batch_size:
-                    break
-
-            run = self._run(run.id)
-            task = self._tasks(run.id)["explicit_discourse_stream"]
-            task.status = "completed"
-            task.progress = 1
+            if annotation_rows:
+                bulk_insert_chunks(self.session, Annotation, annotation_rows)
+                self.session.flush()
+                bulk_insert_chunks(self.session, DiscourseRelation, relation_rows)
+                watchdog.add_result_bytes(
+                    _json_result_bytes(annotation_rows) + _json_result_bytes(relation_rows)
+                )
+            budget = watchdog.check()
             task.checkpoint = {
                 "pairs_scanned": pairs_scanned,
                 "relations_created": relations_created,
                 "relation_type_counts": dict(relation_type_counts),
-            }
-            run.status = "completed"
-            run.progress = 1
-            run.completed_at = datetime.now(UTC)
-            run.configuration = {
-                **run.configuration,
-                "explicit_pairs_scanned": pairs_scanned,
-                "discourse_relations_created": relations_created,
-                "relation_type_counts": dict(relation_type_counts),
+                "cursor": {
+                    "sent_at": last_sent_at.isoformat() if last_sent_at is not None else None,
+                    "message_id": last_msg_id,
+                },
+                "budget": budget,
             }
             self.session.commit()
-            return run
-        except Exception as error:
-            self.session.rollback()
-            run = self._run(run.id)
-            run.status = "failed"
-            run.error = str(error)
-            self.session.commit()
-            raise
+            if len(batch) < batch_size:
+                break
+
+        run = self._run(run.id)
+        task = self._tasks(run.id)["explicit_discourse_stream"]
+        if run.status == "cancelled":
+            return
+        task.status = "completed"
+        task.progress = 1
+        task.checkpoint = {
+            "pairs_scanned": pairs_scanned,
+            "relations_created": relations_created,
+            "relation_type_counts": dict(relation_type_counts),
+            "cursor": {
+                "sent_at": last_sent_at.isoformat() if last_sent_at is not None else None,
+                "message_id": last_msg_id,
+            },
+        }
+        run.status = "completed"
+        run.progress = 1
+        run.completed_at = datetime.now(UTC)
+        run.configuration = {
+            **run.configuration,
+            "explicit_pairs_scanned": pairs_scanned,
+            "discourse_relations_created": relations_created,
+            "relation_type_counts": dict(relation_type_counts),
+        }
+        self.session.commit()
 
     def execute(self, run_id: str) -> AnalysisRun:
         run = self._run(run_id)
@@ -695,6 +760,9 @@ class ConversationGraphService:
         run.error = None
         self.session.commit()
         try:
+            if run.configuration.get("mode") == "explicit_streaming":
+                self._run_explicit_streaming(run)
+                return self._run(run.id)
             self._run_baseline(run)
             if self._is_cancelled(run.id):
                 return self._run(run.id)
@@ -1400,12 +1468,18 @@ class ConversationGraphService:
         processed = scan.processed
         diagnostics = Counter(checkpoint.get("diagnostics", {}))
         history = deque(
-            (MessageRow.from_checkpoint(value) for value in checkpoint.get("history", [])),
+            self._hydrate_checkpoint_rows(
+                snapshot.corpus_id,
+                snapshot.id,
+                [MessageRow.from_checkpoint(value) for value in checkpoint.get("history", [])],
+            ),
             maxlen=int(run.configuration["candidate_limit"]),
         )
-        pending_history = [
-            MessageRow.from_checkpoint(value) for value in checkpoint.get("pending_history", [])
-        ]
+        pending_history = self._hydrate_checkpoint_rows(
+            snapshot.corpus_id,
+            snapshot.id,
+            [MessageRow.from_checkpoint(value) for value in checkpoint.get("pending_history", [])],
+        )
         directional_reply_counts = Counter(
             {
                 (item["source_sender_id"], item["target_sender_id"]): int(item["count"])
@@ -1444,10 +1518,26 @@ class ConversationGraphService:
             or 0
         )
         batch_size = int(run.configuration["batch_size"])
+        watchdog = self._budget_watchdog(run)
+        sequence_by_message: dict[str, int] = {}
+        if active_conversation_id:
+            sequence_by_message = conversation_sequence_map(
+                self.session,
+                corpus_id=snapshot.corpus_id,
+                snapshot_id=snapshot.id,
+                conversation_id=active_conversation_id,
+            )
+        if cursor is not None:
+            tail_ids = self._order_a_tail_message_ids(snapshot.id, snapshot.corpus_id, cursor)
+            if tail_ids:
+                delete_uncheckpointed_run_tail(
+                    self.session, run.id, source_message_ids=tail_ids
+                )
+                self.session.flush()
         while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, cursor, batch_size)
+            rows = self._rows(snapshot.corpus_id, run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
             for row in rows:
@@ -1460,6 +1550,7 @@ class ConversationGraphService:
                     pending_event_timestamp = None
                     active_conversation_id = row.conversation_id
                     next_sequence_index = 0
+                    sequence_by_message = {}
                 elif pending_event_timestamp is not None and pending_event_timestamp != row.sent_at:
                     if pending_history:
                         history.extend(pending_history)
@@ -1470,13 +1561,19 @@ class ConversationGraphService:
                     pending_directional_updates = []
                     pending_event_timestamp = None
                 row = replace(row, sequence_index=next_sequence_index)
+                sequence_by_message[row.message_id] = next_sequence_index
                 next_sequence_index += 1
                 pending_event_timestamp = row.sent_at
                 horizon = row.sent_at - timedelta(hours=int(run.configuration["gap_hours"]))
                 while history and history[0].sent_at < horizon:
                     history.popleft()
                 candidates = [item for item in history if item.sent_at < row.sent_at]
-                explicit = self._explicit_target(run.snapshot_id, row)
+                explicit = self._explicit_target(
+                    snapshot.corpus_id,
+                    run.snapshot_id,
+                    row,
+                    sequence_by_message=sequence_by_message,
+                )
                 if not row.text.strip():
                     diagnostics["empty_source_messages"] += 1
                 if row.reply_to_external_id and explicit is None:
@@ -1521,15 +1618,17 @@ class ConversationGraphService:
                     int(run.configuration["result_limit"]),
                 )
                 if ranked_universe:
-                    self._persist_response_candidates(
-                        run,
-                        row,
-                        ranked_universe,
-                        ranked,
-                        LEXICAL_METHOD,
+                    watchdog.add_result_bytes(
+                        self._persist_response_candidates(
+                            run,
+                            row,
+                            ranked_universe,
+                            ranked,
+                            LEXICAL_METHOD,
+                        )
                     )
                 if ranked:
-                    self._persist_discourse(run, row, ranked)
+                    watchdog.add_result_bytes(self._persist_discourse(run, row, ranked))
                 if row.text.strip():
                     pending_history.append(row)
             cursor = SnapshotCursor.from_values(
@@ -1541,8 +1640,8 @@ class ConversationGraphService:
             progress = processed / total if total else 1
             candidate_task.checkpoint = {
                 **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
-                "history": [item.checkpoint() for item in history],
-                "pending_history": [item.checkpoint() for item in pending_history],
+                "history": [item.compact_checkpoint() for item in history],
+                "pending_history": [item.compact_checkpoint() for item in pending_history],
                 "candidate_limit": run.configuration["candidate_limit"],
                 "diagnostics": dict(diagnostics),
                 "active_conversation_id": active_conversation_id,
@@ -1574,6 +1673,12 @@ class ConversationGraphService:
             for task in (candidate_task, lexical_task, discourse_task):
                 task.progress = progress
             run.progress = progress * 0.8
+            watchdog.add_result_bytes(_json_result_bytes(candidate_task.checkpoint))
+            budget = watchdog.check()
+            candidate_task.checkpoint = {
+                **candidate_task.checkpoint,
+                "budget": budget,
+            }
             self.session.commit()
         for task in (candidate_task, lexical_task, discourse_task):
             task.status = "completed"
@@ -1985,7 +2090,7 @@ class ConversationGraphService:
         candidate_universe: list[RankedCandidate],
         ranked: list[RankedCandidate],
         method: str,
-    ) -> None:
+    ) -> int:
         annotation = Annotation(
             id=new_id(),
             snapshot_id=run.snapshot_id,
@@ -2078,13 +2183,21 @@ class ConversationGraphService:
             "PROPOSES_RESPONSE_CANDIDATES",
             targets=[candidate.row for candidate in candidate_universe],
         )
+        return _json_result_bytes(
+            {
+                "value": annotation.value,
+                "evidence": annotation.evidence,
+                "alternatives": annotation.alternatives,
+            }
+        )
 
     def _persist_discourse(
         self,
         run: AnalysisRun,
         source: MessageRow,
         ranked: list[RankedCandidate],
-    ) -> None:
+    ) -> int:
+        persisted_bytes = 0
         for rank, candidate in enumerate(ranked, start=1):
             eligible, eligibility_reasons = self._proposal_eligibility(
                 source.reply_to_external_id,
@@ -2146,6 +2259,10 @@ class ConversationGraphService:
                     "PROPOSES_DISCOURSE_RELATION",
                     targets=[candidate.row],
                 )
+                persisted_bytes += _json_result_bytes(
+                    {"value": annotation.value, "evidence": annotation.evidence}
+                )
+        return persisted_bytes
 
     @staticmethod
     def _rank(source: MessageRow, candidates: list[MessageRow]) -> list[RankedCandidate]:
@@ -2683,23 +2800,36 @@ class ConversationGraphService:
         }
 
     def _rows(
-        self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        cursor: SnapshotCursor | None,
+        limit: int,
     ) -> list[MessageRow]:
+        batch = next(
+            iter_snapshot_scalar_batches(
+                self.session,
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                batch_size=limit,
+                cursor=cursor,
+            ),
+            [],
+        )
         return [
             MessageRow(
-                message_id=message.id,
-                revision_id=revision.id,
-                conversation_id=message.conversation_id,
-                external_id=message.external_id,
-                reply_to_external_id=message.reply_to_external_id,
-                sender_id=message.sender_id,
-                sent_at=message.resolved_timestamp,
-                text=revision.text,
-                text_hash=revision.text_hash,
+                message_id=row.message_id,
+                revision_id=row.revision_id,
+                conversation_id=row.conversation_id,
+                external_id=row.external_id,
+                reply_to_external_id=row.reply_to_external_id,
+                sender_id=row.sender_id,
+                sent_at=row.resolved_timestamp,
+                text=row.text_nfc,
+                text_hash=row.text_hash,
+                sequence_index=row.sequence_index,
             )
-            for message, revision in self.session.execute(
-                snapshot_message_rows_statement(snapshot_id, cursor).limit(limit)
-            )
+            for row in batch
         ]
 
     def _completed_dependency_run(
@@ -2716,56 +2846,89 @@ class ConversationGraphService:
             .limit(1)
         )
 
-    def _stable_message_index(self, snapshot_id: str, message: Message) -> int:
-        value = self.session.scalar(
-            select(func.count(Message.id))
-            .join(
-                SnapshotMessageRevision,
-                and_(
-                    SnapshotMessageRevision.message_id == Message.id,
-                    SnapshotMessageRevision.snapshot_id == snapshot_id,
-                ),
-            )
-            .where(
-                Message.conversation_id == message.conversation_id,
-                or_(
-                    Message.resolved_timestamp < message.resolved_timestamp,
-                    and_(
-                        Message.resolved_timestamp == message.resolved_timestamp,
-                        Message.id < message.id,
-                    ),
-                ),
-            )
-        )
-        return int(value or 0)
-
-    def _explicit_target(self, snapshot_id: str, source: MessageRow) -> MessageRow | None:
+    def _explicit_target(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        source: MessageRow,
+        *,
+        sequence_by_message: dict[str, int] | None = None,
+    ) -> MessageRow | None:
         if not source.reply_to_external_id:
             return None
         row = self.session.execute(
-            select(Message, MessageRevision)
+            select(
+                Message.id,
+                Message.conversation_id,
+                Message.external_id,
+                Message.reply_to_external_id,
+                Message.resolved_timestamp,
+                MessageRevision.id,
+                MessageRevision.text,
+                MessageRevision.text_hash,
+                Participant.id,
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .join(
+                MessageRevision,
+                and_(
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    MessageRevision.message_id == Message.id,
+                ),
+            )
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
             .where(
                 SnapshotMessageRevision.snapshot_id == snapshot_id,
+                Conversation.corpus_id == corpus_id,
                 Message.conversation_id == source.conversation_id,
                 Message.external_id == source.reply_to_external_id,
             )
         ).one_or_none()
         if row is None:
             return None
-        message, revision = row
+        (
+            message_id,
+            conversation_id,
+            external_id,
+            reply_to_external_id,
+            resolved_timestamp,
+            revision_id,
+            revision_text,
+            text_hash,
+            participant_id,
+        ) = row
+        sequence_index = None
+        if sequence_by_message is not None:
+            sequence_index = sequence_by_message.get(message_id)
+        if sequence_index is None:
+            rebuilt = conversation_sequence_map(
+                self.session,
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                conversation_id=conversation_id,
+            )
+            if sequence_by_message is not None:
+                sequence_by_message.update(rebuilt)
+            sequence_index = rebuilt.get(message_id)
+        sent_at = utc(resolved_timestamp) or resolved_timestamp
         return MessageRow(
-            message_id=message.id,
-            revision_id=revision.id,
-            conversation_id=message.conversation_id,
-            external_id=message.external_id,
-            reply_to_external_id=message.reply_to_external_id,
-            sender_id=message.sender_id,
-            sent_at=message.resolved_timestamp,
-            text=revision.text,
-            text_hash=revision.text_hash,
-            sequence_index=self._stable_message_index(snapshot_id, message),
+            message_id=message_id,
+            revision_id=revision_id,
+            conversation_id=conversation_id,
+            external_id=external_id,
+            reply_to_external_id=reply_to_external_id,
+            sender_id=participant_id,
+            sent_at=sent_at,
+            text=normalize_text(revision_text),
+            text_hash=text_hash,
+            sequence_index=sequence_index,
         )
 
     def _explicit_edges(
@@ -2915,6 +3078,87 @@ class ConversationGraphService:
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
         return snapshot
+
+    def _budget_watchdog(self, run: AnalysisRun) -> BudgetWatchdog:
+        preflight = dict(run.configuration.get("resource_preflight") or {})
+        caps = dict(preflight.get("configured_resource_caps") or preflight)
+        return BudgetWatchdog(
+            max_rss_mib=int(
+                caps.get("max_rss_mib") or self.settings.analysis_streaming_max_rss_mib
+            ),
+            max_elapsed_seconds=float(
+                caps.get("max_elapsed_seconds")
+                or self.settings.analysis_streaming_max_elapsed_seconds
+            ),
+            max_result_bytes=int(
+                caps.get("max_result_bytes") or self.settings.analysis_streaming_max_result_bytes
+            ),
+        )
+
+    def _hydrate_checkpoint_rows(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        rows: list[MessageRow],
+    ) -> list[MessageRow]:
+        missing = [row.revision_id for row in rows if not row.text]
+        texts = load_revision_texts(
+            self.session,
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            revision_ids=missing,
+        )
+        hydrated: list[MessageRow] = []
+        for row in rows:
+            text = row.text or texts.get(row.revision_id, "")
+            hydrated.append(replace(row, text=text))
+        return hydrated
+
+    def _order_a_tail_message_ids(
+        self, snapshot_id: str, corpus_id: str, cursor: SnapshotCursor
+    ) -> list[str]:
+        return list(
+            self.session.scalars(
+                select(Message.id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    SnapshotMessageRevision.message_id == Message.id,
+                )
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                    Conversation.corpus_id == corpus_id,
+                    after_snapshot_cursor(cursor),
+                )
+            )
+        )
+
+    def _explicit_streaming_tail_source_ids(
+        self,
+        snapshot_id: str,
+        corpus_id: str,
+        last_sent_at: datetime,
+        last_msg_id: str,
+    ) -> list[str]:
+        return list(
+            self.session.scalars(
+                select(Message.id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    SnapshotMessageRevision.message_id == Message.id,
+                )
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                    Conversation.corpus_id == corpus_id,
+                    Message.reply_to_external_id.is_not(None),
+                    or_(
+                        Message.sent_at > last_sent_at,
+                        and_(Message.sent_at == last_sent_at, Message.id > last_msg_id),
+                    ),
+                )
+            )
+        )
 
     def _snapshot(self, snapshot_id: str) -> CorpusSnapshot:
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)

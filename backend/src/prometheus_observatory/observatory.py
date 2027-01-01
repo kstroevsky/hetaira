@@ -19,7 +19,7 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import Normalizer
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
@@ -52,6 +52,7 @@ from .models import (
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
 from .selectors import resolve_corpus_snapshot, select_analytical_artifact
+from .streaming_engine import BudgetWatchdog
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "observatory-overview@1.9.0"
@@ -558,10 +559,15 @@ class ObservatoryBuilder:
     def _compute(
         self, corpus: Corpus, snapshot: CorpusSnapshot, task: AnalysisTask | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
+        watchdog = self._budget_watchdog(snapshot)
         first_at, last_at = self.session.execute(
             select(func.min(Message.sent_at), func.max(Message.sent_at))
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus.id,
+            )
         ).one()
         monthly: Counter[str] = Counter()
         participant_messages: Counter[str] = Counter()
@@ -573,6 +579,7 @@ class ObservatoryBuilder:
         reply_marked = 0
         empty_messages = 0
         total_characters = 0
+        scanned_text_bytes = 0
         statement = (
             select(
                 Message.id,
@@ -586,8 +593,18 @@ class ObservatoryBuilder:
                 MessageRevision.text,
             )
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .join(
+                MessageRevision,
+                and_(
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    MessageRevision.message_id == Message.id,
+                ),
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus.id,
+            )
             .order_by(Message.sent_at, Message.id)
             .execution_options(stream_results=True, yield_per=1000)
         )
@@ -604,6 +621,7 @@ class ObservatoryBuilder:
             reply_marked += int(row.reply_to_external_id is not None)
             empty_messages += int(not row.text.strip())
             total_characters += len(row.text)
+            scanned_text_bytes += len(row.text.encode("utf-8"))
             if row.sender_id and row.message_type != "service":
                 participant_messages[row.sender_id] += 1
                 participant_sample.setdefault(row.sender_id, row.id)
@@ -622,9 +640,26 @@ class ObservatoryBuilder:
                     )
                     token_documents.clear()
                     token_documents.update(keep)
+            if message_count % 1000 == 0:
+                watchdog.add_result_bytes(scanned_text_bytes)
+                scanned_text_bytes = 0
+                budget = watchdog.check()
+                if task is not None:
+                    task.checkpoint = {
+                        "stage": "source_and_lexical_counts",
+                        "messages": message_count,
+                        "budget": budget,
+                    }
+                    self.session.flush()
+        watchdog.add_result_bytes(scanned_text_bytes)
+        budget = watchdog.check()
         if task is not None:
             task.progress = 0.25
-            task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
+            task.checkpoint = {
+                "stage": "source_and_lexical_counts",
+                "messages": message_count,
+                "budget": budget,
+            }
         self.session.flush()
 
         participant_names = {
@@ -654,9 +689,11 @@ class ObservatoryBuilder:
             .join(target_message, target_message.id == ResponseRelation.target_message_id)
             .join(source_membership, source_membership.message_id == Message.id)
             .join(target_membership, target_membership.message_id == target_message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .where(
                 source_membership.snapshot_id == snapshot.id,
                 target_membership.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus.id,
                 ResponseRelation.explicit.is_(True),
                 ResponseRelation.relation_type == "REPLIES_TO",
             )
@@ -678,9 +715,18 @@ class ObservatoryBuilder:
                     slot = latency_rng.randrange(valid_latency_seen)
                     if slot < MAX_LATENCY_RESERVOIR:
                         reply_latencies[slot] = latency
+            if response_count % 1000 == 0:
+                watchdog.add_result_bytes(1000 * 32)
+                watchdog.check()
+        watchdog.add_result_bytes(len(reply_latencies) * 8)
+        budget = watchdog.check()
         if task is not None:
             task.progress = 0.45
-            task.checkpoint = {"stage": "reply_network", "responses": response_count}
+            task.checkpoint = {
+                "stage": "reply_network",
+                "responses": response_count,
+                "budget": budget,
+            }
         self.session.flush()
 
         temporal = self._temporal(monthly)
@@ -757,11 +803,13 @@ class ObservatoryBuilder:
             },
         }
         lexical = self._lexical(
+            corpus,
             snapshot,
             token_documents,
+            watchdog,
         )
         semantic_themes = self._semantic_themes(corpus, snapshot, temporal)
-        sessions = self._snapshot_session_count(snapshot.id)
+        sessions = self._snapshot_session_count(corpus.id, snapshot.id)
         attachment_states: Counter[str] = Counter()
         attachment_statement = (
             select(AttachmentRef.source_metadata["included"].as_boolean())
@@ -770,7 +818,11 @@ class ObservatoryBuilder:
                 SnapshotMessageRevision,
                 SnapshotMessageRevision.message_id == Message.id,
             )
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus.id,
+            )
             .execution_options(stream_results=True, yield_per=1000)
         )
         for included in self.session.scalars(attachment_statement):
@@ -804,9 +856,29 @@ class ObservatoryBuilder:
                 "goal_progress",
             ],
         }
+        watchdog.add_result_bytes(
+            len(
+                json.dumps(
+                    {
+                        "source": source,
+                        "temporal": temporal,
+                        "participation": participation,
+                        "reply_structure": reply_structure,
+                        "network": network,
+                        "lexical_evolution": lexical,
+                        "semantic_themes": semantic_themes,
+                        "health_primitives": health_primitives,
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                    separators=(",", ":"),
+                ).encode()
+            )
+        )
+        budget = watchdog.check()
         if task is not None:
             task.progress = 0.8
-            task.checkpoint = {"stage": "dimension_assembly"}
+            task.checkpoint = {"stage": "dimension_assembly", "budget": budget}
         self.session.flush()
         return (
             {
@@ -839,7 +911,7 @@ class ObservatoryBuilder:
                     "",
                 ),
                 "busiest_month_message": self._message_in_month(
-                    snapshot.id, temporal["busiest_month"]
+                    corpus.id, snapshot.id, temporal["busiest_month"]
                 ),
             },
         )
@@ -994,10 +1066,30 @@ class ObservatoryBuilder:
         }
         return network
 
+    def _budget_watchdog(self, snapshot: CorpusSnapshot) -> BudgetWatchdog:
+        preflight = AnalysisResourceService(self.session).preflight(
+            snapshot, "observatory-overview"
+        )
+        caps = dict(preflight.get("configured_resource_caps") or {})
+        return BudgetWatchdog(
+            max_rss_mib=int(
+                caps.get("max_rss_mib") or self.settings.analysis_streaming_max_rss_mib
+            ),
+            max_elapsed_seconds=float(
+                caps.get("max_elapsed_seconds")
+                or self.settings.analysis_streaming_max_elapsed_seconds
+            ),
+            max_result_bytes=int(
+                caps.get("max_result_bytes") or self.settings.analysis_streaming_max_result_bytes
+            ),
+        )
+
     def _lexical(
         self,
+        corpus: Corpus,
         snapshot: CorpusSnapshot,
         documents: Counter[str],
+        watchdog: BudgetWatchdog,
     ) -> dict[str, Any]:
         vocabulary = [
             term
@@ -1009,20 +1101,35 @@ class ObservatoryBuilder:
         ]
         vocabulary_set = set(vocabulary)
         cooccurrence: Counter[tuple[str, str]] = Counter()
+        scanned_text_bytes = 0
         statement = (
             select(MessageRevision.text)
+            .join(Message, Message.id == MessageRevision.message_id)
             .join(
                 SnapshotMessageRevision,
-                SnapshotMessageRevision.revision_id == MessageRevision.id,
+                and_(
+                    SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    SnapshotMessageRevision.message_id == Message.id,
+                ),
             )
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus.id,
+            )
             .execution_options(stream_results=True, yield_per=1000)
         )
-        for value in self.session.scalars(statement):
+        for scanned, value in enumerate(self.session.scalars(statement), start=1):
             present = sorted(set(tokens(value)) & vocabulary_set)
             if len(present) > 15:
                 present = present[:15]
             cooccurrence.update(itertools.combinations(present, 2))
+            scanned_text_bytes += len(value.encode("utf-8"))
+            if scanned % 1000 == 0:
+                watchdog.add_result_bytes(scanned_text_bytes)
+                scanned_text_bytes = 0
+                watchdog.check()
+        watchdog.add_result_bytes(scanned_text_bytes)
         graph = ig.Graph()
         graph.add_vertices(vocabulary)
         edges = sorted(
@@ -1063,12 +1170,16 @@ class ObservatoryBuilder:
             ),
         }
 
-    def _snapshot_session_count(self, snapshot_id: str) -> int:
+    def _snapshot_session_count(self, corpus_id: str, snapshot_id: str) -> int:
         gap_seconds = self.settings.default_session_gap_hours * 3600
         statement = (
             select(Message.conversation_id, Message.resolved_timestamp)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot_id,
+                Conversation.corpus_id == corpus_id,
+            )
             .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
             .execution_options(stream_results=True, yield_per=1000)
         )
@@ -1111,7 +1222,10 @@ class ObservatoryBuilder:
             )
             .join(
                 MessageRevision,
-                MessageRevision.id == SnapshotMessageRevision.revision_id,
+                and_(
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    MessageRevision.message_id == Message.id,
+                ),
             )
             .join(ConversationSession, ConversationSession.id == Episode.session_id)
             .join(Conversation, Conversation.id == ConversationSession.conversation_id)
@@ -1689,10 +1803,17 @@ class ObservatoryBuilder:
         self.session.flush()
         return output
 
-    def _message_in_month(self, snapshot_id: str, busiest: dict | None) -> str:
+    def _message_in_month(
+        self, corpus_id: str, snapshot_id: str, busiest: dict | None
+    ) -> str:
         if not busiest:
             return ""
         prefix = busiest["month"]
+        month_match = (
+            func.strftime("%Y-%m", Message.sent_at) == prefix
+            if self.session.bind is not None and self.session.bind.dialect.name == "sqlite"
+            else func.to_char(Message.sent_at, "YYYY-MM") == prefix
+        )
         return (
             self.session.scalar(
                 select(Message.id)
@@ -1700,23 +1821,13 @@ class ObservatoryBuilder:
                     SnapshotMessageRevision,
                     SnapshotMessageRevision.message_id == Message.id,
                 )
+                .join(Conversation, Conversation.id == Message.conversation_id)
                 .where(
                     SnapshotMessageRevision.snapshot_id == snapshot_id,
-                    func.strftime("%Y-%m", Message.sent_at) == prefix,
+                    Conversation.corpus_id == corpus_id,
+                    month_match,
                 )
                 .limit(1)
             )
-            if self.session.bind is not None and self.session.bind.dialect.name == "sqlite"
-            else self.session.scalar(
-                select(Message.id)
-                .join(
-                    SnapshotMessageRevision,
-                    SnapshotMessageRevision.message_id == Message.id,
-                )
-                .where(
-                    SnapshotMessageRevision.snapshot_id == snapshot_id,
-                    func.to_char(Message.sent_at, "YYYY-MM") == prefix,
-                )
-                .limit(1)
-            )
-        ) or ""
+            or ""
+        )
