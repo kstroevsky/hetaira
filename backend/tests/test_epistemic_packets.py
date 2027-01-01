@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.epistemic import (
@@ -485,7 +486,10 @@ def test_pythonhashseed_determinism(db_session: Session, tmp_path: Path) -> None
     )
     db_session.commit()
     assert _digest(again) == first
-    source_db = Path(str(db_session.get_bind().url.database))
+    bind = db_session.get_bind()
+    source_db = Path(str(bind.url.database))
+    if bind.dialect.name == "sqlite":
+        db_session.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
     db_session.close()
     digests = []
     for seed in ("0", "1", "2"):
