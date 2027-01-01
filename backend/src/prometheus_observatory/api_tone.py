@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +34,7 @@ from .models import (
 from .models_shared import LlmJobQueue
 from .models_tone import (
     ReactionGlossEntry,
+    SnapshotFrameFact,
     SnapshotIronyPair,
     SnapshotReactionCascade,
     SnapshotReplyOpportunity,
@@ -51,13 +53,23 @@ from .schemas_tone import (
     ToneModelLaneRequest,
     TonePlayCuesRequest,
     ToneReactionGlossWrite,
+    ToneVal02ScheduleRequest,
 )
 from .snapshot_facts import _as_utc
 from .snapshot_reactors import reaction_names
 from .tone.arcs import day_cue_counts, talk_arcs
 from .tone.cascades import snapshot_reaction_cascades
-from .tone.census import carry_readings, readings_for_label, snapshot_tone_facts_ready
-from .tone.change import compare_cue_periods
+from .tone.census import (
+    carry_readings,
+    census_publication_state,
+    compute_val02_agreement,
+    expand_census_lottery,
+    latest_census_set,
+    readings_for_label,
+    schedule_val02_reread,
+    snapshot_tone_facts_ready,
+)
+from .tone.change import census_label_period_bounds, compare_cue_periods, placebo_cue_change
 from .tone.chill import snapshot_reply_opportunities, talk_chills
 from .tone.compute import (
     RULES_VERSION_TONE_FACTS,
@@ -72,8 +84,10 @@ from .tone.frames import topic_frames
 from .tone.lsm import linguistic_style_matching
 from .tone.model_lane import (
     ModelLaneDisabled,
+    ModelLaneUnavailable,
     assert_loopback_endpoint,
     lane_status,
+    load_census_gold_readings,
     refuse_weight_download,
     run_model_lane,
 )
@@ -249,6 +263,65 @@ def _validate_evidence_spans(
             raise HTTPException(422, "invalid codepoint span")
 
 
+_PERSON_STRATA_KEYS = {
+    "common_strata",
+    "dropped_before_strata",
+    "dropped_after_strata",
+    "decisive_strata",
+}
+_PERSON_RATE_KEYS = {
+    "stratum_key",
+    "rate_before",
+    "rate_after",
+    "rate_before_pp",
+    "rate_after_pp",
+    "rate_diff_pp",
+}
+
+
+def _prof05_sanitize(value: Any) -> Any:
+    """PROF-05: never expose per-person Kitagawa strata or rates."""
+    if isinstance(value, list):
+        cleaned_list = []
+        for item in value:
+            if isinstance(item, dict) and "stratum_key" in item:
+                continue
+            cleaned_list.append(_prof05_sanitize(item))
+        return cleaned_list
+    if not isinstance(value, dict):
+        return value
+    cleaned: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in _PERSON_STRATA_KEYS:
+            if key == "common_strata" and isinstance(item, list):
+                cleaned["strata_count"] = len(item)
+            continue
+        if key in _PERSON_RATE_KEYS:
+            continue
+        cleaned[key] = _prof05_sanitize(item)
+    return cleaned
+
+
+def _public_form12b(bounds: Any) -> Any:
+    if not isinstance(bounds, dict):
+        return bounds
+    return _prof05_sanitize(bounds)
+
+
+def _cap_census_share(
+    share: dict[str, Any] | None, publication: dict[str, Any]
+) -> dict[str, Any] | None:
+    if share is None:
+        return None
+    capped = dict(share)
+    if int(publication.get("reading_count") or 0) >= 400 and not publication.get(
+        "val02_verified"
+    ):
+        capped["published"] = False
+        capped["capped_until_val02"] = True
+    return capped
+
+
 def _public_change(result: dict[str, Any]) -> dict[str, Any]:
     kitagawa = result.get("kitagawa") if isinstance(result.get("kitagawa"), dict) else {}
     comparison = result.get("comparison") if isinstance(result.get("comparison"), dict) else {}
@@ -275,6 +348,9 @@ def _public_change(result: dict[str, Any]) -> dict[str, Any]:
         },
         "manski_bounds": result.get("manski") or comparison.get("missingness_bounds"),
         "strata_count": strata_count,
+        "form12b_label_bounds": _public_form12b(result.get("form12b_label_bounds")),
+        "form11_placebo": result.get("form11_placebo"),
+        "nine_rulers": result.get("nine_rulers"),
     }
 
 
@@ -289,6 +365,9 @@ def _run_tone_change(
     after_start: datetime,
     after_end: datetime,
     stratum: str,
+    event_at: datetime | None = None,
+    label: str = "шутка",
+    task: str = "tone_key",
 ) -> dict[str, Any]:
     query = ToneChangeQuery(
         snapshot_id=snapshot_id,
@@ -298,6 +377,9 @@ def _run_tone_change(
         after_start=after_start,
         after_end=after_end,
         stratum=stratum if stratum in {"person", "topic"} else "person",
+        event_at=event_at,
+        label=label,
+        task=task,
     )
     if stratum not in {"person", "topic"}:
         raise ValueError("unknown stratum")
@@ -312,7 +394,38 @@ def _run_tone_change(
         after_end=query.after_end,
         stratum=query.stratum,
     )
-    return _public_change(result)
+    event = query.event_at or query.after_start
+    try:
+        placebo = placebo_cue_change(
+            session,
+            corpus_id,
+            snapshot_id,
+            cue_name=query.cue_name,
+            event_at=event,
+        )
+    except ValueError:
+        placebo = {
+            "status": "unavailable",
+            "reason": "placebo_unavailable",
+            "form": "FORM-11",
+            "cue": query.cue_name,
+        }
+    bounds = census_label_period_bounds(
+        session,
+        corpus_id,
+        snapshot_id,
+        before_start=query.before_start,
+        before_end=query.before_end,
+        after_start=query.after_start,
+        after_end=query.after_end,
+        task=query.task,
+        label=query.label,
+    )
+    public = _public_change(result)
+    public["form11_placebo"] = placebo
+    public["nine_rulers"] = placebo.get("rulers")
+    public["form12b_label_bounds"] = _public_form12b(bounds)
+    return public
 
 
 def _map_error(error: Exception) -> HTTPException:
@@ -322,8 +435,10 @@ def _map_error(error: Exception) -> HTTPException:
         return HTTPException(422, str(error) or "cognitive_forcing_required")
     if isinstance(error, (LookupError, ComputeOwnershipError)):
         return HTTPException(404, "resource not found")
-    if isinstance(error, (ToneRunConflict, ModelLaneDisabled)):
+    if isinstance(error, (ToneRunConflict, ModelLaneDisabled, ModelLaneUnavailable)):
         return HTTPException(409, "tone prerequisite missing")
+    if isinstance(error, (httpx.HTTPError, OSError, TimeoutError)):
+        return HTTPException(409, "model lane unavailable")
     text = str(error).casefold()
     if isinstance(error, EpistemicScopeError):
         if any(marker in text for marker in _NOT_FOUND_MARKERS):
@@ -479,23 +594,49 @@ def tone_overview(
         cells = readings_for_label(session, annotation_set_id, "tone_key", "шутка")
         reading_count = sum(item["n"] for item in cells.values())
         share = census_share(cells, reading_count=reading_count)
+    publication = census_publication_state(
+        session,
+        corpus_id,
+        snapshot_id,
+        reading_count=reading_count,
+        annotation_set_id=annotation_set_id,
+    )
+    share = _cap_census_share(share, publication)
+    census_payload = share or {
+        "published": False,
+        "state": "unread",
+        "method": "form03",
+        "classify_and_count_used": False,
+    }
+    census_payload = {
+        **census_payload,
+        "val02_verified": publication["val02_verified"],
+        "census_stage": publication["census_stage"],
+        "display_cap_notice": publication["display_cap_notice"],
+        "val02_status": publication["val02_status"],
+        "val02_positive_agreement": publication["val02_positive_agreement"],
+        "val02_n_repeats": publication["val02_n_repeats"],
+        "val02_ready_at": publication["val02_ready_at"],
+    }
     return _envelope(
         corpus_id,
         snapshot_id,
         {
-            "census": share
-            or {
-                "published": False,
-                "state": "unread",
-                "method": "form03",
-                "classify_and_count_used": False,
-            },
+            "census": census_payload,
             "cue_counts": cues,
             "coverage": {
                 "named": coverage.get("named", 0),
                 "total": coverage.get("total", 0),
             },
             "reading_count": reading_count,
+            "val02_status": publication["val02_status"],
+            "val02_positive_agreement": publication["val02_positive_agreement"],
+            "val02_n_repeats": publication["val02_n_repeats"],
+            "val02_ready_at": publication["val02_ready_at"],
+            "val02_verified": publication["val02_verified"],
+            "census_stage": publication["census_stage"],
+            "display_cap_notice": publication["display_cap_notice"],
+            "publish_state": publication["census_stage"],
         },
     )
 
@@ -511,17 +652,38 @@ def create_census_set(
     _require_snapshot(session, corpus_id, payload.snapshot_id)
     _require_facts(session, corpus_id, payload.snapshot_id)
     try:
-        created = AnnotationWorkbenchService(session).create_set(
-            corpus_id=corpus_id,
-            snapshot_id=payload.snapshot_id,
-            name=payload.name,
-            target_size=payload.target_size,
-            codebook_key="tone-ru",
-            codebook_version="0.2.0",
-            seed=payload.seed,
-            required_tasks=payload.required_tasks,
-            judgment_protocol=CENSUS_PROTOCOL,
+        existing = session.scalar(
+            select(AnnotationSet).where(
+                AnnotationSet.corpus_id == corpus_id,
+                AnnotationSet.snapshot_id == payload.snapshot_id,
+                AnnotationSet.name == payload.name,
+            )
         )
+        if (
+            existing is not None
+            and (existing.sampling_spec or {}).get("judgment_protocol") == CENSUS_PROTOCOL
+            and payload.target_size > int(existing.target_size or 0)
+        ):
+            created = expand_census_lottery(
+                session,
+                corpus_id,
+                payload.snapshot_id,
+                existing.id,
+                target_size=payload.target_size,
+            )
+            _commit(session)
+        else:
+            created = AnnotationWorkbenchService(session).create_set(
+                corpus_id=corpus_id,
+                snapshot_id=payload.snapshot_id,
+                name=payload.name,
+                target_size=payload.target_size,
+                codebook_key="tone-ru",
+                codebook_version="0.2.0",
+                seed=payload.seed,
+                required_tasks=payload.required_tasks,
+                judgment_protocol=CENSUS_PROTOCOL,
+            )
     except Exception as error:
         session.rollback()
         raise _map_error(error) from error
@@ -639,11 +801,154 @@ def census_shares(
     cells = readings_for_label(session, annotation_set_id, task, label)
     reading_count = sum(item["n"] for item in cells.values())
     share = census_share(cells, reading_count=reading_count)
+    publication = census_publication_state(
+        session,
+        corpus_id,
+        snapshot_id,
+        reading_count=reading_count,
+        annotation_set_id=annotation_set_id,
+    )
+    share = _cap_census_share(share, publication) or share
+    share = {
+        **share,
+        "val02_verified": publication["val02_verified"],
+        "census_stage": publication["census_stage"],
+        "display_cap_notice": publication["display_cap_notice"],
+    }
     return _envelope(
         corpus_id,
         snapshot_id,
-        {"annotation_set_id": annotation_set_id, "cells": cells, "share": share},
+        {
+            "annotation_set_id": annotation_set_id,
+            "cells": cells,
+            "share": share,
+            "val02_status": publication["val02_status"],
+            "val02_positive_agreement": publication["val02_positive_agreement"],
+            "val02_n_repeats": publication["val02_n_repeats"],
+            "val02_ready_at": publication["val02_ready_at"],
+            "val02_verified": publication["val02_verified"],
+            "census_stage": publication["census_stage"],
+            "display_cap_notice": publication["display_cap_notice"],
+            "publish_state": publication["census_stage"],
+        },
     )
+
+
+@router.get("/corpora/{corpus_id}/tone/census")
+def census_overview(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str = Query(min_length=1, max_length=36),
+    annotation_set_id: str | None = Query(default=None, max_length=36),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _refuse_person_ranking(request)
+    _require_snapshot(session, corpus_id, snapshot_id)
+    _require_facts(session, corpus_id, snapshot_id)
+    chosen_id = annotation_set_id
+    if chosen_id is None:
+        latest = latest_census_set(session, corpus_id, snapshot_id)
+        chosen_id = None if latest is None else latest.id
+    reading_count = 0
+    share: dict[str, Any] | None = None
+    cells = None
+    if chosen_id:
+        annotation_set = session.get(AnnotationSet, chosen_id)
+        if (
+            annotation_set is None
+            or annotation_set.corpus_id != corpus_id
+            or annotation_set.snapshot_id != snapshot_id
+        ):
+            raise HTTPException(404, "annotation set not found")
+        cells = readings_for_label(session, chosen_id, "tone_key", "шутка")
+        reading_count = sum(item["n"] for item in cells.values())
+        share = census_share(cells, reading_count=reading_count)
+    publication = census_publication_state(
+        session,
+        corpus_id,
+        snapshot_id,
+        reading_count=reading_count,
+        annotation_set_id=chosen_id,
+    )
+    share = _cap_census_share(share, publication)
+    return _envelope(
+        corpus_id,
+        snapshot_id,
+        {
+            "annotation_set_id": chosen_id,
+            "cells": cells,
+            "share": share,
+            "reading_count": reading_count,
+            **{
+                key: publication[key]
+                for key in (
+                    "val02_status",
+                    "val02_positive_agreement",
+                    "val02_n_repeats",
+                    "val02_ready_at",
+                    "val02_verified",
+                    "census_stage",
+                    "display_cap_notice",
+                )
+            },
+            "publish_state": publication["census_stage"],
+        },
+    )
+
+
+@router.post("/corpora/{corpus_id}/tone/census/val02/schedule")
+def schedule_val02(
+    corpus_id: str,
+    payload: ToneVal02ScheduleRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _refuse_person_ranking(request)
+    _require_snapshot(session, corpus_id, payload.snapshot_id)
+    try:
+        result = schedule_val02_reread(
+            session,
+            corpus_id,
+            payload.snapshot_id,
+            source_set_id=payload.source_set_id,
+            sample_size=payload.sample_size,
+            min_delay_days=payload.min_delay_days,
+            seed=payload.seed,
+        )
+        _commit(session)
+    except Exception as error:
+        session.rollback()
+        raise _map_error(error) from error
+    agreement = compute_val02_agreement(session, corpus_id, payload.snapshot_id)
+    return {
+        "corpus_id": corpus_id,
+        "snapshot_id": payload.snapshot_id,
+        **result,
+        "val02_status": agreement["val02_status"],
+        "val02_ready_at": agreement["val02_ready_at"],
+    }
+
+
+@router.get("/corpora/{corpus_id}/tone/census/val02")
+def read_val02(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str = Query(min_length=1, max_length=36),
+    annotation_set_id: str | None = Query(default=None, max_length=36),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    _refuse_person_ranking(request)
+    _require_snapshot(session, corpus_id, snapshot_id)
+    try:
+        agreement = compute_val02_agreement(
+            session,
+            corpus_id,
+            snapshot_id,
+            reread_set_id=annotation_set_id,
+        )
+    except Exception as error:
+        raise _map_error(error) from error
+    return _envelope(corpus_id, snapshot_id, agreement)
 
 
 def _latest_corpus_snapshot(session: Session, corpus_id: str) -> CorpusSnapshot | None:
@@ -941,6 +1246,7 @@ def tone_change(
     after_start: datetime = Query(),
     after_end: datetime = Query(),
     stratum: str = Query(default="person", max_length=16),
+    event_at: datetime | None = Query(default=None),
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
@@ -955,6 +1261,7 @@ def tone_change(
             after_start=after_start,
             after_end=after_end,
             stratum=stratum,
+            event_at=event_at,
         )
     except Exception as error:
         raise _map_error(error) from error
@@ -980,6 +1287,9 @@ def tone_change_post(
             after_start=payload.after_start,
             after_end=payload.after_end,
             stratum=payload.stratum,
+            event_at=payload.event_at,
+            label=payload.label,
+            task=payload.task,
         )
     except Exception as error:
         raise _map_error(error) from error
@@ -1159,13 +1469,31 @@ def tone_voices(
     )
     counts = {kind: int(count) for kind, count in rows}
     total = sum(counts.values())
+    owner_rows = session.scalar(
+        select(func.count())
+        .select_from(SnapshotVoiceFact)
+        .where(
+            SnapshotVoiceFact.corpus_id == corpus_id,
+            SnapshotVoiceFact.snapshot_id == snapshot_id,
+            SnapshotVoiceFact.voice_basis == "owner",
+        )
+    )
+    enriched = int(owner_rows or 0) > 0
     shares = {
         kind: (count / total if total else 0.0) for kind, count in counts.items()
     }
     return _envelope(
         corpus_id,
         snapshot_id,
-        {"counts": counts, "shares": shares, "form": "FORM-22"},
+        {
+            "counts": counts,
+            "shares": shares,
+            "form": "FORM-22",
+            "measurement_basis": (
+                "census_enriched_form03" if enriched else "cue_counts"
+            ),
+            "published_as_census_share": False if not enriched else None,
+        },
     )
 
 
@@ -1213,13 +1541,19 @@ def tone_irony_pairs(
     }
     items: list[dict[str, Any]] = []
     confirmed = 0
+    owner_read_count = 0
+    unread_candidate_count = 0
     for row in rows:
         first_sender = senders.get(row.message_id)
         next_sender = senders.get(row.next_message_id)
         if first_sender in hidden or next_sender in hidden:
             continue
-        if row.owner_collision is True:
-            confirmed += 1
+        if row.owner_collision is None:
+            unread_candidate_count += 1
+        else:
+            owner_read_count += 1
+            if row.owner_collision is True:
+                confirmed += 1
         items.append(
             {
                 "message_id": row.message_id,
@@ -1245,7 +1579,11 @@ def tone_irony_pairs(
             "items": page,
             "candidate_count": total,
             "owner_confirmed_count": confirmed,
-            "owner_confirmed_rate": (confirmed / total) if total else None,
+            "owner_read_count": owner_read_count,
+            "unread_candidate_count": unread_candidate_count,
+            "owner_confirmed_rate": (
+                None if owner_read_count == 0 else confirmed / owner_read_count
+            ),
             "form": "FORM-23",
             "next_cursor": next_cursor,
             "has_more": has_more,
@@ -1263,7 +1601,28 @@ def tone_frames(
     _read_ready(session, corpus_id, snapshot_id, request)
     frames = topic_frames(session, corpus_id, snapshot_id)
     _commit(session)
-    return _envelope(corpus_id, snapshot_id, {"topics": frames, "form": "FORM-24"})
+    owner_frames = session.scalar(
+        select(func.count())
+        .select_from(SnapshotFrameFact)
+        .where(
+            SnapshotFrameFact.corpus_id == corpus_id,
+            SnapshotFrameFact.snapshot_id == snapshot_id,
+            SnapshotFrameFact.frame_basis == "owner",
+        )
+    )
+    enriched = int(owner_frames or 0) > 0
+    return _envelope(
+        corpus_id,
+        snapshot_id,
+        {
+            "topics": frames,
+            "form": "FORM-24",
+            "measurement_basis": (
+                "census_enriched_form03" if enriched else "cue_counts"
+            ),
+            "published_as_census_share": False if not enriched else None,
+        },
+    )
 
 
 @router.get("/corpora/{corpus_id}/tone/chills")
@@ -1281,7 +1640,14 @@ def tone_chills(
     return _envelope(
         corpus_id,
         snapshot_id,
-        {"items": items, "candidate_count": len(items), "form": "FORM-29"},
+        {
+            "items": items,
+            "candidate_count": len(items),
+            "form": "FORM-29",
+            "calibration_status": "uncalibrated_candidates",
+            "threshold_calibrated": False,
+            "published_as_rate": False,
+        },
     )
 
 
@@ -1303,10 +1669,13 @@ def tone_shifts(
     corpus_id: str,
     request: Request,
     snapshot_id: str = Query(min_length=1, max_length=36),
+    encoder_enabled: bool = Query(default=False),
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
-    items = lemma_shifts(session, corpus_id, snapshot_id)
+    items = lemma_shifts(
+        session, corpus_id, snapshot_id, encoder_enabled=encoder_enabled
+    )
     _commit(session)
     return _envelope(corpus_id, snapshot_id, {"items": items, "form": "FORM-25"})
 
@@ -1532,11 +1901,13 @@ def tone_model_lane_run(
         )
     )
     messages = [{"message_id": message_id, "text": text} for message_id, text in rows]
+    gold = load_census_gold_readings(session, corpus_id, payload.snapshot_id)
     try:
         result = run_model_lane(
             messages,
             own_07_enabled=True,
             endpoint=payload.endpoint,
+            census_readings=gold,
             seed=payload.seed,
             model_id=payload.model_id,
             session=session,
@@ -1546,6 +1917,8 @@ def tone_model_lane_run(
         _commit(session)
     except Exception as error:
         session.rollback()
+        if isinstance(error, (ModelLaneUnavailable, httpx.HTTPError, OSError, TimeoutError)):
+            raise HTTPException(409, "model lane unavailable") from error
         mapped = _map_error(error)
         if mapped.status_code == 422 and not isinstance(error, ValueError):
             raise HTTPException(409, "model lane unavailable") from error
@@ -1559,18 +1932,127 @@ def tone_model_lane_run(
         "message_badges": [],
         "printed_next_to_message": False,
         "guess_count": len(result.get("guesses") or []),
+        "census_gold_count": result.get("census_gold_count"),
+        "model05_passed": result.get("model05_passed"),
+        "range_reduction_pct": result.get("range_reduction_pct"),
+        "error_gap_pp": result.get("error_gap_pp"),
+        "model05": result.get("model05"),
     }
 
 
-def _packet_payload(built: dict[str, Any], corpus_id: str, snapshot_id: str) -> dict[str, Any]:
+def _preserve_span_text(raw: Any) -> Any:
+    if isinstance(raw, list):
+        return [_preserve_span_text(item) for item in raw]
+    if not isinstance(raw, dict):
+        return raw
+    payload = dict(raw)
+    if "spans" in payload:
+        payload["spans"] = _preserve_span_text(payload.get("spans"))
+    if "text" in raw:
+        payload["text"] = raw.get("text")
+    return payload
+
+
+def _span_revision_ids(raw: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            found.update(_span_revision_ids(item))
+        return found
+    if not isinstance(raw, dict):
+        return found
+    revision_id = raw.get("revision_id")
+    if isinstance(revision_id, str) and revision_id:
+        found.add(revision_id)
+    if "spans" in raw:
+        found.update(_span_revision_ids(raw.get("spans")))
+    return found
+
+
+def _snapshot_revision_texts(
+    session: Session, corpus_id: str, snapshot_id: str, revision_ids: set[str]
+) -> dict[str, str]:
+    if not revision_ids:
+        return {}
+    rows = session.execute(
+        select(MessageRevision.id, MessageRevision.text)
+        .join(Message, Message.id == MessageRevision.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(
+            SnapshotMessageRevision,
+            (SnapshotMessageRevision.message_id == Message.id)
+            & (SnapshotMessageRevision.revision_id == MessageRevision.id),
+        )
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .where(
+            MessageRevision.id.in_(revision_ids),
+            MessageRevision.message_id == Message.id,
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            Conversation.corpus_id == corpus_id,
+            CorpusSnapshot.corpus_id == corpus_id,
+        )
+    )
+    return {str(revision_id): text or "" for revision_id, text in rows}
+
+
+def _hydrate_span_text(raw: Any, texts: dict[str, str], *, suppressed: bool) -> Any:
+    if isinstance(raw, list):
+        return [_hydrate_span_text(item, texts, suppressed=suppressed) for item in raw]
+    if not isinstance(raw, dict):
+        return raw
+    payload = dict(raw)
+    if "spans" in payload:
+        payload["spans"] = _hydrate_span_text(
+            payload.get("spans"), texts, suppressed=suppressed
+        )
+    looks_like_span = "revision_id" in payload or "message_id" in payload
+    if looks_like_span:
+        if suppressed:
+            payload["text"] = None
+        elif payload.get("text") in {None, ""}:
+            revision_id = str(payload.get("revision_id") or "")
+            body = texts.get(revision_id)
+            start = payload.get("span_start", payload.get("start_codepoint"))
+            end = payload.get("span_end", payload.get("end_codepoint"))
+            if (
+                body is not None
+                and type(start) is int
+                and type(end) is int
+                and 0 <= start < end <= len(body)
+            ):
+                payload["text"] = body[start:end]
+            elif body is not None:
+                payload["text"] = body
+            else:
+                payload["text"] = None
+    return payload
+
+
+def _packet_payload(
+    built: dict[str, Any],
+    corpus_id: str,
+    snapshot_id: str,
+    session: Session,
+) -> dict[str, Any]:
+    suppressed = built.get("state") == "suppressed"
+    support = _preserve_span_text(built.get("support"))
+    contradict = _preserve_span_text(built.get("contradict"))
+    texts = {}
+    if not suppressed:
+        texts = _snapshot_revision_texts(
+            session,
+            corpus_id,
+            snapshot_id,
+            _span_revision_ids(support) | _span_revision_ids(contradict),
+        )
     return {
         "corpus_id": corpus_id,
         "snapshot_id": snapshot_id,
         "packet_id": built.get("packet_id"),
         "claim_id": built.get("claim_id"),
         "claim_table": built.get("claim_table"),
-        "support": built.get("support"),
-        "contradict": built.get("contradict"),
+        "support": _hydrate_span_text(support, texts, suppressed=suppressed),
+        "contradict": _hydrate_span_text(contradict, texts, suppressed=suppressed),
         "competing": built.get("competing"),
         "barnum_specificity": built.get("barnum_specificity"),
         "split_half": built.get("split_half"),
@@ -1596,7 +2078,7 @@ def read_challenge_packet(
     except Exception as error:
         session.rollback()
         raise _map_error(error) from error
-    return _packet_payload(built, corpus_id, snapshot_id)
+    return _packet_payload(built, corpus_id, snapshot_id, session)
 
 
 @router.get("/corpora/{corpus_id}/tone/challenge/{claim_id}")
@@ -1631,7 +2113,7 @@ def create_challenge_packet(
     except Exception as error:
         session.rollback()
         raise _map_error(error) from error
-    return _packet_payload(built, corpus_id, payload.snapshot_id)
+    return _packet_payload(built, corpus_id, payload.snapshot_id, session)
 
 
 @router.post("/corpora/{corpus_id}/epistemic/challenge-packets/{packet_id}/reviews")

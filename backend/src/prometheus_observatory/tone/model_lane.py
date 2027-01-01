@@ -12,6 +12,9 @@ import math
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
+import httpx
+import numpy as np
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..model_gateway import (
@@ -21,13 +24,30 @@ from ..model_gateway import (
     ModelPolicy,
     StructuredResult,
 )
-from ..models import AnalyticalArtifact, CorpusSnapshot, new_id
+from ..models import (
+    AnalyticalArtifact,
+    Annotation,
+    AnnotationSet,
+    AnnotationUnit,
+    Conversation,
+    CorpusSnapshot,
+    GoldJudgmentAnnotation,
+    GoldTaskJudgment,
+    Message,
+    MessageRevision,
+    SnapshotMessageRevision,
+    new_id,
+)
 from ..ontology import PrivacyPolicy
 from .quantify import form18_adjusted_prevalence, single_message_badge
 
 DEFAULT_ABSTAIN_THRESHOLD = 0.70
 CONTEXT_VERSION = "ctx-tone-v1"
 LANE_DEFAULT_OFF = True
+CENSUS_PROTOCOL = "single_reader_census_v1"
+MODEL05_MIN_FOLD = 8
+MODEL05_RANGE_REDUCTION = 15.0
+MODEL05_ERROR_GAP_PP = 10.0
 TONE_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -50,6 +70,37 @@ class ToneGateway(Protocol):
 
 class ModelLaneDisabled(RuntimeError):
     """Raised when the lane is asked to write while OWN-07 is off."""
+
+
+class ModelLaneUnavailable(RuntimeError):
+    """Raised when the loopback model cannot be reached."""
+
+
+class OfflineMockGateway:
+    """Deterministic LOCAL_ONLY mock. Never opens a socket."""
+
+    def __init__(self, *, seed: str = "tone-mock", model_id: str = "offline-mock") -> None:
+        self.seed = seed
+        self.model_id = model_id
+
+    def generate_structured(
+        self,
+        task: str,
+        bundle: EvidenceBundle,
+        output_schema: dict[str, Any],
+        policy: ModelPolicy,
+    ) -> StructuredResult:
+        del task, output_schema, policy
+        text = bundle.items[0].text if bundle.items else ""
+        guess = mock_raw_guess(text, seed=self.seed)
+        return StructuredResult(
+            value={"label": guess["label"], "probability": guess["raw_probability"]},
+            provider="offline-mock",
+            model=self.model_id,
+            latency_ms=0,
+            raw_response="{}",
+            request_hash=bundle.request_hash(),
+        )
 
 
 def assert_loopback_endpoint(url: str) -> None:
@@ -217,6 +268,21 @@ def _gold_marked(label: Any) -> bool:
     return label in {1, "marked", "всерьёз"}
 
 
+def _has_laughter(text: str) -> bool:
+    lowered = (text or "").casefold()
+    return any(token in lowered for token in ("ахах", "хаха", "lol", ")))", "😂", "🤣"))
+
+
+def _period_key(sent_at: Any) -> str | None:
+    if sent_at is None:
+        return None
+    month = int(getattr(sent_at, "month", 0) or 0)
+    year = int(getattr(sent_at, "year", 0) or 0)
+    if year <= 0 or month <= 0:
+        return None
+    return f"{year}H{1 if month <= 6 else 2}"
+
+
 def _context_bundle(message: dict[str, Any]) -> EvidenceBundle:
     items = [
         EvidenceItem(
@@ -256,20 +322,26 @@ def _resolve_gateway(
     model_id: str,
     gateway: ToneGateway | None,
     client: ToneGateway | None,
+    seed: str = "tone-mock",
 ) -> ToneGateway:
     injected = gateway if gateway is not None else client
     if injected is not None:
         return injected
+    if model_id == "offline-mock":
+        return OfflineMockGateway(seed=seed, model_id=model_id)
     return LocalOpenAICompatibleAdapter(base_url=endpoint, model=model_id)
 
 
 def _gateway_guess(gateway: ToneGateway, message: dict[str, Any]) -> dict[str, Any]:
-    result = gateway.generate_structured(
-        CONTEXT_VERSION,
-        _context_bundle(message),
-        TONE_OUTPUT_SCHEMA,
-        ModelPolicy(privacy_policy=PrivacyPolicy.LOCAL_ONLY),
-    )
+    try:
+        result = gateway.generate_structured(
+            CONTEXT_VERSION,
+            _context_bundle(message),
+            TONE_OUTPUT_SCHEMA,
+            ModelPolicy(privacy_policy=PrivacyPolicy.LOCAL_ONLY),
+        )
+    except (httpx.HTTPError, OSError, TimeoutError) as error:
+        raise ModelLaneUnavailable("local model unavailable") from error
     return _parse_gateway_guess(result)
 
 
@@ -354,6 +426,309 @@ def _persist_lane_artifact(
     return True
 
 
+def load_census_gold_readings(
+    session: Session, corpus_id: str, snapshot_id: str, *, task: str = "tone_key"
+) -> list[dict[str, Any]]:
+    """Load owner census gold from single_reader_census_v1 judgments."""
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None or snapshot.corpus_id != corpus_id:
+        return []
+    statement = (
+        select(
+            GoldTaskJudgment,
+            AnnotationUnit,
+            MessageRevision.text,
+            Message.sent_at,
+        )
+        .join(AnnotationSet, AnnotationSet.id == GoldTaskJudgment.annotation_set_id)
+        .join(AnnotationUnit, AnnotationUnit.id == GoldTaskJudgment.unit_id)
+        .join(Message, Message.id == AnnotationUnit.object_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(
+            SnapshotMessageRevision,
+            (SnapshotMessageRevision.message_id == Message.id)
+            & (SnapshotMessageRevision.revision_id == AnnotationUnit.revision_id),
+        )
+        .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .where(
+            AnnotationSet.corpus_id == corpus_id,
+            AnnotationSet.snapshot_id == snapshot_id,
+            Conversation.corpus_id == corpus_id,
+            CorpusSnapshot.corpus_id == corpus_id,
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            MessageRevision.message_id == Message.id,
+            GoldTaskJudgment.task == task,
+            GoldTaskJudgment.slot == "FINAL",
+            GoldTaskJudgment.status.in_(("PRESENT", "ABSENT")),
+        )
+    )
+    readings: list[dict[str, Any]] = []
+    for judgment, unit, text, sent_at in session.execute(statement):
+        spec = {}
+        annotation_set = session.get(AnnotationSet, judgment.annotation_set_id)
+        if annotation_set is not None and isinstance(annotation_set.sampling_spec, dict):
+            spec = annotation_set.sampling_spec
+        if str(spec.get("judgment_protocol") or "") != CENSUS_PROTOCOL:
+            continue
+        label = "unmarked"
+        if judgment.status == "PRESENT":
+            labels: list[str] = []
+            links = session.scalars(
+                select(GoldJudgmentAnnotation).where(
+                    GoldJudgmentAnnotation.judgment_id == judgment.id
+                )
+            )
+            for link in links:
+                annotation = session.get(Annotation, link.annotation_id)
+                if annotation is None:
+                    continue
+                value = annotation.value or {}
+                labels.append(str(value.get("label") or value.get(task) or ""))
+            if any(item == "не понять" for item in labels):
+                continue
+            if any(item in {"шутка", "marked", "всерьёз"} or item for item in labels):
+                label = "marked" if any(item != "" for item in labels) else "unmarked"
+                if labels:
+                    label = "marked"
+        body = text or ""
+        readings.append(
+            {
+                "census_id": unit.id,
+                "message_id": unit.object_id,
+                "revision_id": unit.revision_id,
+                "text": body,
+                "label": label,
+                "raw_probability": 0.5,
+                "laughter": _has_laughter(body),
+                "length": len(body),
+                "period": _period_key(sent_at),
+            }
+        )
+    readings.sort(key=lambda row: str(row["census_id"]))
+    return readings
+
+
+def _beta_interval_width(successes: int, trials: int, *, seed: str) -> float | None:
+    if trials <= 0:
+        return None
+    rng = np.random.default_rng(int(hashlib.sha256(seed.encode()).hexdigest()[:16], 16))
+    draws = rng.beta(successes + 0.5, trials - successes + 0.5, size=2_000)
+    p05, p95 = np.quantile(draws, [0.05, 0.95])
+    return float(p95 - p05)
+
+
+def _row_laughter(row: dict[str, Any]) -> bool | None:
+    if "laughter" in row and row["laughter"] is not None:
+        return bool(row["laughter"])
+    if row.get("text"):
+        return _has_laughter(str(row.get("text") or ""))
+    return None
+
+
+def _row_length(row: dict[str, Any]) -> int | None:
+    if row.get("length") is not None:
+        return int(row["length"])
+    if row.get("text") is not None:
+        return len(str(row.get("text") or ""))
+    return None
+
+
+def _stratified_held_out(gold: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    marked = sorted(
+        [row for row in gold if _gold_marked(row.get("label"))],
+        key=lambda row: str(row.get("census_id") or ""),
+    )
+    unmarked = sorted(
+        [row for row in gold if not _gold_marked(row.get("label"))],
+        key=lambda row: str(row.get("census_id") or ""),
+    )
+    return marked[1::2] + unmarked[1::2]
+
+
+def _held_predictions(
+    held: list[dict[str, Any]],
+    *,
+    temperature: float,
+    platt: tuple[float, float] | None,
+) -> list[dict[str, Any]]:
+    scored: list[dict[str, Any]] = []
+    for row in held:
+        raw_p = float(row.get("raw_probability") or 0.5)
+        calibrated_p = apply_temperature(raw_p, temperature)
+        if platt is not None:
+            calibrated_p = apply_platt(calibrated_p, platt[0], platt[1])
+        gold_hit = _gold_marked(row.get("label"))
+        predicted = calibrated_p >= 0.5
+        scored.append(
+            {
+                **row,
+                "gold_hit": gold_hit,
+                "predicted": predicted,
+                "calibrated_p": calibrated_p,
+                "error": predicted != gold_hit,
+            }
+        )
+    return scored
+
+
+def _stratum_error_rate(rows: list[dict[str, Any]]) -> float | None:
+    if not rows:
+        return None
+    return sum(1 for row in rows if row["error"]) / len(rows)
+
+
+def _stratified_error_gap_pp(scored: list[dict[str, Any]]) -> float | None:
+    """PLAN MODEL-05: max share-difference of error across laughter/length/period."""
+    pairs: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+    laughter = [row for row in scored if _row_laughter(row) is True]
+    no_laughter = [row for row in scored if _row_laughter(row) is False]
+    if laughter and no_laughter:
+        pairs.append((laughter, no_laughter))
+    lengths = [length for row in scored if (length := _row_length(row)) is not None]
+    if lengths:
+        ordered = sorted(lengths)
+        median = ordered[len(ordered) // 2]
+        short = [
+            row
+            for row in scored
+            if (length := _row_length(row)) is not None and length <= median
+        ]
+        long = [
+            row
+            for row in scored
+            if (length := _row_length(row)) is not None and length > median
+        ]
+        if short and long:
+            pairs.append((short, long))
+    periods = sorted({str(row["period"]) for row in scored if row.get("period")})
+    if len(periods) >= 2:
+        left = [row for row in scored if row.get("period") == periods[0]]
+        right = [row for row in scored if row.get("period") == periods[-1]]
+        if left and right:
+            pairs.append((left, right))
+    if not pairs:
+        return None
+    gaps = []
+    for left, right in pairs:
+        left_rate = _stratum_error_rate(left)
+        right_rate = _stratum_error_rate(right)
+        if left_rate is None or right_rate is None:
+            continue
+        gaps.append(abs(left_rate - right_rate) * 100.0)
+    return None if not gaps else float(max(gaps))
+
+
+def evaluate_model05(
+    census_readings: list[dict[str, Any]],
+    *,
+    temperature: float,
+    platt: tuple[float, float] | None,
+) -> dict[str, Any]:
+    """MODEL-05: narrower CI than census-only and held-out calibration gap ≤ 10 pp."""
+    gold = [row for row in census_readings if "census_id" in row]
+    if len(gold) < MODEL05_MIN_FOLD:
+        return {
+            "model05_passed": False,
+            "range_reduction_pct": None,
+            "error_gap_pp": None,
+            "reason": "insufficient_gold",
+            "gold_n": len(gold),
+            "min_fold": MODEL05_MIN_FOLD,
+        }
+    held = _stratified_held_out(gold)
+    held_marked = sum(1 for row in held if _gold_marked(row.get("label")))
+    held_unmarked = len(held) - held_marked
+    if (
+        len(held) < max(2, MODEL05_MIN_FOLD // 2)
+        or held_marked <= 0
+        or held_unmarked <= 0
+    ):
+        return {
+            "model05_passed": False,
+            "range_reduction_pct": None,
+            "error_gap_pp": None,
+            "reason": "single_class_or_insufficient_held_out_fold",
+            "gold_n": len(gold),
+            "held_n": len(held),
+            "held_marked": held_marked,
+            "held_unmarked": held_unmarked,
+        }
+    census_marked = held_marked
+    census_width = _beta_interval_width(census_marked, len(held), seed="model05-census")
+    scored = _held_predictions(held, temperature=temperature, platt=platt)
+    sensitivity_hits = sensitivity_n = specificity_hits = specificity_n = 0
+    used_probs: list[float] = []
+    for row in scored:
+        used_probs.append(float(row["calibrated_p"]))
+        if row["gold_hit"]:
+            sensitivity_n += 1
+            if row["predicted"]:
+                sensitivity_hits += 1
+        else:
+            specificity_n += 1
+            if not row["predicted"]:
+                specificity_hits += 1
+    p_raw = (
+        None
+        if not used_probs
+        else sum(1 for item in used_probs if item >= 0.5) / len(used_probs)
+    )
+    diagnostic = None
+    if p_raw is not None and sensitivity_n > 0 and specificity_n > 0:
+        diagnostic = form18_adjusted_prevalence(
+            p_raw=p_raw,
+            sensitivity_hits=sensitivity_hits,
+            sensitivity_n=sensitivity_n,
+            specificity_hits=specificity_hits,
+            specificity_n=specificity_n,
+            seed="model05-form18",
+        )
+    model_width = None
+    if diagnostic is not None and diagnostic.get("p_adj_p05") is not None:
+        model_width = float(diagnostic["p_adj_p95"]) - float(diagnostic["p_adj_p05"])
+    error_gap_pp = _stratified_error_gap_pp(scored)
+    if (
+        census_width is None
+        or model_width is None
+        or census_width <= 0
+        or model_width <= 0
+    ):
+        return {
+            "model05_passed": False,
+            "range_reduction_pct": None,
+            "error_gap_pp": error_gap_pp,
+            "reason": "interval_collapsed",
+            "gold_n": len(gold),
+            "held_n": len(held),
+            "census_ci_width": census_width,
+            "model_ci_width": model_width,
+        }
+    if error_gap_pp is None:
+        return {
+            "model05_passed": False,
+            "range_reduction_pct": None,
+            "error_gap_pp": None,
+            "reason": "stratified_gap_unavailable",
+            "gold_n": len(gold),
+            "held_n": len(held),
+        }
+    range_reduction_pct = 100.0 * (census_width - model_width) / census_width
+    passed = (
+        range_reduction_pct >= MODEL05_RANGE_REDUCTION and error_gap_pp <= MODEL05_ERROR_GAP_PP
+    )
+    return {
+        "model05_passed": bool(passed),
+        "range_reduction_pct": float(range_reduction_pct),
+        "error_gap_pp": float(error_gap_pp),
+        "census_ci_width": float(census_width),
+        "model_ci_width": float(model_width),
+        "held_n": len(held),
+        "gold_n": len(gold),
+        "reason": None if passed else "pass_mark_failed",
+    }
+
+
 def run_model_lane(
     messages: list[dict[str, Any]],
     *,
@@ -383,11 +758,17 @@ def run_model_lane(
     refuse_weight_download(model_id)
     assert_loopback_endpoint(endpoint)
     readings = list(census_readings or [])
+    if not readings and session is not None and corpus_id and snapshot_id:
+        readings = load_census_gold_readings(session, corpus_id, snapshot_id)
     for row in readings:
         if "census_id" not in row:
             raise ValueError("calibration uses census ids only")
     live_gateway = _resolve_gateway(
-        endpoint=endpoint, model_id=model_id, gateway=gateway, client=client
+        endpoint=endpoint,
+        model_id=model_id,
+        gateway=gateway,
+        client=client,
+        seed=seed,
     )
     calibrated_readings = []
     guesses_by_census: dict[str, dict[str, Any]] = {}
@@ -448,6 +829,9 @@ def run_model_lane(
     diagnostic = _form18_from_gold(
         calibrated_readings, guesses_by_census, p_raw=p_raw, seed=seed
     )
+    model05 = evaluate_model05(
+        calibrated_readings, temperature=temperature, platt=platt
+    )
     result = {
         **status,
         "status": "on",
@@ -462,6 +846,11 @@ def run_model_lane(
         "tables_written": False,
         "message_badges": [],
         "printed_next_to_message": False,
+        "census_gold_count": len(calibrated_readings),
+        "model05_passed": model05["model05_passed"],
+        "range_reduction_pct": model05["range_reduction_pct"],
+        "error_gap_pp": model05["error_gap_pp"],
+        "model05": model05,
         "aggregate": {
             "form": "FORM-18",
             "used": used_n,
@@ -470,8 +859,12 @@ def run_model_lane(
             "published_census_share": False,
         },
         "context_version": CONTEXT_VERSION,
-        "mock": gateway is not None or client is not None,
-        "gateway": "injected" if (gateway is not None or client is not None) else "loopback",
+        "mock": gateway is not None or client is not None or model_id == "offline-mock",
+        "gateway": (
+            "injected"
+            if (gateway is not None or client is not None)
+            else ("offline-mock" if model_id == "offline-mock" else "loopback")
+        ),
     }
     if (
         session is not None

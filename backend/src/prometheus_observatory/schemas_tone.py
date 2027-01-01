@@ -25,12 +25,23 @@ class CodepointSpan(ToneModel):
     revision_id: str = Field(min_length=1, max_length=36)
     start_codepoint: int = Field(ge=0)
     end_codepoint: int = Field(ge=1)
+    text: str | None = None
 
     @model_validator(mode="after")
     def _half_open(self) -> CodepointSpan:
         if self.end_codepoint <= self.start_codepoint:
             raise ValueError("span needs a half-open codepoint range")
         return self
+
+
+class ChallengeSpan(ToneLooseRead):
+    message_id: str | None = None
+    revision_id: str | None = None
+    span_start: int | None = None
+    span_end: int | None = None
+    start_codepoint: int | None = None
+    end_codepoint: int | None = None
+    text: str | None = None
 
 
 class ToneFactsBuildRequest(ToneModel):
@@ -50,6 +61,14 @@ class ToneCensusCarryRequest(ToneModel):
     snapshot_id: str = Field(min_length=1, max_length=36)
     old_corpus_id: str = Field(min_length=1, max_length=36)
     confirm_cross_corpus: StrictBool = False
+
+
+class ToneVal02ScheduleRequest(ToneModel):
+    snapshot_id: str = Field(min_length=1, max_length=36)
+    source_set_id: str | None = Field(default=None, min_length=1, max_length=36)
+    sample_size: int = Field(default=150, ge=1, le=150)
+    min_delay_days: int = Field(default=14, ge=0, le=365)
+    seed: str = Field(default="val02", min_length=1, max_length=120)
 
 
 class ToneDictionaryWrite(ToneModel):
@@ -128,6 +147,9 @@ class ToneChangeQuery(ToneModel):
     after_start: datetime
     after_end: datetime
     stratum: Literal["person", "topic"] = "person"
+    event_at: datetime | None = None
+    label: str = Field(default="шутка", min_length=1, max_length=80)
+    task: str = Field(default="tone_key", min_length=1, max_length=40)
 
     @model_validator(mode="after")
     def _windows(self) -> ToneChangeQuery:

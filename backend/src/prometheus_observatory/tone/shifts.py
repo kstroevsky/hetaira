@@ -16,7 +16,14 @@ import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ..models import CorpusSnapshot
+from ..models import (
+    Conversation,
+    CorpusSnapshot,
+    Message,
+    MessageRevision,
+    SnapshotMessageRevision,
+    SnapshotTurnEmbedding,
+)
 from ..models_tone import SnapshotLemmaShift
 from ..shared_rules.own_words import activity_day, quietest_hour
 from .tokens import nfc, split_tokens, word_tokens
@@ -28,9 +35,66 @@ BOOTSTRAP = 2_000
 WINDOW = 2
 
 
-def encoder_available() -> bool:
-    """FORM-25 product encoder stays off until OWN-07/OWN-08 and a local model."""
-    return False
+def _decode_embedding_blob(blob: bytes, dims: int) -> np.ndarray | None:
+    if not blob or dims <= 0:
+        return None
+    arr = np.frombuffer(blob, dtype="<f4", count=dims)
+    if arr.size != dims or not np.all(np.isfinite(arr)):
+        return None
+    return arr.astype(float, copy=False)
+
+
+def stored_turn_embeddings(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> dict[str, np.ndarray]:
+    """LOCAL_ONLY stored SnapshotTurnEmbedding vectors. Zero external calls."""
+    if not _snapshot_ok(session, corpus_id, snapshot_id):
+        return {}
+    rows = session.execute(
+        select(
+            SnapshotTurnEmbedding.message_id,
+            SnapshotTurnEmbedding.revision_id,
+            SnapshotTurnEmbedding.dimensions,
+            SnapshotTurnEmbedding.embedding_blob,
+        )
+        .join(
+            SnapshotMessageRevision,
+            (SnapshotMessageRevision.snapshot_id == SnapshotTurnEmbedding.snapshot_id)
+            & (SnapshotMessageRevision.message_id == SnapshotTurnEmbedding.message_id)
+            & (SnapshotMessageRevision.revision_id == SnapshotTurnEmbedding.revision_id),
+        )
+        .join(Message, Message.id == SnapshotTurnEmbedding.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(MessageRevision, MessageRevision.id == SnapshotTurnEmbedding.revision_id)
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotTurnEmbedding.snapshot_id)
+        .where(
+            SnapshotTurnEmbedding.corpus_id == corpus_id,
+            SnapshotTurnEmbedding.snapshot_id == snapshot_id,
+            CorpusSnapshot.corpus_id == corpus_id,
+            Conversation.corpus_id == corpus_id,
+            MessageRevision.message_id == Message.id,
+        )
+        .order_by(SnapshotTurnEmbedding.message_id, SnapshotTurnEmbedding.id)
+    )
+    found: dict[str, np.ndarray] = {}
+    for message_id, _revision_id, dims, blob in rows:
+        vector = _decode_embedding_blob(blob or b"", int(dims or 0))
+        if vector is None:
+            continue
+        found[str(message_id)] = vector
+    return found
+
+
+def encoder_available(
+    session: Session | None = None,
+    corpus_id: str | None = None,
+    snapshot_id: str | None = None,
+    enabled: bool = False,
+) -> bool:
+    """FORM-25 encoder is on only with explicit opt-in and stored local vectors."""
+    if not enabled or session is None or not corpus_id or not snapshot_id:
+        return False
+    return bool(stored_turn_embeddings(session, corpus_id, snapshot_id))
 
 
 def _snapshot_ok(session: Session, corpus_id: str, snapshot_id: str) -> bool:
@@ -116,6 +180,45 @@ def _collect(
                     bag[neighbor] += 1
             by_period[period][lemma].append((day, dict(bag)))
     return by_period
+
+
+def _collect_message_ids(rows: list[Any]) -> dict[str, dict[str, list[str]]]:
+    by_period: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        if row.sender_id is None or row.forwarded:
+            continue
+        period = period_key(row.sent_at)
+        for lemma in _content_lemmas(row.own):
+            by_period[period][lemma].append(row.message_id)
+    return by_period
+
+
+def _cosine(left: np.ndarray, right: np.ndarray) -> float:
+    denom = float(np.linalg.norm(left) * np.linalg.norm(right))
+    if denom <= 0:
+        return 0.0
+    return float(np.dot(left, right) / denom)
+
+
+def form25_apd_prt(
+    left_ids: list[str],
+    right_ids: list[str],
+    vectors: dict[str, np.ndarray],
+) -> tuple[float | None, float | None]:
+    left = [vectors[item] for item in left_ids if item in vectors]
+    right = [vectors[item] for item in right_ids if item in vectors]
+    if len(left) < SUPPORT_FLOOR or len(right) < SUPPORT_FLOOR:
+        return None, None
+    distances = [
+        1.0 - _cosine(a, b)
+        for a in left
+        for b in right
+    ]
+    apd = float(sum(distances) / len(distances)) if distances else None
+    mu_left = np.mean(np.stack(left), axis=0)
+    mu_right = np.mean(np.stack(right), axis=0)
+    prt = 1.0 - _cosine(mu_left, mu_right)
+    return apd, float(prt)
 
 
 def _mean_bag(bags: list[dict[str, int]]) -> dict[str, float]:
@@ -213,11 +316,13 @@ def snapshot_lemma_shift(
     *,
     period_a: str | None = None,
     period_b: str | None = None,
+    encoder_enabled: bool = False,
 ) -> int:
     if not _snapshot_ok(session, corpus_id, snapshot_id):
         return 0
     rows = load_rows(session, corpus_id, snapshot_id)
     collected = _collect(rows)
+    message_ids = _collect_message_ids(rows)
     periods = sorted(collected)
     if period_a is None or period_b is None:
         if len(periods) < 2:
@@ -238,7 +343,10 @@ def snapshot_lemma_shift(
     )
     lemmas = sorted(set(collected.get(period_a, {})) | set(collected.get(period_b, {})))
     written = 0
-    use_encoder = encoder_available()
+    use_encoder = encoder_available(
+        session, corpus_id, snapshot_id, enabled=encoder_enabled
+    )
+    vectors = stored_turn_embeddings(session, corpus_id, snapshot_id) if use_encoder else {}
     for lemma in lemmas:
         left = collected.get(period_a, {}).get(lemma, [])
         right = collected.get(period_b, {}).get(lemma, [])
@@ -258,9 +366,11 @@ def snapshot_lemma_shift(
                 left, right, seed=f"boot:{snapshot_id}:{lemma}:{period_a}:{period_b}"
             )
             if use_encoder and shuffle_p <= 0.05 and not (low <= 0.0 <= high):
-                # Encoder vectors are not installed; keep APD/PRT unset.
-                apd = None
-                prt = None
+                apd, prt = form25_apd_prt(
+                    message_ids.get(period_a, {}).get(lemma, []),
+                    message_ids.get(period_b, {}).get(lemma, []),
+                    vectors,
+                )
             if shuffle_p <= 0.05 and not (low <= 0.0 <= high):
                 freq_residual = residual
         session.add(
@@ -284,7 +394,11 @@ def snapshot_lemma_shift(
 
 
 def lemma_shifts(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    encoder_enabled: bool = False,
 ) -> list[dict[str, Any]]:
     if not _snapshot_ok(session, corpus_id, snapshot_id):
         return []
@@ -296,8 +410,18 @@ def lemma_shifts(
             )
         )
     )
-    if not stored:
-        snapshot_lemma_shift(session, corpus_id, snapshot_id)
+    use_encoder = encoder_available(
+        session, corpus_id, snapshot_id, enabled=encoder_enabled
+    )
+    needs_overlay = (
+        use_encoder
+        and stored
+        and all(row.apd is None and row.prt is None for row in stored)
+    )
+    if not stored or needs_overlay:
+        snapshot_lemma_shift(
+            session, corpus_id, snapshot_id, encoder_enabled=encoder_enabled
+        )
         stored = list(
             session.scalars(
                 select(SnapshotLemmaShift).where(
@@ -313,11 +437,11 @@ def lemma_shifts(
             "period_b": row.period_b,
             "n_a": row.n_a,
             "n_b": row.n_b,
-            "apd": row.apd,
-            "prt": row.prt,
+            "apd": row.apd if use_encoder else None,
+            "prt": row.prt if use_encoder else None,
             "shuffle_p": row.shuffle_p,
             "freq_residual": row.freq_residual,
-            "encoder_state": "unavailable" if not encoder_available() else "ok",
+            "encoder_state": "ok" if use_encoder else "unavailable",
         }
         for row in stored
     ]

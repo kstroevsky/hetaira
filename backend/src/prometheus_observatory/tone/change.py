@@ -13,10 +13,12 @@ from sqlalchemy.orm import Session
 from ..investigations import StratumInput, compute_comparison_result
 from ..mcp_observatory.topics import load_topic_index, summarise_topics
 from ..models import (
+    Annotation,
     AnnotationSet,
     AnnotationUnit,
     Conversation,
     CorpusSnapshot,
+    GoldJudgmentAnnotation,
     GoldTaskJudgment,
     Message,
     MessageRevision,
@@ -615,3 +617,194 @@ def _max_jump(shares: list[float]) -> dict[str, Any] | None:
         if best is None or score > best["score"]:
             best = {"split_index": index, "score": float(score)}
     return best
+
+
+def _label_from_judgment(session: Session, judgment: GoldTaskJudgment, task: str) -> str | None:
+    if judgment.status == "NOT_ANNOTATED":
+        return None
+    if judgment.status == "ABSTAIN":
+        return "не понять"
+    if judgment.status == "ABSENT":
+        return ""
+    labels: list[str] = []
+    links = session.scalars(
+        select(GoldJudgmentAnnotation).where(GoldJudgmentAnnotation.judgment_id == judgment.id)
+    )
+    for link in links:
+        annotation = session.get(Annotation, link.annotation_id)
+        if annotation is None:
+            continue
+        value = annotation.value or {}
+        labels.append(str(value.get("label") or value.get(task) or ""))
+    if any(item == "не понять" for item in labels):
+        return "не понять"
+    return labels[0] if labels else ""
+
+
+def census_label_period_bounds(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    before_start: datetime,
+    before_end: datetime,
+    after_start: datetime,
+    after_end: datetime,
+    task: str = "tone_key",
+    label: str = "шутка",
+) -> dict[str, Any]:
+    """FORM-12b from snapshot census readings. Unread units stay unresolved."""
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None or snapshot.corpus_id != corpus_id:
+        return {
+            "status": "unavailable",
+            "reason": "snapshot_not_found",
+            "form": "FORM-12b",
+            "unresolved_material": True,
+        }
+    statement = (
+        select(
+            AnnotationUnit.id,
+            AnnotationUnit.object_id,
+            Message.sent_at,
+            Message.sender_id,
+            GoldTaskJudgment.id,
+            GoldTaskJudgment.status,
+            AnnotationSet.sampling_spec,
+        )
+        .select_from(AnnotationUnit)
+        .join(AnnotationSet, AnnotationSet.id == AnnotationUnit.annotation_set_id)
+        .join(Message, Message.id == AnnotationUnit.object_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .outerjoin(
+            GoldTaskJudgment,
+            (GoldTaskJudgment.unit_id == AnnotationUnit.id)
+            & (GoldTaskJudgment.task == task)
+            & (GoldTaskJudgment.slot == "FINAL"),
+        )
+        .where(
+            AnnotationSet.corpus_id == corpus_id,
+            AnnotationSet.snapshot_id == snapshot_id,
+            Conversation.corpus_id == corpus_id,
+        )
+    )
+    before_marked = before_unresolved = before_eligible = 0
+    after_marked = after_unresolved = after_eligible = 0
+    before_strata: dict[str, dict[str, int]] = {}
+    after_strata: dict[str, dict[str, int]] = {}
+    saw_census = False
+    for (
+        _unit_id,
+        _object_id,
+        sent_at,
+        sender_id,
+        judgment_id,
+        status,
+        sampling_spec,
+    ) in session.execute(statement):
+        protocol = str((sampling_spec or {}).get("judgment_protocol") or "")
+        if protocol != CENSUS_PROTOCOL:
+            continue
+        saw_census = True
+        moment = _as_utc(sent_at)
+        in_before = _as_utc(before_start) <= moment < _as_utc(before_end)
+        in_after = _as_utc(after_start) <= moment < _as_utc(after_end)
+        if not in_before and not in_after:
+            continue
+        resolved_label = None
+        if judgment_id is not None and status not in {None, "NOT_ANNOTATED"}:
+            judgment = session.get(GoldTaskJudgment, judgment_id)
+            if judgment is not None:
+                resolved_label = _label_from_judgment(session, judgment, task)
+        unresolved = resolved_label is None or resolved_label == "не понять"
+        marked = (not unresolved) and resolved_label == label
+        bucket_key = sender_id or "unresolved-sender"
+        if in_before:
+            before_eligible += 1
+            if unresolved:
+                before_unresolved += 1
+            elif marked:
+                before_marked += 1
+            if sender_id is not None:
+                cell = before_strata.setdefault(
+                    bucket_key, {"eligible": 0, "confirmed": 0, "unresolved": 0}
+                )
+                cell["eligible"] += 1
+                if unresolved:
+                    cell["unresolved"] += 1
+                elif marked:
+                    cell["confirmed"] += 1
+        if in_after:
+            after_eligible += 1
+            if unresolved:
+                after_unresolved += 1
+            elif marked:
+                after_marked += 1
+            if sender_id is not None:
+                cell = after_strata.setdefault(
+                    bucket_key, {"eligible": 0, "confirmed": 0, "unresolved": 0}
+                )
+                cell["eligible"] += 1
+                if unresolved:
+                    cell["unresolved"] += 1
+                elif marked:
+                    cell["confirmed"] += 1
+    if not saw_census:
+        return {
+            "status": "unavailable",
+            "reason": "census_readings_missing",
+            "form": "FORM-12b",
+            "unresolved_material": True,
+            "imputed_missing_as_zero": False,
+        }
+    if before_eligible <= 0 or after_eligible <= 0:
+        return {
+            "status": "unavailable",
+            "reason": "empty_period",
+            "form": "FORM-12b",
+            "unresolved_material": True,
+            "before_eligible": before_eligible,
+            "after_eligible": after_eligible,
+            "imputed_missing_as_zero": False,
+        }
+    before_inputs = [
+        StratumInput(
+            stratum_key=key,
+            label=key,
+            eligible=counts["eligible"],
+            confirmed=counts["confirmed"],
+            unresolved=counts["unresolved"],
+        )
+        for key, counts in sorted(before_strata.items())
+    ]
+    after_inputs = [
+        StratumInput(
+            stratum_key=key,
+            label=key,
+            eligible=counts["eligible"],
+            confirmed=counts["confirmed"],
+            unresolved=counts["unresolved"],
+        )
+        for key, counts in sorted(after_strata.items())
+    ]
+    compared = compare_label_periods(
+        before_strata=before_inputs,
+        after_strata=after_inputs,
+        later_marked=after_marked,
+        later_unresolved=after_unresolved,
+        later_eligible=after_eligible,
+        earlier_marked=before_marked,
+        earlier_unresolved=before_unresolved,
+        earlier_eligible=before_eligible,
+    )
+    compared["before_marked"] = before_marked
+    compared["before_unresolved"] = before_unresolved
+    compared["before_eligible"] = before_eligible
+    compared["after_marked"] = after_marked
+    compared["after_unresolved"] = after_unresolved
+    compared["after_eligible"] = after_eligible
+    compared["unresolved_material"] = (before_unresolved + after_unresolved) > 0
+    compared["imputed_missing_as_zero"] = False
+    compared["label"] = label
+    compared["task"] = task
+    return compared
