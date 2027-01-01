@@ -766,3 +766,34 @@ def test_prefix_copy_rebuilds_when_quietest_hour_changes(db_session: Session) ->
     assert second["donor_snapshot_id"] is None
     assert second["reused"] == 0
     assert second["written"] == later.message_count
+
+
+def test_start_tone_run_require_allowed_refuses_oversized_streaming_batch(
+    db_session: Session,
+) -> None:
+    archive = build_tone_archive(db_session)
+    run = start_tone_run(
+        db_session, archive.corpus.id, archive.snapshot.id, TONE_FOUNDATION_RUN
+    )
+    preflight = run.configuration["resource_preflight"]
+    assert preflight["execution_class"] == "STREAMING"
+    assert preflight["allowed"] is True
+    assert run.configuration["batch_size"] == PROFILES[TONE_FOUNDATION_RUN].bounded_state[
+        "tone_batch_messages"
+    ]
+
+    with pytest.raises(ValueError, match="batch_size=2,001"):
+        start_tone_run(
+            db_session,
+            archive.corpus.id,
+            archive.snapshot.id,
+            "tone-census",
+            batch_size=2_001,
+        )
+    refused = db_session.scalar(
+        select(AnalysisRun).where(
+            AnalysisRun.snapshot_id == archive.snapshot.id,
+            AnalysisRun.run_type == "tone-census",
+        )
+    )
+    assert refused is None

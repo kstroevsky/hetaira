@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
 
+from ..analysis_resources import PROFILES, AnalysisResourceService
 from ..models import (
     AnalysisRun,
     AnalyticalArtifact,
@@ -927,6 +928,11 @@ def build_tone_facts_incremental(
     with COMPUTE_MUTEX:
         _sqlite_begin_immediate(session)
         snapshot = _require_snapshot(session, corpus_id, snapshot_id)
+        AnalysisResourceService(session).require_allowed(
+            snapshot,
+            TONE_FOUNDATION_RUN,
+            batch_size=int(PROFILES[TONE_FOUNDATION_RUN].bounded_state["tone_batch_messages"]),
+        )
         membership = _snapshot_membership(session, corpus_id, snapshot_id)
         plan = degradation_plan(len(membership), llm_available=False)
         previous = get_watermark(
@@ -1456,11 +1462,22 @@ def start_tone_run(
     census_set_ids: Sequence[str] = (),
     seed: str = "",
     exclusion_epoch: int = 0,
+    batch_size: int | None = None,
 ) -> AnalysisRun:
     """Start an on-demand tone run. A second concurrent start raises ``ToneRunConflict``."""
     if run_type not in TONE_RUN_TYPES:
         raise ValueError(f"unknown tone run type: {run_type}")
-    _require_snapshot(session, corpus_id, snapshot_id)
+    snapshot = _require_snapshot(session, corpus_id, snapshot_id)
+    resolved_batch_size = (
+        batch_size
+        if batch_size is not None
+        else int(PROFILES[run_type].bounded_state["tone_batch_messages"])
+    )
+    resource_preflight = AnalysisResourceService(session).require_allowed(
+        snapshot,
+        run_type,
+        batch_size=resolved_batch_size,
+    )
     running = session.scalar(
         select(AnalysisRun.id)
         .join(CorpusSnapshot, CorpusSnapshot.id == AnalysisRun.snapshot_id)
@@ -1498,6 +1515,8 @@ def start_tone_run(
             "seed": seed,
             "exclusion_epoch": exclusion_epoch,
             "on_demand": True,
+            "batch_size": resolved_batch_size,
+            "resource_preflight": resource_preflight,
         },
     )
     session.add(run)

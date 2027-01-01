@@ -9,7 +9,11 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from prometheus_observatory.analysis_resources import PROFILES, AnalysisResourceService
+from prometheus_observatory.analysis_resources import (
+    NON_ANALYSIS_RUN_PROFILES,
+    PROFILES,
+    AnalysisResourceService,
+)
 from prometheus_observatory.api import get_analysis_preflight
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.models import (
@@ -95,11 +99,29 @@ def test_preflight_advertises_sizes_caps_and_conservative_classes(db_session: Se
     )
     encoder_graph = service.preflight(snapshot, "conversation-graph", include_encoder=True)
     semantic = service.preflight(snapshot, "semantic-state-dynamics")
+    foundation = service.preflight(snapshot, "deterministic-foundation")
+    knowledge = service.preflight(snapshot, "knowledge-flow")
+    interaction = service.preflight(snapshot, "interaction-dynamics")
+    synthesis = service.preflight(snapshot, "statistical-synthesis")
+    person_profile = service.preflight(snapshot, "person-profile")
+    psych_profile = service.preflight(snapshot, "psych-profile")
 
     assert linguistic["execution_class"] == "STREAMING"
     assert linguistic["configured_resource_caps"]["max_rss_mib"] == 2_048
     assert baseline_graph["execution_class"] == "STREAMING"
     assert encoder_graph["execution_class"] == "SMALL-N RESEARCH"
+    assert foundation["execution_class"] == "MATRIX"
+    assert foundation["configured_resource_caps"]["max_matrix_messages"] == 100_000
+    assert knowledge["execution_class"] == "MATRIX"
+    assert knowledge["configured_resource_caps"]["max_matrix_messages"] == 100_000
+    assert interaction["execution_class"] == "MATRIX"
+    assert interaction["configured_resource_caps"]["max_matrix_messages"] == 100_000
+    assert synthesis["execution_class"] == "MATRIX"
+    assert synthesis["configured_resource_caps"]["max_matrix_messages"] == 100_000
+    assert person_profile["execution_class"] == "SMALL-N RESEARCH"
+    assert person_profile["configured_resource_caps"]["max_input_messages"] == 10_000
+    assert psych_profile["execution_class"] == "SMALL-N RESEARCH"
+    assert psych_profile["configured_resource_caps"]["max_input_messages"] == 10_000
     assert semantic["execution_class"] == "SMALL-N RESEARCH"
     assert semantic["configured_resource_caps"]["max_input_messages"] == 10_000
     assert semantic["estimated_input"]["messages"] == 3
@@ -146,6 +168,11 @@ def test_every_analysis_run_type_has_a_resource_profile() -> None:
                 )
 
     assert run_types == set(PROFILES)
+    assert set(NON_ANALYSIS_RUN_PROFILES) == {"person-profile", "psych-profile"}
+    assert "person-profile" not in PROFILES
+    assert "psych-profile" not in PROFILES
+    assert NON_ANALYSIS_RUN_PROFILES["person-profile"].execution_class.value == "SMALL-N RESEARCH"
+    assert NON_ANALYSIS_RUN_PROFILES["psych-profile"].execution_class.value == "SMALL-N RESEARCH"
 
 
 def test_small_n_preflight_refuses_over_limit_without_truncation(

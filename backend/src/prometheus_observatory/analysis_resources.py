@@ -47,13 +47,69 @@ PROFILES: dict[str, ResourceProfile] = {
         output_rows_per_input_estimate=4,
         bounded_state={"annotation_target_max": 1_200},
     ),
-    "deterministic-foundation": SMALL_N_PROFILE,
-    "reasoning-graph": SMALL_N_PROFILE,
-    "semantic-identity": SMALL_N_PROFILE,
-    "interaction-dynamics": SMALL_N_PROFILE,
+    "deterministic-foundation": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Keyset-paginated frozen-snapshot pages of 250 messages with Core bulk inserts of "
+            "1,000; snapshot-wide scan-row and first-span maps remain resident for reciprocity "
+            "and stance joins. Execution is refused above the configured matrix cap of 100,000 "
+            "messages until out-of-core streaming and a 1M gate proof exist."
+        ),
+        output_rows_per_input_estimate=6,
+        bounded_state={"scan_batch": 250, "insert_batch": 1_000},
+    ),
+    "reasoning-graph": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 250 foundation propositions and conversation-graph rows with "
+            "Core bulk inserts of 1,000; argument-component lists remain snapshot-scoped after "
+            "the mention pass. Execution is refused above the configured matrix cap of 100,000 "
+            "messages until out-of-core streaming and a 1M gate proof exist."
+        ),
+        output_rows_per_input_estimate=4,
+        bounded_state={"scan_batch": 250, "insert_batch": 1_000},
+    ),
+    "semantic-identity": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 250 propositions with a bounded prior-proposition window of 50 "
+            "and at most 5 candidates per proposition or concept; identity GROUP BY remains a "
+            "global aggregation after the mention pass. Execution is refused above the "
+            "configured matrix cap of 100,000 messages until out-of-core streaming and a 1M "
+            "gate proof exist."
+        ),
+        output_rows_per_input_estimate=4,
+        bounded_state={
+            "scan_batch": 250,
+            "insert_batch": 1_000,
+            "prior_proposition_window": 50,
+            "maximum_candidates_per_proposition": 5,
+            "prior_concept_window": 50,
+            "maximum_candidates_per_concept": 5,
+        },
+    ),
+    "interaction-dynamics": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 1,000 messages with Core bulk inserts, but snapshot-wide message "
+            "maps, dyadic event lists, and fitted arrays remain materialized; execution is "
+            "refused above the configured matrix cap of 100,000 messages."
+        ),
+        output_rows_per_input_estimate=4,
+        bounded_state={"scan_batch": 1_000, "insert_batch": 1_000},
+    ),
     "semantic-state-dynamics": SMALL_N_PROFILE,
     "network-sequence-dynamics": SMALL_N_PROFILE,
-    "statistical-synthesis": SMALL_N_PROFILE,
+    "statistical-synthesis": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 1,000 messages with Core bulk inserts, but snapshot-wide message "
+            "maps, reply-event lists, and Monte Carlo sufficient statistics remain materialized; "
+            "execution is refused above the configured matrix cap of 100,000 messages."
+        ),
+        output_rows_per_input_estimate=3,
+        bounded_state={"scan_batch": 1_000, "insert_batch": 1_000},
+    ),
     "experimental-information-affect": SMALL_N_PROFILE,
     "observatory-overview": ResourceProfile(
         execution_class=ExecutionClass.STREAMING,
@@ -69,9 +125,39 @@ PROFILES: dict[str, ResourceProfile] = {
             "semantic_windows_max": 1_500,
         },
     ),
-    "stance-trajectories": SMALL_N_PROFILE,
-    "outcome-events": SMALL_N_PROFILE,
-    "knowledge-flow": SMALL_N_PROFILE,
+    "stance-trajectories": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 1,000 stance and identity rows with Core bulk inserts of 1,000; "
+            "grouping by (channel, holder, comparison_key) still spans the snapshot after the "
+            "event pass. Execution is refused above the configured matrix cap of 100,000 "
+            "messages until out-of-core streaming and a 1M gate proof exist."
+        ),
+        output_rows_per_input_estimate=3,
+        bounded_state={"scan_batch": 1_000, "insert_batch": 1_000},
+    ),
+    "outcome-events": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 250 foundation and identity rows with Core bulk inserts of 1,000; "
+            "discovery still joins snapshot membership and pins a completed identity run. "
+            "Execution is refused above the configured matrix cap of 100,000 messages until "
+            "out-of-core streaming and a 1M gate proof exist."
+        ),
+        output_rows_per_input_estimate=3,
+        bounded_state={"scan_batch": 250, "insert_batch": 1_000},
+    ),
+    "knowledge-flow": ResourceProfile(
+        execution_class=ExecutionClass.MATRIX,
+        peak_memory_strategy=(
+            "Yield-per scans of 1,000 identity and opportunity rows with Core bulk inserts of "
+            "1,000; OpportunitySet construction remains snapshot-wide and identity groups span "
+            "conversations. Execution is refused above the configured matrix cap of 100,000 "
+            "messages until out-of-core streaming and a 1M gate proof exist."
+        ),
+        output_rows_per_input_estimate=3,
+        bounded_state={"scan_batch": 1_000, "insert_batch": 1_000},
+    ),
     "negative-control": ResourceProfile(
         execution_class=ExecutionClass.SMALL_N_RESEARCH,
         peak_memory_strategy=(
@@ -185,6 +271,32 @@ for _tone_run_type in (
     "tone-cascades",
 ):
     PROFILES[_tone_run_type] = _TONE_STREAMING_PROFILE
+
+
+# Person/psych pipelines persist PersonProfileRun / PsychRun rows, not AnalysisRun.run_type.
+# Keep them out of PROFILES so test_every_analysis_run_type_has_a_resource_profile stays an
+# exact AnalysisRun equality check, matching the tone coverage-anchor convention.
+NON_ANALYSIS_RUN_PROFILES: dict[str, ResourceProfile] = {
+    "person-profile": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Person-profile F-1 materializes the full snapshot scan tuple before computing "
+            "habit measures; execution stays SMALL-N RESEARCH until a 100k–1M streaming gate "
+            "passes."
+        ),
+        output_rows_per_input_estimate=2,
+        bounded_state={"scan_yield": 1_000},
+    ),
+    "psych-profile": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Psych profiles materialize snapshot scans plus person-day and pair intermediates; "
+            "pair work is not yet a bounded STREAMING or MATRIX implementation."
+        ),
+        output_rows_per_input_estimate=4,
+        bounded_state={"scan_yield": 1_000},
+    ),
+}
 
 
 class AnalysisResourceService:
@@ -352,8 +464,11 @@ class AnalysisResourceService:
             )
         try:
             return PROFILES[run_type]
-        except KeyError as error:
-            raise ValueError(f"unknown analysis run type: {run_type}") from error
+        except KeyError:
+            try:
+                return NON_ANALYSIS_RUN_PROFILES[run_type]
+            except KeyError as error:
+                raise ValueError(f"unknown analysis run type: {run_type}") from error
 
     def _input_size(self, snapshot_id: str) -> tuple[int, int]:
         message_count, text_codepoints = self.session.execute(
