@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, insert, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -27,6 +29,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     Annotation,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     EpisodeGoal,
@@ -81,9 +84,37 @@ EPISODE_GOALS = {
     "negotiation",
 }
 
+STREAM_BATCH = 250
+INSERT_BATCH = 1000
+
 REVIEW_STATES = {"PROVISIONAL", "CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"}
 GOAL_BASES = {"HUMAN_DECLARED", "PROVISIONALLY_INFERRED"}
 GOAL_ACTIONS = {"ADD", "END"}
+
+
+@dataclass(frozen=True, slots=True)
+class _RevisionRef:
+    id: str
+    text: str
+
+
+def _chunks(values: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+def _bulk_insert(session: Session, model: type[Any], rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped = datetime.now(UTC)
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped)
+        prepared.append(item)
+    for chunk in _chunks(prepared, INSERT_BATCH):
+        session.execute(insert(model), list(chunk))
 
 
 def _canonical_hash(value: Any) -> str:
@@ -858,58 +889,122 @@ class OutcomeService:
         identity_run: AnalysisRun,
         identity_map: dict[str, dict[str, Any] | None],
     ) -> int:
-        proposition_by_span = {
-            proposition.span_id: proposition
-            for proposition in self.session.scalars(
-                select(PropositionMention)
-                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
-                .where(Annotation.run_id == foundation_run.id)
-            )
-        }
-        rows = list(
+        proposition_rows = list(
             self.session.execute(
-                select(Annotation, Span, MessageRevision, Message, SegmentationMembership)
-                .join(Span, Span.id == Annotation.object_id)
-                .join(MessageRevision, MessageRevision.id == Span.revision_id)
-                .join(Message, Message.id == MessageRevision.message_id)
-                .join(
-                    SegmentationMembership,
-                    and_(
-                        SegmentationMembership.segmentation_run_id == segmentation.id,
-                        SegmentationMembership.revision_id == MessageRevision.id,
-                    ),
+                select(
+                    PropositionMention.id,
+                    PropositionMention.span_id,
+                    PropositionMention.normalized_text,
                 )
+                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
                 .where(
                     Annotation.run_id == foundation_run.id,
-                    Annotation.object_type == "span",
-                    Annotation.kind == "dialogue_act",
+                    Annotation.snapshot_id == run.snapshot_id,
                 )
-                .order_by(
-                    Message.resolved_timestamp,
-                    Message.id,
-                    Span.start_codepoint,
-                    Annotation.id,
-                )
+                .execution_options(yield_per=STREAM_BATCH)
             )
+        )
+        proposition_by_span = {
+            span_id: (proposition_id, normalized_text)
+            for proposition_id, span_id, normalized_text in proposition_rows
+        }
+        proposition_by_id = {
+            proposition_id: normalized_text
+            for proposition_id, _span_id, normalized_text in proposition_rows
+        }
+        statement = (
+            select(
+                Annotation.id,
+                Annotation.value,
+                Annotation.evidence,
+                Annotation.alternatives,
+                Span.id,
+                Span.start_codepoint,
+                Span.end_codepoint,
+                MessageRevision.id,
+                MessageRevision.text,
+                Message.id,
+                Message.sender_id,
+                Message.resolved_timestamp,
+                SegmentationMembership.episode_id,
+            )
+            .join(Span, Span.id == Annotation.object_id)
+            .join(MessageRevision, MessageRevision.id == Span.revision_id)
+            .join(Message, Message.id == MessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.message_id == Message.id,
+                    SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                ),
+            )
+            .join(
+                SegmentationMembership,
+                and_(
+                    SegmentationMembership.segmentation_run_id == segmentation.id,
+                    SegmentationMembership.revision_id == MessageRevision.id,
+                ),
+            )
+            .where(
+                Annotation.run_id == foundation_run.id,
+                Annotation.snapshot_id == run.snapshot_id,
+                Annotation.object_type == "span",
+                Annotation.kind == "dialogue_act",
+                Conversation.corpus_id == corpus.id,
+            )
+            .order_by(
+                Message.resolved_timestamp,
+                Message.id,
+                Span.start_codepoint,
+                Annotation.id,
+            )
+            .execution_options(yield_per=STREAM_BATCH)
         )
         observed_at = datetime.now(UTC)
         created = 0
-        for annotation, span, revision, message, membership in rows:
-            label = str(annotation.value.get("label", "")).upper()
+        object_rows: list[dict[str, Any]] = []
+        participant_rows: list[dict[str, Any]] = []
+        event_rows: list[dict[str, Any]] = []
+        known_participants = {
+            participant_id
+            for participant_id in self.session.scalars(
+                select(Participant.id).where(Participant.corpus_id == corpus.id)
+            )
+        }
+        for (
+            annotation_id,
+            annotation_value,
+            annotation_evidence,
+            annotation_alternatives,
+            span_id,
+            start_codepoint,
+            end_codepoint,
+            revision_id,
+            revision_text,
+            message_id,
+            sender_id,
+            resolved_timestamp,
+            episode_id,
+        ) in self.session.execute(statement):
+            label = str((annotation_value or {}).get("label", "")).upper()
             mapping = DISCOVERY_LABELS.get(label)
             if mapping is None:
                 continue
             object_type, initial_status = mapping
-            proposition = proposition_by_span.get(span.id)
+            proposition = proposition_by_span.get(span_id)
+            revision = _RevisionRef(id=revision_id, text=revision_text)
             endpoint = self._endpoint(
                 object_type,
                 revision,
-                span.start_codepoint,
-                span.end_codepoint,
-                proposition.id if proposition is not None else None,
+                start_codepoint,
+                end_codepoint,
+                proposition[0] if proposition is not None else None,
                 identity_map,
+                proposition_by_id=proposition_by_id,
             )
-            exact_text = revision.text[span.start_codepoint : span.end_codepoint]
+            exact_text = revision_text[start_codepoint:end_codepoint]
             exact_text_hash = hashlib.sha256(exact_text.encode()).hexdigest()
             review = {
                 "state": "PROVISIONAL",
@@ -918,66 +1013,120 @@ class OutcomeService:
                 "human_reviewed": False,
             }
             evidence = [
-                *annotation.evidence,
+                *(annotation_evidence or []),
                 {
                     "object_type": "dialogue_act_annotation",
-                    "object_id": annotation.id,
+                    "object_id": annotation_id,
                     "label": label,
                     "analysis_run_id": foundation_run.id,
                 },
             ]
             payload = {
                 "discovery_run_id": run.id,
-                "source_annotation_id": annotation.id,
+                "source_annotation_id": annotation_id,
                 "object_type": object_type,
-                "source_revision_id": revision.id,
-                "source_span": [span.start_codepoint, span.end_codepoint],
+                "source_revision_id": revision_id,
+                "source_span": [start_codepoint, end_codepoint],
                 "endpoint": endpoint,
             }
-            item = OutcomeObject(
-                id=new_id(),
-                corpus_id=corpus.id,
-                snapshot_id=run.snapshot_id,
-                discovery_run_id=run.id,
-                semantic_identity_run_id=identity_run.id,
-                segmentation_run_id=segmentation.id,
-                episode_id=membership.episode_id,
-                object_type=object_type,
-                source_message_id=message.id,
-                source_revision_id=revision.id,
-                source_annotation_id=annotation.id,
-                source_start_codepoint=span.start_codepoint,
-                source_end_codepoint=span.end_codepoint,
-                exact_text=exact_text,
-                exact_text_hash=exact_text_hash,
-                endpoint=endpoint,
-                producer=f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
-                discovery_basis="DETERMINISTIC_PROPOSAL",
-                record_status="PROVISIONAL_CANDIDATE",
-                review=review,
-                evidence=evidence,
-                alternatives=annotation.alternatives,
-                content_hash=_canonical_hash(payload),
+            item_id = new_id()
+            object_rows.append(
+                {
+                    "id": item_id,
+                    "corpus_id": corpus.id,
+                    "snapshot_id": run.snapshot_id,
+                    "discovery_run_id": run.id,
+                    "semantic_identity_run_id": identity_run.id,
+                    "segmentation_run_id": segmentation.id,
+                    "episode_id": episode_id,
+                    "object_type": object_type,
+                    "source_message_id": message_id,
+                    "source_revision_id": revision_id,
+                    "source_annotation_id": annotation_id,
+                    "source_start_codepoint": start_codepoint,
+                    "source_end_codepoint": end_codepoint,
+                    "exact_text": exact_text,
+                    "exact_text_hash": exact_text_hash,
+                    "endpoint": endpoint,
+                    "producer": f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
+                    "discovery_basis": "DETERMINISTIC_PROPOSAL",
+                    "record_status": "PROVISIONAL_CANDIDATE",
+                    "review": review,
+                    "evidence": evidence,
+                    "alternatives": annotation_alternatives or [],
+                    "content_hash": _canonical_hash(payload),
+                }
             )
-            self.session.add(item)
-            self.session.flush()
-            self._participants(item, message, [], evidence=evidence)
-            self._append_event_row(
-                item,
-                status=initial_status,
-                episode_id=membership.episode_id,
-                occurred_at=message.resolved_timestamp,
-                observed_at=observed_at,
-                source_message_id=message.id,
-                source_revision_id=revision.id,
-                actor_id=message.sender_id,
-                endpoint=endpoint,
-                producer=f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
-                review=review,
-                evidence=evidence,
-                alternatives=annotation.alternatives,
+            if sender_id:
+                if sender_id not in known_participants:
+                    raise LookupError("participant not found")
+                participant_payload = {
+                    "outcome_object_id": item_id,
+                    "participant_id": sender_id,
+                    "role": "AUTHOR",
+                    "evidence": evidence,
+                }
+                participant_rows.append(
+                    {
+                        "id": new_id(),
+                        "outcome_object_id": item_id,
+                        "participant_id": sender_id,
+                        "role": "AUTHOR",
+                        "evidence": evidence,
+                        "content_hash": _canonical_hash(participant_payload),
+                    }
+                )
+            occurred_at = self._aware(resolved_timestamp)
+            observed = self._aware(observed_at)
+            event_payload = {
+                "outcome_object_id": item_id,
+                "sequence": 1,
+                "episode_id": episode_id,
+                "status": initial_status,
+                "observation_state": "OBSERVED",
+                "occurred_at": occurred_at.isoformat(),
+                "observed_at": observed.isoformat(),
+                "source_message_id": message_id,
+                "source_revision_id": revision_id,
+                "actor_id": sender_id,
+                "endpoint": endpoint,
+                "producer": f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
+                "review": review,
+                "evidence": evidence,
+                "alternatives": annotation_alternatives or [],
+            }
+            event_rows.append(
+                {
+                    "id": new_id(),
+                    "outcome_object_id": item_id,
+                    "sequence": 1,
+                    "episode_id": episode_id,
+                    "status": initial_status,
+                    "observation_state": "OBSERVED",
+                    "occurred_at": occurred_at,
+                    "observed_at": observed,
+                    "source_message_id": message_id,
+                    "source_revision_id": revision_id,
+                    "actor_id": sender_id,
+                    "endpoint": endpoint,
+                    "producer": f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
+                    "review": review,
+                    "evidence": evidence,
+                    "alternatives": annotation_alternatives or [],
+                    "content_hash": _canonical_hash(event_payload),
+                }
             )
             created += 1
+            if len(object_rows) >= INSERT_BATCH:
+                _bulk_insert(self.session, OutcomeObject, object_rows)
+                _bulk_insert(self.session, OutcomeParticipant, participant_rows)
+                _bulk_insert(self.session, OutcomeEvent, event_rows)
+                object_rows = []
+                participant_rows = []
+                event_rows = []
+        _bulk_insert(self.session, OutcomeObject, object_rows)
+        _bulk_insert(self.session, OutcomeParticipant, participant_rows)
+        _bulk_insert(self.session, OutcomeEvent, event_rows)
         return created
 
     def _append_event_row(
@@ -1084,11 +1233,13 @@ class OutcomeService:
     def _endpoint(
         self,
         object_type: str,
-        revision: MessageRevision,
+        revision: MessageRevision | _RevisionRef,
         start_codepoint: int,
         end_codepoint: int,
         proposition_id: str | None,
         identity_map: dict[str, dict[str, Any] | None],
+        *,
+        proposition_by_id: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if object_type == "QUESTION":
             text = revision.text[start_codepoint:end_codepoint]
@@ -1119,31 +1270,43 @@ class OutcomeService:
                 "start_codepoint": start_codepoint,
                 "end_codepoint": end_codepoint,
             }
-        return self._proposition_endpoint(proposition_id, identity_map)
+        return self._proposition_endpoint(
+            proposition_id, identity_map, proposition_by_id=proposition_by_id
+        )
 
     def _proposition_endpoint(
         self,
         proposition_id: str,
         identity_map: dict[str, dict[str, Any] | None],
+        *,
+        proposition_by_id: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        proposition = self.session.get(PropositionMention, proposition_id)
-        if proposition is None:
-            raise LookupError("proposition endpoint not found")
-        if proposition.id not in identity_map:
+        if proposition_by_id is not None:
+            normalized_text = proposition_by_id.get(proposition_id)
+            if normalized_text is None:
+                raise LookupError("proposition endpoint not found")
+            proposition_key = proposition_id
+        else:
+            proposition = self.session.get(PropositionMention, proposition_id)
+            if proposition is None:
+                raise LookupError("proposition endpoint not found")
+            normalized_text = proposition.normalized_text
+            proposition_key = proposition.id
+        if proposition_key not in identity_map:
             raise ValueError(
                 "proposition endpoint is outside the pinned semantic identity run"
             )
-        identity = identity_map.get(proposition.id)
+        identity = identity_map.get(proposition_key)
         comparison_key = (
             f"cluster:{identity['cluster_id']}:v{identity['cluster_version']}"
             if identity is not None and identity.get("cluster_id")
-            else f"proposition:{proposition.id}"
+            else f"proposition:{proposition_key}"
         )
         return {
             "status": "AVAILABLE",
             "kind": "PROPOSITION",
-            "proposition_id": proposition.id,
-            "text": proposition.normalized_text,
+            "proposition_id": proposition_key,
+            "text": normalized_text,
             "comparison_key": comparison_key,
             "comparison_basis": (
                 identity["identity_level"]

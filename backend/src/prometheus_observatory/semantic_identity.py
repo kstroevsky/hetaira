@@ -6,13 +6,13 @@ import math
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, insert, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -31,6 +31,7 @@ from .models import (
     ConceptCluster,
     ConceptClusterMembership,
     ConceptMention,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     EpistemicObservation,
@@ -66,6 +67,8 @@ MAX_PRIOR_PROPOSITIONS = 50
 MAX_CANDIDATES_PER_PROPOSITION = 5
 MAX_PRIOR_CONCEPTS = 50
 MAX_CANDIDATES_PER_CONCEPT = 5
+STREAM_BATCH = 250
+INSERT_BATCH = 1000
 
 EXACT = SemanticIdentityLevel.EXACT_IDENTITY.value
 REVIEWED = SemanticIdentityLevel.REVIEWED_SEMANTIC_IDENTITY.value
@@ -168,6 +171,65 @@ def _canonical_hash(value: Any) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class _PropositionRef:
+    id: str
+    normalized_text: str
+    language: str
+    proposition_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class _AnnotationRef:
+    id: str
+    evidence: list[dict[str, Any]]
+    provenance: dict[str, Any]
+    run_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _SpanRef:
+    start_codepoint: int
+    end_codepoint: int
+
+
+@dataclass(frozen=True, slots=True)
+class _RevisionRef:
+    id: str
+    text: str
+    language: str
+    message_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _MessageRef:
+    id: str
+    conversation_id: str
+    resolved_timestamp: datetime
+    source_timezone_assumption: str | None
+    source_local_timestamp: str
+    resolution_confidence: float
+
+
+def _chunks(values: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+def _bulk_insert(session: Session, model: type[Any], rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    stamped = datetime.now(UTC)
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item.setdefault("id", new_id())
+        item.setdefault("created_at", stamped)
+        prepared.append(item)
+    for chunk in _chunks(prepared, INSERT_BATCH):
+        session.execute(insert(model), list(chunk))
 
 
 def normalize_identity_text(text: str) -> str:
@@ -1420,11 +1482,66 @@ class SemanticIdentityService:
         task.status = "running"
         created: list[ConceptMention] = []
         seen: set[tuple[str, int, int, str]] = set()
+        revision_ids = list(evidence)
+        revisions: dict[str, _RevisionRef] = {}
+        messages: dict[str, _MessageRef] = {}
+        for chunk in _chunks(revision_ids, INSERT_BATCH):
+            for (
+                revision_id,
+                revision_text,
+                revision_language,
+                message_id,
+                conversation_id,
+                resolved_timestamp,
+                source_timezone_assumption,
+                source_local_timestamp,
+                resolution_confidence,
+            ) in self.session.execute(
+                select(
+                    MessageRevision.id,
+                    MessageRevision.text,
+                    MessageRevision.language,
+                    Message.id,
+                    Message.conversation_id,
+                    Message.resolved_timestamp,
+                    Message.source_timezone_assumption,
+                    Message.source_local_timestamp,
+                    Message.resolution_confidence,
+                )
+                .join(Message, Message.id == MessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    and_(
+                        SnapshotMessageRevision.revision_id == MessageRevision.id,
+                        SnapshotMessageRevision.message_id == Message.id,
+                        SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                    ),
+                )
+                .where(
+                    MessageRevision.id.in_(list(chunk)),
+                    Conversation.corpus_id == corpus.id,
+                )
+            ):
+                revisions[revision_id] = _RevisionRef(
+                    id=revision_id,
+                    text=revision_text,
+                    language=revision_language,
+                    message_id=message_id,
+                )
+                messages[message_id] = _MessageRef(
+                    id=message_id,
+                    conversation_id=conversation_id,
+                    resolved_timestamp=resolved_timestamp,
+                    source_timezone_assumption=source_timezone_assumption,
+                    source_local_timestamp=source_local_timestamp,
+                    resolution_confidence=resolution_confidence,
+                )
         for revision_id, item in evidence.items():
-            revision = self.session.get(MessageRevision, revision_id)
+            revision = revisions.get(revision_id)
             if revision is None:
                 continue
-            message = self.session.get(Message, revision.message_id)
+            message = messages.get(revision.message_id)
             if message is None:
                 continue
             features = item.get("features") or {}
@@ -1478,6 +1595,38 @@ class SemanticIdentityService:
                         evidence=[mention_evidence],
                     )
                 )
+        persisted_ids = {
+            mention_id
+            for mention_id in self.session.scalars(
+                select(ConceptMention.id).where(ConceptMention.run_id == run.id)
+            )
+        }
+        _bulk_insert(
+            self.session,
+            ConceptMention,
+            [
+                {
+                    "id": mention.id,
+                    "snapshot_id": mention.snapshot_id,
+                    "run_id": mention.run_id,
+                    "source_annotation_id": mention.source_annotation_id,
+                    "message_id": mention.message_id,
+                    "revision_id": mention.revision_id,
+                    "start_codepoint": mention.start_codepoint,
+                    "end_codepoint": mention.end_codepoint,
+                    "exact_text": mention.exact_text,
+                    "exact_text_hash": mention.exact_text_hash,
+                    "normalized_text": mention.normalized_text,
+                    "mention_kind": mention.mention_kind,
+                    "language": mention.language,
+                    "producer": mention.producer,
+                    "evidence": mention.evidence,
+                    "content_hash": mention.content_hash,
+                }
+                for mention in created
+                if mention.id not in persisted_ids
+            ],
+        )
         task.status = "completed"
         task.progress = 1
         task.checkpoint = {"concept_mentions": len(created)}
@@ -1488,8 +1637,8 @@ class SemanticIdentityService:
         self,
         run: AnalysisRun,
         corpus: Corpus,
-        message: Message,
-        revision: MessageRevision,
+        message: Message | _MessageRef,
+        revision: MessageRevision | _RevisionRef,
         start: int,
         end: int,
         *,
@@ -1539,8 +1688,6 @@ class SemanticIdentityService:
             evidence=evidence,
             content_hash=_canonical_hash(payload),
         )
-        self.session.add(mention)
-        self.session.flush()
         return mention
 
     def _commit_exact_proposition_keys(
@@ -1552,32 +1699,38 @@ class SemanticIdentityService:
         task = self._tasks(run.id)["exact_identity_keys"]
         task.status = "running"
         results: dict[str, ExactIdentityResult] = {}
+        annotation_rows: list[dict[str, Any]] = []
         for index, item in enumerate(propositions, start=1):
             result = self._exact_proposition_identity(item, evidence.get(item["revision"].id, {}))
             proposition = item["proposition"]
             results[proposition.id] = result
-            annotation = Annotation(
-                id=new_id(),
-                snapshot_id=run.snapshot_id,
-                run_id=run.id,
-                object_type="proposition",
-                object_id=proposition.id,
-                kind="proposition_identity_key",
-                value=result.payload(),
-                evidence=item["annotation"].evidence,
-                status="provisional",
-                raw_confidence=None,
-                calibrated_confidence=None,
-                alternatives=[],
-                provenance={
-                    "analysis_version": ANALYSIS_VERSION,
-                    "producer": PROPOSITION_EXACT_KEY_VERSION,
-                    "analysis_run_id": run.id,
-                    "created_at": datetime.now(UTC).isoformat(),
-                },
+            annotation_rows.append(
+                {
+                    "id": new_id(),
+                    "snapshot_id": run.snapshot_id,
+                    "run_id": run.id,
+                    "object_type": "proposition",
+                    "object_id": proposition.id,
+                    "kind": "proposition_identity_key",
+                    "value": result.payload(),
+                    "evidence": item["annotation"].evidence,
+                    "status": "provisional",
+                    "raw_confidence": None,
+                    "calibrated_confidence": None,
+                    "alternatives": [],
+                    "provenance": {
+                        "analysis_version": ANALYSIS_VERSION,
+                        "producer": PROPOSITION_EXACT_KEY_VERSION,
+                        "analysis_run_id": run.id,
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
+                }
             )
-            self.session.add(annotation)
             task.progress = index / len(propositions) if propositions else 1
+            if len(annotation_rows) >= INSERT_BATCH:
+                _bulk_insert(self.session, Annotation, annotation_rows)
+                annotation_rows = []
+        _bulk_insert(self.session, Annotation, annotation_rows)
         task.status = "completed"
         task.progress = 1
         task.checkpoint = {
@@ -1733,7 +1886,7 @@ class SemanticIdentityService:
             for modal in features.get("modals", [])
             if modal.get("token_id") in token_ids
         ]
-        message: Message = item["message"]
+        message: _MessageRef = item["message"]
         local_date, date_resolution_status = self._resolve_message_local_date(message)
         span_lemmas = {str(token.get("lemma") or "").casefold() for token in tokens}
         span_surfaces = {str(token.get("text") or "").casefold() for token in tokens}
@@ -1895,6 +2048,7 @@ class SemanticIdentityService:
             by_conversation[item["message"].conversation_id].append(item)
         total = len(propositions) + len(concepts)
         processed = 0
+        candidate_rows: list[dict[str, Any]] = []
         for rows in by_conversation.values():
             rows.sort(
                 key=lambda item: (
@@ -1941,29 +2095,32 @@ class SemanticIdentityService:
                         "rank": rank,
                         "alternatives": alternative_manifest,
                     }
-                    self.session.add(
-                        SemanticIdentityCandidate(
-                            id=new_id(),
-                            run_id=run.id,
-                            source_scope="PROPOSITION_MENTION",
-                            source_id=source_id,
-                            target_scope="PROPOSITION_MENTION",
-                            target_id=target_id,
-                            lexical_signal=item["signals"]["lexical"],
-                            lemma_signal=item["signals"]["lemma"],
-                            entity_signal=item["signals"]["entity"],
-                            srl_signal=item["signals"]["srl"],
-                            encoder_signal=item["signals"]["encoder"],
-                            raw_similarity=item["raw_similarity"],
-                            calibrated_probability=None,
-                            score_semantics="operational_similarity_evidence_not_probability",
-                            candidate_state=PROVISIONAL,
-                            alternatives=alternative_manifest,
-                            content_hash=_canonical_hash(payload),
-                        )
+                    candidate_rows.append(
+                        {
+                            "id": new_id(),
+                            "run_id": run.id,
+                            "source_scope": "PROPOSITION_MENTION",
+                            "source_id": source_id,
+                            "target_scope": "PROPOSITION_MENTION",
+                            "target_id": target_id,
+                            "lexical_signal": item["signals"]["lexical"],
+                            "lemma_signal": item["signals"]["lemma"],
+                            "entity_signal": item["signals"]["entity"],
+                            "srl_signal": item["signals"]["srl"],
+                            "encoder_signal": item["signals"]["encoder"],
+                            "raw_similarity": item["raw_similarity"],
+                            "calibrated_probability": None,
+                            "score_semantics": (
+                                "operational_similarity_evidence_not_probability"
+                            ),
+                            "candidate_state": PROVISIONAL,
+                            "alternatives": alternative_manifest,
+                            "content_hash": _canonical_hash(payload),
+                        }
                     )
                 processed += 1
                 task.progress = processed / total if total else 1
+        _bulk_insert(self.session, SemanticIdentityCandidate, candidate_rows)
         self._add_concept_candidates(run, concepts, evidence, vectors)
         task.status = "completed"
         task.progress = 1
@@ -1992,14 +2149,38 @@ class SemanticIdentityService:
             return
         message_ids = sorted({mention.message_id for mention in concepts})
         messages = {
-            message.id: message
-            for message in self.session.scalars(select(Message).where(Message.id.in_(message_ids)))
+            message_id: _MessageRef(
+                id=message_id,
+                conversation_id=conversation_id,
+                resolved_timestamp=resolved_timestamp,
+                source_timezone_assumption=source_timezone_assumption,
+                source_local_timestamp=source_local_timestamp,
+                resolution_confidence=resolution_confidence,
+            )
+            for (
+                message_id,
+                conversation_id,
+                resolved_timestamp,
+                source_timezone_assumption,
+                source_local_timestamp,
+                resolution_confidence,
+            ) in self.session.execute(
+                select(
+                    Message.id,
+                    Message.conversation_id,
+                    Message.resolved_timestamp,
+                    Message.source_timezone_assumption,
+                    Message.source_local_timestamp,
+                    Message.resolution_confidence,
+                ).where(Message.id.in_(message_ids or [""]))
+            )
         }
-        by_conversation: dict[str, list[tuple[ConceptMention, Message]]] = defaultdict(list)
+        by_conversation: dict[str, list[tuple[ConceptMention, _MessageRef]]] = defaultdict(list)
         for mention in concepts:
             message = messages.get(mention.message_id)
             if message is not None:
                 by_conversation[message.conversation_id].append((mention, message))
+        candidate_rows: list[dict[str, Any]] = []
         for rows in by_conversation.values():
             rows.sort(
                 key=lambda item: (
@@ -2046,27 +2227,30 @@ class SemanticIdentityService:
                         "rank": rank,
                         "alternatives": alternative_manifest,
                     }
-                    self.session.add(
-                        SemanticIdentityCandidate(
-                            id=new_id(),
-                            run_id=run.id,
-                            source_scope="CONCEPT_MENTION",
-                            source_id=source.id,
-                            target_scope="CONCEPT_MENTION",
-                            target_id=target.id,
-                            lexical_signal=item["signals"]["lexical"],
-                            lemma_signal=item["signals"]["lemma"],
-                            entity_signal=item["signals"]["entity"],
-                            srl_signal=item["signals"]["srl"],
-                            encoder_signal=item["signals"]["encoder"],
-                            raw_similarity=item["raw_similarity"],
-                            calibrated_probability=None,
-                            score_semantics="operational_similarity_evidence_not_probability",
-                            candidate_state=PROVISIONAL,
-                            alternatives=alternative_manifest,
-                            content_hash=_canonical_hash(payload),
-                        )
+                    candidate_rows.append(
+                        {
+                            "id": new_id(),
+                            "run_id": run.id,
+                            "source_scope": "CONCEPT_MENTION",
+                            "source_id": source.id,
+                            "target_scope": "CONCEPT_MENTION",
+                            "target_id": target.id,
+                            "lexical_signal": item["signals"]["lexical"],
+                            "lemma_signal": item["signals"]["lemma"],
+                            "entity_signal": item["signals"]["entity"],
+                            "srl_signal": item["signals"]["srl"],
+                            "encoder_signal": item["signals"]["encoder"],
+                            "raw_similarity": item["raw_similarity"],
+                            "calibrated_probability": None,
+                            "score_semantics": (
+                                "operational_similarity_evidence_not_probability"
+                            ),
+                            "candidate_state": PROVISIONAL,
+                            "alternatives": alternative_manifest,
+                            "content_hash": _canonical_hash(payload),
+                        }
                     )
+        _bulk_insert(self.session, SemanticIdentityCandidate, candidate_rows)
 
     def _concept_candidate_signals(
         self,
@@ -3393,7 +3577,7 @@ class SemanticIdentityService:
         return max(-1.0, min(1.0, value)) if math.isfinite(value) else None
 
     @staticmethod
-    def _resolve_message_local_date(message: Message) -> tuple[date | None, str]:
+    def _resolve_message_local_date(message: Message | _MessageRef) -> tuple[date | None, str]:
         if message.source_timezone_assumption is not None:
             return None, "unknown_timezone"
         raw_local = (message.source_local_timestamp or "").strip()
@@ -3429,38 +3613,122 @@ class SemanticIdentityService:
         }
 
     def _propositions(self, foundation_run_id: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "proposition": proposition,
-                "annotation": annotation,
-                "span": span,
-                "utterance": utterance,
-                "revision": revision,
-                "message": message,
-            }
-            for proposition, annotation, span, utterance, revision, message in self.session.execute(
-                select(
-                    PropositionMention,
-                    Annotation,
-                    Span,
-                    Utterance,
-                    MessageRevision,
-                    Message,
-                )
-                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
-                .join(Span, Span.id == PropositionMention.span_id)
-                .join(Utterance, Utterance.id == PropositionMention.utterance_id)
-                .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
-                .join(Message, Message.id == MessageRevision.message_id)
-                .where(Annotation.run_id == foundation_run_id)
-                .order_by(
-                    Message.resolved_timestamp,
-                    Message.id,
-                    Span.start_codepoint,
-                    PropositionMention.id,
-                )
+        foundation = self.session.get(AnalysisRun, foundation_run_id)
+        if foundation is None:
+            raise LookupError("deterministic foundation run not found")
+        snapshot = self.session.get(CorpusSnapshot, foundation.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        statement = (
+            select(
+                PropositionMention.id,
+                PropositionMention.normalized_text,
+                PropositionMention.language,
+                PropositionMention.proposition_type,
+                Annotation.id,
+                Annotation.evidence,
+                Annotation.provenance,
+                Annotation.run_id,
+                Span.start_codepoint,
+                Span.end_codepoint,
+                MessageRevision.id,
+                MessageRevision.text,
+                MessageRevision.language,
+                MessageRevision.message_id,
+                Message.id,
+                Message.conversation_id,
+                Message.resolved_timestamp,
+                Message.source_timezone_assumption,
+                Message.source_local_timestamp,
+                Message.resolution_confidence,
             )
-        ]
+            .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+            .join(Span, Span.id == PropositionMention.span_id)
+            .join(Utterance, Utterance.id == PropositionMention.utterance_id)
+            .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
+            .join(Message, Message.id == MessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.message_id == Message.id,
+                    SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                ),
+            )
+            .where(
+                Annotation.run_id == foundation_run_id,
+                Annotation.snapshot_id == snapshot.id,
+                Conversation.corpus_id == snapshot.corpus_id,
+                MessageRevision.message_id == Message.id,
+            )
+            .order_by(
+                Message.resolved_timestamp,
+                Message.id,
+                Span.start_codepoint,
+                PropositionMention.id,
+            )
+            .execution_options(yield_per=STREAM_BATCH)
+        )
+        output: list[dict[str, Any]] = []
+        for row in self.session.execute(statement):
+            (
+                proposition_id,
+                normalized_text,
+                proposition_language,
+                proposition_type,
+                annotation_id,
+                annotation_evidence,
+                annotation_provenance,
+                annotation_run_id,
+                start_codepoint,
+                end_codepoint,
+                revision_id,
+                revision_text,
+                revision_language,
+                revision_message_id,
+                message_id,
+                conversation_id,
+                resolved_timestamp,
+                source_timezone_assumption,
+                source_local_timestamp,
+                resolution_confidence,
+            ) = row
+            output.append(
+                {
+                    "proposition": _PropositionRef(
+                        id=proposition_id,
+                        normalized_text=normalized_text,
+                        language=proposition_language,
+                        proposition_type=proposition_type,
+                    ),
+                    "annotation": _AnnotationRef(
+                        id=annotation_id,
+                        evidence=list(annotation_evidence or []),
+                        provenance=dict(annotation_provenance or {}),
+                        run_id=annotation_run_id,
+                    ),
+                    "span": _SpanRef(
+                        start_codepoint=start_codepoint,
+                        end_codepoint=end_codepoint,
+                    ),
+                    "revision": _RevisionRef(
+                        id=revision_id,
+                        text=revision_text,
+                        language=revision_language,
+                        message_id=revision_message_id,
+                    ),
+                    "message": _MessageRef(
+                        id=message_id,
+                        conversation_id=conversation_id,
+                        resolved_timestamp=resolved_timestamp,
+                        source_timezone_assumption=source_timezone_assumption,
+                        source_local_timestamp=source_local_timestamp,
+                        resolution_confidence=resolution_confidence,
+                    ),
+                }
+            )
+        return output
 
     def _tasks(self, run_id: str) -> dict[str, AnalysisTask]:
         return {
