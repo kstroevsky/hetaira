@@ -2,9 +2,16 @@ from __future__ import annotations
 
 import unicodedata
 
+from prometheus_observatory.shared_rules.morphology import (
+    clear_lemma_pos_cache,
+    get_morph_analyzer,
+    lemma_pos,
+    lemma_pos_cache_info,
+    nfc_casefold,
+)
 from prometheus_observatory.tone.cues import detect_cues
 from prometheus_observatory.tone.stance import _weak_polarity
-from prometheus_observatory.tone.tokens import nfc, split_tokens, utf16_offset
+from prometheus_observatory.tone.tokens import _lemma_pos, _morph, nfc, split_tokens, utf16_offset
 
 
 def test_nfc_keeps_yo_distinct_from_ye() -> None:
@@ -90,3 +97,23 @@ def test_russian_act_negation_respects_clause_breaks_and_ne_tolko() -> None:
     assert "sorry" not in detect_cues("Не извини.").names
     assert "support" not in detect_cues("Совсем не поддерживаю.").names
     assert _weak_polarity("Не поддерживаю.") != "weak_pos"
+
+
+def test_shared_lemma_pos_cache_hits_and_keeps_ye_yo_distinct() -> None:
+    clear_lemma_pos_cache()
+    first = lemma_pos("ёлка")
+    hits_before = lemma_pos_cache_info().hits
+    second = lemma_pos("ёлка")
+    assert first == second
+    assert lemma_pos_cache_info().hits == hits_before + 1
+    assert _morph() is get_morph_analyzer()
+    assert nfc_casefold("елка") != nfc_casefold("ёлка")
+    lemma_pos("елка")
+    lemma_pos("ёлка")
+    assert lemma_pos_cache_info().currsize >= 2
+    ye_tokens = [token for token in split_tokens("елка") if token.kind == "word"]
+    yo_tokens = [token for token in split_tokens("ёлка") if token.kind == "word"]
+    assert ye_tokens[0].text == "елка"
+    assert yo_tokens[0].text == "ёлка"
+    assert _lemma_pos("Елка") == lemma_pos("елка")
+    assert _lemma_pos("Ёлка") == lemma_pos("ёлка")

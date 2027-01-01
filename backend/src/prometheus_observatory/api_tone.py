@@ -605,7 +605,12 @@ def census_carry(
     _require_snapshot(session, corpus_id, payload.snapshot_id)
     _require_corpus(session, payload.old_corpus_id)
     try:
-        result = carry_readings(session, payload.old_corpus_id, corpus_id)
+        result = carry_readings(
+            session,
+            payload.old_corpus_id,
+            corpus_id,
+            target_snapshot_id=payload.snapshot_id,
+        )
         _commit(session)
     except Exception as error:
         session.rollback()

@@ -384,12 +384,22 @@ def _copy_annotation(
     return copied
 
 
-def carry_readings(session: Session, old_corpus_id: str, new_corpus_id: str) -> dict[str, Any]:
+def carry_readings(
+    session: Session,
+    old_corpus_id: str,
+    new_corpus_id: str,
+    target_snapshot_id: str | None = None,
+) -> dict[str, Any]:
     """REP-13: carry readings by chat id + message id + text_hash. Gaps re-read."""
     old_sets = list(
         session.scalars(select(AnnotationSet).where(AnnotationSet.corpus_id == old_corpus_id))
     )
-    new_snapshot = _latest_snapshot(session, new_corpus_id)
+    if target_snapshot_id is None:
+        new_snapshot = _latest_snapshot(session, new_corpus_id)
+    else:
+        new_snapshot = session.get(CorpusSnapshot, target_snapshot_id)
+        if new_snapshot is None or new_snapshot.corpus_id != new_corpus_id:
+            raise ValueError("snapshot_not_found")
     carried: list[dict[str, str]] = []
     gaps: list[dict[str, str]] = []
     if new_snapshot is None:

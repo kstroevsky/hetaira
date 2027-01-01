@@ -30,6 +30,7 @@ from prometheus_observatory.person_profiles.message_facts import replace_message
 from prometheus_observatory.person_profiles.portrait_templates_ru import (
     TEMPLATES,
     citation_valid,
+    collect_findings,
     loopback_adapter_allowed,
     render_template,
     synthesize_narrative_portrait,
@@ -37,7 +38,11 @@ from prometheus_observatory.person_profiles.portrait_templates_ru import (
 )
 from prometheus_observatory.person_profiles.scan import scan_snapshot
 from prometheus_observatory.person_profiles.service import run_profile_f1, update_profile_settings
-from prometheus_observatory.person_profiles.stories import StoriesScopeError, compute_f5_profile
+from prometheus_observatory.person_profiles.stories import (
+    StoriesScopeError,
+    compute_f5_profile,
+    load_f5_scan,
+)
 
 STORY_TEXT = (
     "Я вчера ходил в мастерскую и долго смотрел на старые чертежи. "
@@ -582,4 +587,53 @@ def test_llm_flag_off_ignores_adapter(tmp_path: Path) -> None:
     )
     assert portrait["mode"] == "templates"
     assert portrait["local_portrait_llm"] is False
+    session.close()
+
+
+def test_f5_shared_scan_and_precomputed_portrait_reuse(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id, people = _prepare(session, tmp_path)
+    scan = load_f5_scan(session, corpus.id, snapshot_id)
+    anna = compute_f5_profile(session, corpus.id, snapshot_id, people["Анна"], scan=scan)
+    boris = compute_f5_profile(session, corpus.id, snapshot_id, people["Борис"], scan=scan)
+    anna_fresh = compute_f5_profile(session, corpus.id, snapshot_id, people["Анна"])
+    assert anna["reason"] is None
+    assert boris["reason"] is None
+    assert anna["stories"] == anna_fresh["stories"]
+    assert anna["path"]["cohort"] == anna_fresh["path"]["cohort"]
+    portrait = synthesize_narrative_portrait(
+        session, corpus.id, snapshot_id, people["Анна"], f5=anna, scan=scan
+    )
+    findings = collect_findings(
+        session, corpus.id, snapshot_id, people["Анна"], f5=anna, scan=scan
+    )
+    assert findings
+    assert portrait["participant_id"] == people["Анна"]
+    assert anna["corpus_id"] == corpus.id
+    assert anna["snapshot_id"] == snapshot_id
+    session.close()
+
+
+def test_precomputed_f5_scope_mismatch_is_rejected(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id, people = _prepare(session, tmp_path)
+    anna = compute_f5_profile(session, corpus.id, snapshot_id, people["Анна"])
+    other = Corpus(name="Другой клуб портрета", language="ru")
+    session.add(other)
+    session.commit()
+    with pytest.raises(ValueError, match="f5_scope_mismatch"):
+        synthesize_narrative_portrait(
+            session, other.id, snapshot_id, people["Анна"], f5=anna
+        )
+    with pytest.raises(ValueError, match="f5_scope_mismatch"):
+        synthesize_narrative_portrait(
+            session, corpus.id, snapshot_id, people["Борис"], f5=anna
+        )
+    update_profile_settings(session, corpus.id, people["Анна"], profile_off=True)
+    session.commit()
+    suppressed = compute_f5_profile(session, corpus.id, snapshot_id, people["Анна"])
+    assert suppressed["reason"] == "profile_off"
+    assert suppressed["corpus_id"] == corpus.id
+    assert suppressed["snapshot_id"] == snapshot_id
+    assert suppressed["participant_id"] == people["Анна"]
     session.close()

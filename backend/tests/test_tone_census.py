@@ -1,13 +1,24 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
+from prometheus_observatory.api_tone import router
 from prometheus_observatory.codebooks import register_codebooks
-from prometheus_observatory.models import AnnotationSet, AnnotationUnit, GoldTaskJudgment
+from prometheus_observatory.database import get_session
+from prometheus_observatory.models import (
+    AnnotationSet,
+    AnnotationUnit,
+    CorpusSnapshot,
+    GoldTaskJudgment,
+)
 from prometheus_observatory.tone.census import (
     carry_readings,
     form03_prevalence,
@@ -143,6 +154,134 @@ def test_carry_readings_copies_judgments_and_reports_gap_ids(db_session: Session
     gaps = carry_readings(db_session, old.corpus.id, changed.corpus.id)
     assert gaps["gap_count"] >= 1
     assert gaps["gap_message_ids"]
+
+
+def test_carry_readings_pins_target_snapshot_id(db_session: Session) -> None:
+    register_codebooks(db_session)
+    old = build_tone_archive(db_session, chat_id="chat-carry-pin")
+    build_tone_facts(db_session, old.corpus.id, old.snapshot.id)
+    db_session.commit()
+    service = AnnotationWorkbenchService(db_session)
+    created = service.create_set(
+        corpus_id=old.corpus.id,
+        snapshot_id=old.snapshot.id,
+        name="carry-pin-source",
+        target_size=2,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="carry-pin-seed",
+        required_tasks=["tone_key"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    units = list(
+        db_session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    for unit in units:
+        service.submit_task_judgment(
+            unit.id,
+            "tone_key",
+            "FINAL",
+            status="ABSENT",
+            annotator="owner-reader",
+            annotations=[],
+        )
+    new = build_tone_archive(db_session, name="Новый пин", chat_id="chat-carry-pin")
+    later = CorpusSnapshot(
+        corpus_id=new.corpus.id,
+        source_hash="c" * 64,
+        manifest_hash="d" * 64,
+        message_count=0,
+        label="later-empty",
+        created_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    db_session.add(later)
+    db_session.commit()
+    pinned = carry_readings(
+        db_session,
+        old.corpus.id,
+        new.corpus.id,
+        target_snapshot_id=new.snapshot.id,
+    )
+    db_session.commit()
+    assert pinned["carried_count"] == len(units)
+    carried_sets = list(
+        db_session.scalars(select(AnnotationSet).where(AnnotationSet.corpus_id == new.corpus.id))
+    )
+    assert carried_sets
+    assert all(item.snapshot_id == new.snapshot.id for item in carried_sets)
+    latest = carry_readings(db_session, old.corpus.id, new.corpus.id)
+    assert latest["gap_count"] >= 1
+    with pytest.raises(ValueError, match="snapshot_not_found"):
+        carry_readings(
+            db_session,
+            old.corpus.id,
+            new.corpus.id,
+            target_snapshot_id=old.snapshot.id,
+        )
+
+
+def test_census_carry_http_pins_posted_snapshot_id(db_session: Session) -> None:
+    register_codebooks(db_session)
+    old = build_tone_archive(db_session, chat_id="chat-carry-http-pin")
+    build_tone_facts(db_session, old.corpus.id, old.snapshot.id)
+    db_session.commit()
+    service = AnnotationWorkbenchService(db_session)
+    created = service.create_set(
+        corpus_id=old.corpus.id,
+        snapshot_id=old.snapshot.id,
+        name="carry-http-pin-source",
+        target_size=2,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="carry-http-pin-seed",
+        required_tasks=["tone_key"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    units = list(
+        db_session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    for unit in units:
+        service.submit_task_judgment(
+            unit.id,
+            "tone_key",
+            "FINAL",
+            status="ABSENT",
+            annotator="owner-reader",
+            annotations=[],
+        )
+    new = build_tone_archive(db_session, name="Новый HTTP пин", chat_id="chat-carry-http-pin")
+    later = CorpusSnapshot(
+        corpus_id=new.corpus.id,
+        source_hash="e" * 64,
+        manifest_hash="f" * 64,
+        message_count=0,
+        label="later-empty-http",
+        created_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    db_session.add(later)
+    db_session.commit()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app, raise_server_exceptions=False)
+    carried = client.post(
+        f"/api/corpora/{new.corpus.id}/tone/census/carry",
+        json={"snapshot_id": new.snapshot.id, "old_corpus_id": old.corpus.id},
+    )
+    assert carried.status_code == 200, carried.text
+    body = carried.json()
+    assert body["snapshot_id"] == new.snapshot.id
+    assert body["carried_count"] == len(units)
+    carried_sets = list(
+        db_session.scalars(select(AnnotationSet).where(AnnotationSet.corpus_id == new.corpus.id))
+    )
+    assert carried_sets
+    assert all(item.snapshot_id == new.snapshot.id for item in carried_sets)
+    assert all(item.snapshot_id != later.id for item in carried_sets)
 
 
 def test_lottery_requires_snapshot_tone_facts(db_session: Session) -> None:

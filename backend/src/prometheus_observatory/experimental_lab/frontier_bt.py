@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -32,6 +33,9 @@ BOARD_KEY = "uptake"
 L2_REG = 0.05
 MM_ITERS = 80
 BOOTSTRAP_DRAWS = 1000
+BT_ALGORITHM = "newman_2023_directed_ridge_once"
+BT_DELTA_TOL = 1e-12
+BT_LOGLIK_TOL = 1e-10
 _QUOTE_MARKS = ("«", "»", '"')
 BT_CAVEAT = (
     "Это доска ответного подхвата реплик в этом архиве, не власть, не влияние "
@@ -178,6 +182,155 @@ def collect_uptake_comparisons(
     return comparisons, dict(n_comp)
 
 
+@dataclass(frozen=True, slots=True)
+class BradleyTerryFit:
+    scores: dict[str, float]
+    iterations: int
+    max_abs_delta: float
+    loglik: float
+    converged: bool
+    algorithm: str
+    identified: bool
+    identification: str
+
+
+def _directed_wins(
+    people: list[str],
+    comparisons: list[tuple[str, str]],
+) -> tuple[list[str], dict[str, int], np.ndarray]:
+    ids = list(people)
+    index = {pid: i for i, pid in enumerate(ids)}
+    n = len(ids)
+    wins = np.zeros((n, n), dtype=float)
+    for winner, loser in comparisons:
+        if winner not in index or loser not in index or winner == loser:
+            continue
+        wins[index[winner], index[loser]] += 1.0
+    return ids, index, wins
+
+
+def _ridge_once(observed: np.ndarray, l2: float) -> np.ndarray:
+    n = int(observed.shape[0])
+    wins = observed.copy()
+    if n <= 1 or l2 == 0.0:
+        return wins
+    ridge = l2 / 2.0
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                wins[i, j] += ridge
+    return wins
+
+
+def _strongly_connected(wins: np.ndarray) -> bool:
+    n = int(wins.shape[0])
+    if n <= 1:
+        return True
+    graph = wins > 0.0
+    np.fill_diagonal(graph, False)
+
+    def _reachable(start: int, adjacency: np.ndarray) -> set[int]:
+        seen = {start}
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            for nxt in range(n):
+                if adjacency[node, nxt] and nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return seen
+
+    if len(_reachable(0, graph)) != n:
+        return False
+    return len(_reachable(0, graph.T)) == n
+
+
+def _bt_loglik(wins: np.ndarray, pi: np.ndarray) -> float:
+    safe = np.maximum(pi, 1e-300)
+    pair = safe[:, None] + safe[None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        terms = wins * (np.log(safe)[:, None] - np.log(pair))
+    np.fill_diagonal(terms, 0.0)
+    return float(np.nansum(terms))
+
+
+def _l1_normalize(pi: np.ndarray) -> np.ndarray:
+    total = float(np.sum(pi))
+    if total <= 0.0:
+        n = int(pi.shape[0])
+        return np.full(n, 1.0 / max(n, 1), dtype=float)
+    return pi / total
+
+
+def fit_bradley_terry_fit(
+    people: list[str],
+    comparisons: list[tuple[str, str]],
+    *,
+    l2: float = L2_REG,
+    iters: int = MM_ITERS,
+) -> BradleyTerryFit:
+    ids, index, observed = _directed_wins(people, comparisons)
+    n = len(ids)
+    if n == 0:
+        return BradleyTerryFit(
+            scores={},
+            iterations=0,
+            max_abs_delta=0.0,
+            loglik=0.0,
+            converged=True,
+            algorithm=BT_ALGORITHM,
+            identified=True,
+            identification="empty",
+        )
+    if n == 1:
+        return BradleyTerryFit(
+            scores={ids[0]: 1.0},
+            iterations=0,
+            max_abs_delta=0.0,
+            loglik=0.0,
+            converged=True,
+            algorithm=BT_ALGORITHM,
+            identified=True,
+            identification="singleton",
+        )
+    observed_connected = _strongly_connected(observed)
+    wins = _ridge_once(observed, l2)
+    pi = np.full(n, 1.0 / n, dtype=float)
+    last_loglik = _bt_loglik(wins, pi)
+    max_abs_delta = 0.0
+    converged = False
+    used = 0
+    for step in range(max(iters, 0)):
+        nxt = pi.copy()
+        for i in range(n):
+            pair = nxt[i] + nxt
+            pair[i] = 1.0
+            numer = float(np.sum(wins[i, :] * nxt / pair))
+            denom = float(np.sum(wins[:, i] / pair))
+            nxt[i] = numer / denom if denom > 0.0 else nxt[i]
+        nxt = _l1_normalize(nxt)
+        max_abs_delta = float(np.max(np.abs(nxt - pi)))
+        loglik = _bt_loglik(wins, nxt)
+        used = step + 1
+        pi = nxt
+        delta_ll = abs(loglik - last_loglik)
+        last_loglik = loglik
+        if max_abs_delta < BT_DELTA_TOL or delta_ll < BT_LOGLIK_TOL:
+            converged = True
+            break
+    identification = "identified" if observed_connected else "regularized_disconnected"
+    return BradleyTerryFit(
+        scores={pid: float(pi[index[pid]]) for pid in ids},
+        iterations=used,
+        max_abs_delta=max_abs_delta,
+        loglik=float(last_loglik),
+        converged=converged,
+        algorithm=BT_ALGORITHM,
+        identified=observed_connected,
+        identification=identification,
+    )
+
+
 def fit_bradley_terry(
     people: list[str],
     comparisons: list[tuple[str, str]],
@@ -185,42 +338,7 @@ def fit_bradley_terry(
     l2: float = L2_REG,
     iters: int = MM_ITERS,
 ) -> dict[str, float]:
-    ids = list(people)
-    index = {pid: i for i, pid in enumerate(ids)}
-    n = len(ids)
-    if n == 0:
-        return {}
-    wins = np.full(n, l2, dtype=float)
-    games = np.zeros((n, n), dtype=float)
-    for winner, loser in comparisons:
-        if winner not in index or loser not in index or winner == loser:
-            continue
-        i, j = index[winner], index[loser]
-        wins[i] += 1.0
-        games[i, j] += 1.0
-        games[j, i] += 1.0
-    # Virtual regularising games keep disconnected components identified.
-    for i in range(n):
-        for j in range(i + 1, n):
-            games[i, j] += l2
-            games[j, i] += l2
-            wins[i] += l2 / 2.0
-            wins[j] += l2 / 2.0
-    pi = np.full(n, 1.0 / n, dtype=float)
-    for _ in range(iters):
-        nxt = np.zeros(n, dtype=float)
-        for i in range(n):
-            denom = 0.0
-            for j in range(n):
-                if i == j or games[i, j] <= 0:
-                    continue
-                denom += games[i, j] / (pi[i] + pi[j])
-            nxt[i] = wins[i] / denom if denom > 0 else pi[i]
-        total = float(np.sum(nxt))
-        if total <= 0:
-            break
-        pi = nxt / total
-    return {pid: float(pi[index[pid]]) for pid in ids}
+    return fit_bradley_terry_fit(people, comparisons, l2=l2, iters=iters).scores
 
 
 def _rank_map(scores: dict[str, float]) -> dict[str, int]:
@@ -407,6 +525,7 @@ def read_bt_board(
             "n_comparisons": row.n_comparisons,
             "state": row.state,
             "caveat": BT_CAVEAT,
+            "algorithm": BT_ALGORITHM,
         }
         payload.append(sanitize_lab_payload(item))
     payload.sort(

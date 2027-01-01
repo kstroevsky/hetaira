@@ -5,9 +5,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from functools import lru_cache
 
-import pymorphy3
+from ..shared_rules.morphology import get_morph_analyzer, lemma_pos, nfc_casefold
 
 SIGN_VERSION = "tone-signs@0.2.0"
 
@@ -81,9 +80,8 @@ def utf16_offset(text: str, codepoint_index: int) -> int:
     return len(text[:codepoint_index].encode("utf-16-le")) // 2
 
 
-@lru_cache(maxsize=1)
-def _morph() -> pymorphy3.MorphAnalyzer:
-    return pymorphy3.MorphAnalyzer()
+def _morph():
+    return get_morph_analyzer()
 
 
 def _is_emoji_char(char: str) -> bool:
@@ -105,11 +103,7 @@ def emoji_key(cluster: str) -> str:
 
 
 def _lemma_pos(word: str) -> tuple[str, str]:
-    parsed = _morph().parse(word)
-    if not parsed:
-        return word.casefold(), "UNKN"
-    best = parsed[0]
-    return str(best.normal_form), str(best.tag.POS or "UNKN")
+    return lemma_pos(nfc_casefold(word))
 
 
 def is_diminutive(word: str) -> bool:
@@ -204,7 +198,7 @@ def split_tokens(text: str) -> list[Token]:
         if any(occupied[pos] for pos in range(match.start(), match.end())):
             continue
         word = match.group(0)
-        lemma, pos = _lemma_pos(word)
+        lemma, pos = _lemma_pos(nfc_casefold(word))
         kind = "word"
         key = lemma
         if is_laugh_word(word):

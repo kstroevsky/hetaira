@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -131,6 +132,31 @@ def _draw_rng(seed: bytes, draw: int) -> random.Random:
     return random.Random(int.from_bytes(material[:8], "big"))
 
 
+def _day_stat(
+    in_map: dict[int, float],
+    out_map: dict[int, float],
+    *,
+    expected: float,
+    expected_se: float,
+    noise: float = 0.0,
+) -> float:
+    centered_in = {day: value - expected for day, value in in_map.items()}
+    p1 = _mean(list(centered_in.values()))
+    p0 = _mean(list(out_map.values()))
+    if p1 is None or p0 is None:
+        return 0.0
+    v1 = _variance(list(centered_in.values()))
+    v0 = _variance(list(out_map.values()))
+    denom = math.sqrt(
+        v1 / max(len(centered_in), 1)
+        + v0 / max(len(out_map), 1)
+        + expected_se * expected_se
+    )
+    if denom <= 0.0:
+        return 0.0
+    return (p1 - p0 - noise) / denom
+
+
 def day_permutation_p(
     in_rates: dict[int, float],
     out_rates: dict[int, float],
@@ -140,34 +166,21 @@ def day_permutation_p(
     seed: bytes,
     n_perm: int,
 ) -> tuple[float, float]:
-    """Permute day labels, recenter e on in-days, add N(0, s_e) null noise."""
+    """Permute day labels, recenter e on in-days, add N(0, s_e) null noise.
+
+    Draw streams stay on ``_draw_rng(seed, draw)``. The 600→20,000 loop is
+    evaluated in NumPy while keeping exact ``(1+S)/(1+n)`` continuity correction.
+    """
     days = sorted(set(in_rates) | set(out_rates))
     if not days:
         return 0.0, 1.0
 
-    def _stat(
-        in_map: dict[int, float],
-        out_map: dict[int, float],
-        *,
-        noise: float = 0.0,
-    ) -> float:
-        centered_in = {day: value - expected for day, value in in_map.items()}
-        p1 = _mean(list(centered_in.values()))
-        p0 = _mean(list(out_map.values()))
-        if p1 is None or p0 is None:
-            return 0.0
-        v1 = _variance(list(centered_in.values()))
-        v0 = _variance(list(out_map.values()))
-        denom = math.sqrt(
-            v1 / max(len(centered_in), 1)
-            + v0 / max(len(out_map), 1)
-            + expected_se * expected_se
-        )
-        if denom <= 0.0:
-            return 0.0
-        return (p1 - p0 - noise) / denom
+    observed = _day_stat(
+        in_rates, out_rates, expected=expected, expected_se=expected_se
+    )
+    if n_perm <= 0:
+        return observed, 1.0
 
-    observed = _stat(in_rates, out_rates)
     pure_in = [day for day in days if day in in_rates and day not in out_rates]
     pure_out = [day for day in days if day in out_rates and day not in in_rates]
     mixed = [day for day in days if day in in_rates and day in out_rates]
@@ -175,30 +188,72 @@ def day_permutation_p(
     pure_values = [
         in_rates[day] if day in in_rates else out_rates[day] for day in pure_days
     ]
-    extreme = 0
+    n_pure_in = len(pure_in)
+    n_pure_out = len(pure_out)
+    n_mixed = len(mixed)
+    n_in = n_pure_in + n_mixed
+    n_out = n_pure_out + n_mixed
+    mixed_in = np.asarray([in_rates[day] for day in mixed], dtype=float)
+    mixed_out = np.asarray([out_rates[day] for day in mixed], dtype=float)
+    pure_arr = np.asarray(pure_values, dtype=float)
+    n_pure = len(pure_days)
+    assign_in = np.zeros((n_perm, n_pure), dtype=bool)
+    swap = np.zeros((n_perm, n_mixed), dtype=bool)
+    noise = np.empty(n_perm, dtype=float)
     for draw in range(n_perm):
         rng = _draw_rng(seed, draw)
-        perm_in: dict[int, float] = {}
-        perm_out: dict[int, float] = {}
-        labels = [True] * len(pure_in) + [False] * len(pure_out)
+        labels = [True] * n_pure_in + [False] * n_pure_out
         rng.shuffle(labels)
-        for day, value, is_in in zip(pure_days, pure_values, labels, strict=True):
-            if is_in:
-                perm_in[day] = value
-            else:
-                perm_out[day] = value
-        for day in mixed:
-            in_value = in_rates[day]
-            out_value = out_rates[day]
-            if rng.random() < 0.5:
-                perm_in[day] = out_value
-                perm_out[day] = in_value
-            else:
-                perm_in[day] = in_value
-                perm_out[day] = out_value
-        noise = rng.gauss(0.0, expected_se) if expected_se > 0.0 else 0.0
-        if abs(_stat(perm_in, perm_out, noise=noise)) >= abs(observed) - 1e-15:
-            extreme += 1
+        if n_pure:
+            assign_in[draw] = labels
+        for index in range(n_mixed):
+            swap[draw, index] = rng.random() < 0.5
+        noise[draw] = rng.gauss(0.0, expected_se) if expected_se > 0.0 else 0.0
+
+    if n_in == 0 or n_out == 0:
+        stats = np.zeros(n_perm, dtype=float)
+    else:
+        if n_pure_in:
+            in_pure = np.take_along_axis(
+                np.broadcast_to(pure_arr, (n_perm, n_pure)),
+                np.argsort(~assign_in, axis=1, kind="stable")[:, :n_pure_in],
+                axis=1,
+            )
+        else:
+            in_pure = np.empty((n_perm, 0), dtype=float)
+        if n_pure_out:
+            out_pure = np.take_along_axis(
+                np.broadcast_to(pure_arr, (n_perm, n_pure)),
+                np.argsort(assign_in, axis=1, kind="stable")[:, :n_pure_out],
+                axis=1,
+            )
+        else:
+            out_pure = np.empty((n_perm, 0), dtype=float)
+        if n_mixed:
+            in_mixed_draws = np.where(swap, mixed_out, mixed_in)
+            out_mixed_draws = np.where(swap, mixed_in, mixed_out)
+        else:
+            in_mixed_draws = np.empty((n_perm, 0), dtype=float)
+            out_mixed_draws = np.empty((n_perm, 0), dtype=float)
+        in_view = np.concatenate([in_pure, in_mixed_draws], axis=1)
+        out_view = np.concatenate([out_pure, out_mixed_draws], axis=1)
+        centered = in_view - expected
+        p1 = centered.mean(axis=1)
+        p0 = out_view.mean(axis=1)
+        if n_in < 2:
+            v1 = np.zeros(n_perm, dtype=float)
+        else:
+            v1 = np.sum((centered - p1[:, None]) ** 2, axis=1) / (n_in - 1)
+        if n_out < 2:
+            v0 = np.zeros(n_perm, dtype=float)
+        else:
+            v0 = np.sum((out_view - p0[:, None]) ** 2, axis=1) / (n_out - 1)
+        denom = np.sqrt(
+            v1 / max(n_in, 1) + v0 / max(n_out, 1) + expected_se * expected_se
+        )
+        stats = np.zeros(n_perm, dtype=float)
+        np.divide(p1 - p0 - noise, denom, out=stats, where=denom > 0.0)
+    extreme = int(np.sum(np.abs(stats) >= abs(observed) - 1e-15))
     p_value = (1.0 + extreme) / (1.0 + n_perm)
     return observed, p_value
 

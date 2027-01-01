@@ -302,10 +302,34 @@ def cronbach_alpha(matrix: np.ndarray) -> float | None:
 
 
 def mcdonald_omega(matrix: np.ndarray) -> float | None:
-    alpha = cronbach_alpha(matrix)
-    if alpha is None:
+    """McDonald's ω_total. Single-respondent / N<30 inputs are unidentified."""
+    values = np.asarray(matrix, dtype=float)
+    if values.ndim != 2 or values.shape[0] < 30:
+        raise ValueError("mcdonald_omega_unidentified_single_respondent")
+    if values.shape[1] < 2:
+        raise ValueError("mcdonald_omega_unidentified_single_respondent")
+    if not np.all(np.isfinite(values)):
         return None
-    return alpha
+    corr = np.corrcoef(values, rowvar=False)
+    if corr.ndim != 2 or not np.all(np.isfinite(corr)):
+        return None
+    eigenvalues, eigenvectors = np.linalg.eigh(corr)
+    lead = int(np.argmax(eigenvalues))
+    eigenvalue = float(eigenvalues[lead])
+    if eigenvalue <= 0.0:
+        return None
+    loadings = eigenvectors[:, lead] * np.sqrt(eigenvalue)
+    if float(np.sum(loadings)) < 0.0:
+        loadings = -loadings
+    uniqueness = np.clip(1.0 - np.square(loadings), 0.0, None)
+    loading_sum = float(np.sum(loadings))
+    denom = loading_sum * loading_sum + float(np.sum(uniqueness))
+    if denom <= 0.0:
+        return None
+    omega = (loading_sum * loading_sum) / denom
+    if not np.isfinite(omega):
+        return None
+    return float(max(0.0, min(0.999, omega)))
 
 
 def _hexaco_length(answers: list[Any] | dict[str, Any]) -> int:

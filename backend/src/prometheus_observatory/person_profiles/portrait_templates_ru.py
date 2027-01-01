@@ -30,7 +30,8 @@ from ..models import (
     PsychDensityParam,
     SnapshotMessageRevision,
 )
-from .stories import StoriesScopeError, compute_f5_profile
+from .scan import ArchiveScan
+from .stories import F5SnapshotScan, StoriesScopeError, compute_f5_profile
 from .visibility import filter_claims_for_read, get_visibility_policy
 
 TEMPLATES: dict[str, str] = {
@@ -308,17 +309,43 @@ def _sentence(
     }
 
 
+def _require_f5_scope(
+    f5: dict[str, Any],
+    corpus_id: str,
+    snapshot_id: str,
+    participant_id: str,
+) -> None:
+    if (
+        f5.get("corpus_id") != corpus_id
+        or f5.get("snapshot_id") != snapshot_id
+        or f5.get("participant_id") != participant_id
+    ):
+        raise ValueError("f5_scope_mismatch")
+
+
 def collect_findings(
     session: Session,
     corpus_id: str,
     snapshot_id: str,
     participant_id: str,
+    *,
+    f5: dict[str, Any] | None = None,
+    scan: F5SnapshotScan | ArchiveScan | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
+    if f5 is not None:
+        _require_f5_scope(f5, corpus_id, snapshot_id, participant_id)
     try:
-        f5 = compute_f5_profile(session, corpus_id, snapshot_id, participant_id)
+        payload = (
+            f5
+            if f5 is not None
+            else compute_f5_profile(
+                session, corpus_id, snapshot_id, participant_id, scan=scan
+            )
+        )
     except StoriesScopeError:
-        f5 = {"findings": [], "reason": "snapshot_not_found"}
+        payload = {"findings": [], "reason": "snapshot_not_found"}
+    f5 = payload
     if f5.get("reason"):
         return []
     findings.extend(f5.get("findings") or [])
@@ -659,7 +686,11 @@ def synthesize_narrative_portrait(
     *,
     findings: list[dict[str, Any]] | None = None,
     llm_adapter: Any = None,
+    f5: dict[str, Any] | None = None,
+    scan: F5SnapshotScan | ArchiveScan | None = None,
 ) -> dict[str, Any]:
+    if f5 is not None:
+        _require_f5_scope(f5, corpus_id, snapshot_id, participant_id)
     _require_person(session, corpus_id, snapshot_id, participant_id)
     settings = _settings_row(session, corpus_id, participant_id)
     profile_off = bool(settings is not None and settings.profile_off)
@@ -690,7 +721,7 @@ def synthesize_narrative_portrait(
         }
 
     resolved_findings = findings if findings is not None else collect_findings(
-        session, corpus_id, snapshot_id, participant_id
+        session, corpus_id, snapshot_id, participant_id, f5=f5, scan=scan
     )
     template_sentences = synthesize_template_portrait(
         session, corpus_id, snapshot_id, participant_id, resolved_findings

@@ -10,12 +10,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import timedelta
 from fractions import Fraction
 from typing import Any
 from urllib.parse import urlparse
 
-import pymorphy3
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -36,10 +36,11 @@ from ..models import (
     SnapshotMessageRevision,
 )
 from ..person_rules.days import day_floor
+from ..shared_rules.morphology import get_morph_analyzer
 from ..shared_rules.own_words import own_text
 from .gate import KIND_QUESTION, KIND_REPLY
 from .message_facts import own_words_of
-from .scan import ScanRow, ScanScopeError, as_utc, scan_snapshot
+from .scan import ArchiveScan, ScanRow, ScanScopeError, as_utc, scan_snapshot
 
 STORY_GAP = timedelta(minutes=5)
 PAIR_MIN_DAYS = 30
@@ -50,7 +51,6 @@ STORY_MIN_PAST = 3
 COINAGE_OTHERS = 3
 COINAGE_LATER_DAYS = 3
 _WORD = re.compile(r"\w+", re.UNICODE)
-_MORPH = pymorphy3.MorphAnalyzer()
 _DATE = re.compile(r"\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b")
 _FIRST_PERSON_WINDOW = 4
 
@@ -124,8 +124,12 @@ def _expand_hidden_partners(
     return expanded
 
 
-def _suppressed_payload(participant_id: str, reason: str) -> dict[str, Any]:
+def _suppressed_payload(
+    corpus_id: str, snapshot_id: str, participant_id: str, reason: str
+) -> dict[str, Any]:
     return {
+        "corpus_id": corpus_id,
+        "snapshot_id": snapshot_id,
         "participant_id": participant_id,
         "reason": reason,
         "pairs": [],
@@ -153,12 +157,19 @@ def _span_ref(row: ScanRow, own: str) -> dict[str, Any]:
 
 
 def _load_joined(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    archive_scan: ArchiveScan | None = None,
 ) -> list[tuple[PersonMessageFact, ScanRow]]:
     try:
-        scan = scan_snapshot(session, corpus_id, snapshot_id)
+        scan = archive_scan if archive_scan is not None else scan_snapshot(
+            session, corpus_id, snapshot_id
+        )
     except ScanScopeError as exc:
         raise StoriesScopeError("snapshot_not_found") from exc
+    if scan.corpus_id != corpus_id or scan.snapshot_id != snapshot_id:
+        raise StoriesScopeError("snapshot_not_found")
     facts = {
         fact.message_id: fact
         for fact in session.execute(
@@ -213,7 +224,7 @@ def _reply_targets(
 
 
 def _known_lemma(token: str) -> bool:
-    parsed = _MORPH.parse(token)
+    parsed = get_morph_analyzer().parse(token)
     if not parsed:
         return False
     return bool(parsed[0].is_known)
@@ -251,7 +262,7 @@ def _first_person_past_verbs(text: str) -> int:
     tokens = _WORD.findall(_nfc(text))
     count = 0
     for index, token in enumerate(tokens):
-        parsed = _MORPH.parse(token.casefold())[0]
+        parsed = get_morph_analyzer().parse(token.casefold())[0]
         if parsed.tag.POS != "VERB" or "past" not in parsed.tag:
             continue
         start = max(0, index - _FIRST_PERSON_WINDOW)
@@ -383,27 +394,48 @@ def _kitagawa_path(
     try:
         result, _warnings = compute_comparison_result(before, after)
     except Exception:
-        return None
+        return {
+            "unavailable": True,
+            "reason": "kitagawa_failed",
+        }
     return result
 
 
-def compute_f5_profile(
+@dataclass(slots=True)
+class F5SnapshotScan:
+    """Snapshot-level F5 inputs shared across participants and portrait GET."""
+
+    corpus_id: str
+    snapshot_id: str
+    mapping: dict[str, str]
+    hidden_partners: set[str]
+    joined: list[tuple[PersonMessageFact, ScanRow]]
+    rows: list[ScanRow]
+    targets: dict[str, str | None]
+    resolved: list[tuple[PersonMessageFact, ScanRow, str]]
+    answers_by_question: dict[str, set[str]]
+    answer_rows: list[tuple[PersonMessageFact, ScanRow, str]]
+    first_use: dict[str, tuple[int, str, ScanRow, PersonMessageFact]]
+    later_users: dict[str, dict[str, set[int]]]
+    forwarded_tokens: set[str]
+    first_seen: dict[str, Any]
+    last_seen: dict[str, Any]
+    person_tokens: dict[str, set[str]]
+    person_days: dict[str, set[int]]
+    replies_received: dict[str, int]
+    month_activity: dict[str, dict[str, list[int]]]
+    archive_end: Any
+    talk_sizes: dict[str, int]
+
+
+def load_f5_scan(
     session: Session,
     corpus_id: str,
     snapshot_id: str,
-    participant_id: str,
-) -> dict[str, Any]:
-    """Return F-5 pairs, path, contributions, and P-18 stories for one person."""
-    _require_scope(session, corpus_id, snapshot_id, participant_id)
-    if _profile_off(session, corpus_id, participant_id):
-        return _suppressed_payload(participant_id, "profile_off")
-    if participant_id in excluded_participants(session, corpus_id):
-        return _suppressed_payload(participant_id, "excluded")
-    if _reserved(session, corpus_id, snapshot_id, participant_id):
-        return _suppressed_payload(participant_id, "reserved")
-
+    archive_scan: ArchiveScan | None = None,
+) -> F5SnapshotScan:
+    """Load snapshot-wide F5 facts once for reuse across people and portraits."""
     mapping = _canonical_map(session, corpus_id)
-    canonical = _canon(mapping, participant_id) or participant_id
     hidden_partners = set(excluded_participants(session, corpus_id))
     hidden_partners.update(
         session.scalars(
@@ -425,16 +457,139 @@ def compute_f5_profile(
     hidden_partners = _expand_hidden_partners(
         session, corpus_id, mapping, hidden_partners
     )
-    joined = _load_joined(session, corpus_id, snapshot_id)
+    joined = _load_joined(session, corpus_id, snapshot_id, archive_scan)
     rows = [row for _fact, row in joined]
     targets = _reply_targets(session, corpus_id, snapshot_id, rows)
-
     resolved: list[tuple[PersonMessageFact, ScanRow, str]] = []
     for fact, row in joined:
         sender = _canon(mapping, row.sender_id)
         if sender is None:
             continue
         resolved.append((fact, row, sender))
+
+    answers_by_question: dict[str, set[str]] = defaultdict(set)
+    question_ids = {
+        row.message_id
+        for fact, row, _sender in resolved
+        if fact.kinds & KIND_QUESTION
+    }
+    answer_rows: list[tuple[PersonMessageFact, ScanRow, str]] = []
+    for fact, row, sender in resolved:
+        parent_id = None
+        if row.reply_to_external_id:
+            for _other_fact, other_row, _other_sender in resolved:
+                if (
+                    other_row.conversation_id == row.conversation_id
+                    and other_row.external_id == row.reply_to_external_id
+                ):
+                    parent_id = other_row.message_id
+                    break
+        if parent_id in question_ids and fact.kinds & KIND_REPLY:
+            answers_by_question[parent_id].add(sender)
+            answer_rows.append((fact, row, sender))
+
+    first_use: dict[str, tuple[int, str, ScanRow, PersonMessageFact]] = {}
+    later_users: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    forwarded_tokens: set[str] = set()
+    first_seen: dict[str, Any] = {}
+    last_seen: dict[str, Any] = {}
+    person_tokens: dict[str, set[str]] = defaultdict(set)
+    person_days: dict[str, set[int]] = defaultdict(set)
+    replies_received: dict[str, int] = defaultdict(int)
+    month_activity: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    talk_sizes: dict[str, int] = defaultdict(int)
+    for fact, row, sender in resolved:
+        talk_sizes[fact.talk_id] += 1
+        first_seen.setdefault(sender, row.sent_at)
+        last_seen[sender] = row.sent_at
+        person_days[sender].add(fact.day)
+        own = _nfc(own_words_of(row)).casefold()
+        tokens = _WORD.findall(own)
+        person_tokens[sender].update(tokens)
+        partner = _canon(mapping, targets.get(row.message_id))
+        if partner:
+            replies_received[partner] += 1
+        month_activity[sender][_month_key(row.sent_at)].append(fact.own_words)
+        long_tokens = [tok for tok in tokens if len(tok) >= 4]
+        if row.is_forwarded:
+            forwarded_tokens.update(long_tokens)
+            continue
+        for token in long_tokens:
+            if _known_lemma(token):
+                continue
+            if token not in first_use:
+                first_use[token] = (fact.day, sender, row, fact)
+            else:
+                origin_day, origin_sender, _origin_row, _origin_fact = first_use[token]
+                if sender != origin_sender and fact.day > origin_day:
+                    later_users[token][sender].add(fact.day)
+
+    archive_end = max((row.sent_at for _f, row, _s in resolved), default=None)
+    return F5SnapshotScan(
+        corpus_id=corpus_id,
+        snapshot_id=snapshot_id,
+        mapping=mapping,
+        hidden_partners=hidden_partners,
+        joined=joined,
+        rows=rows,
+        targets=targets,
+        resolved=resolved,
+        answers_by_question=dict(answers_by_question),
+        answer_rows=answer_rows,
+        first_use=first_use,
+        later_users=later_users,
+        forwarded_tokens=forwarded_tokens,
+        first_seen=first_seen,
+        last_seen=last_seen,
+        person_tokens=person_tokens,
+        person_days=person_days,
+        replies_received=replies_received,
+        month_activity=month_activity,
+        archive_end=archive_end,
+        talk_sizes=dict(talk_sizes),
+    )
+
+
+def _coerce_f5_scan(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    scan: F5SnapshotScan | ArchiveScan | None,
+) -> F5SnapshotScan:
+    if isinstance(scan, F5SnapshotScan):
+        if scan.corpus_id != corpus_id or scan.snapshot_id != snapshot_id:
+            raise StoriesScopeError("snapshot_not_found")
+        return scan
+    archive_scan = scan if isinstance(scan, ArchiveScan) else None
+    if archive_scan is not None and (
+        archive_scan.corpus_id != corpus_id or archive_scan.snapshot_id != snapshot_id
+    ):
+        raise StoriesScopeError("snapshot_not_found")
+    return load_f5_scan(session, corpus_id, snapshot_id, archive_scan)
+
+
+def compute_f5_profile(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    participant_id: str,
+    scan: F5SnapshotScan | ArchiveScan | None = None,
+) -> dict[str, Any]:
+    """Return F-5 pairs, path, contributions, and P-18 stories for one person."""
+    _require_scope(session, corpus_id, snapshot_id, participant_id)
+    if _profile_off(session, corpus_id, participant_id):
+        return _suppressed_payload(corpus_id, snapshot_id, participant_id, "profile_off")
+    if participant_id in excluded_participants(session, corpus_id):
+        return _suppressed_payload(corpus_id, snapshot_id, participant_id, "excluded")
+    if _reserved(session, corpus_id, snapshot_id, participant_id):
+        return _suppressed_payload(corpus_id, snapshot_id, participant_id, "reserved")
+
+    loaded = _coerce_f5_scan(session, corpus_id, snapshot_id, scan)
+    mapping = loaded.mapping
+    canonical = _canon(mapping, participant_id) or participant_id
+    hidden_partners = loaded.hidden_partners
+    targets = loaded.targets
+    resolved = loaded.resolved
 
     own_rows = [(fact, row) for fact, row, sender in resolved if sender == canonical]
     own_days = {fact.day for fact, _row in own_rows}
@@ -476,27 +631,8 @@ def compute_f5_profile(
         )
 
     # --- P-15 contributions ---
-    answers_by_question: dict[str, set[str]] = defaultdict(set)
-    question_ids = {
-        row.message_id
-        for fact, row, _sender in resolved
-        if fact.kinds & KIND_QUESTION
-    }
-    answer_rows: list[tuple[PersonMessageFact, ScanRow, str]] = []
-    for fact, row, sender in resolved:
-        parent_id = None
-        if row.reply_to_external_id:
-            for _other_fact, other_row, _other_sender in resolved:
-                if (
-                    other_row.conversation_id == row.conversation_id
-                    and other_row.external_id == row.reply_to_external_id
-                ):
-                    parent_id = other_row.message_id
-                    break
-        if parent_id in question_ids and fact.kinds & KIND_REPLY:
-            answers_by_question[parent_id].add(sender)
-            answer_rows.append((fact, row, sender))
-
+    answers_by_question = loaded.answers_by_question
+    answer_rows = loaded.answer_rows
     unique_answers: list[dict[str, Any]] = []
     for fact, row, sender in answer_rows:
         if sender != canonical:
@@ -519,25 +655,9 @@ def compute_f5_profile(
                 }
             )
 
-    first_use: dict[str, tuple[int, str, ScanRow, PersonMessageFact]] = {}
-    later_users: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
-    forwarded_tokens: set[str] = set()
-    for fact, row, sender in resolved:
-        own = _nfc(own_words_of(row)).casefold()
-        tokens = [tok for tok in _WORD.findall(own) if len(tok) >= 4]
-        if row.is_forwarded:
-            forwarded_tokens.update(tokens)
-            continue
-        for token in tokens:
-            if _known_lemma(token):
-                continue
-            if token not in first_use:
-                first_use[token] = (fact.day, sender, row, fact)
-            else:
-                origin_day, origin_sender, _origin_row, _origin_fact = first_use[token]
-                if sender != origin_sender and fact.day > origin_day:
-                    later_users[token][sender].add(fact.day)
-
+    first_use = loaded.first_use
+    later_users = loaded.later_users
+    forwarded_tokens = loaded.forwarded_tokens
     coinages: list[dict[str, Any]] = []
     for token, (_origin_day, origin_sender, origin_row, origin_fact) in sorted(first_use.items()):
         if origin_sender != canonical:
@@ -576,22 +696,11 @@ def compute_f5_profile(
 
     # --- P-16 path ---
     arrivals: dict[str, Any] = {}
-    first_seen: dict[str, Any] = {}
-    last_seen: dict[str, Any] = {}
-    person_tokens: dict[str, set[str]] = defaultdict(set)
-    person_days: dict[str, set[int]] = defaultdict(set)
-    replies_received: dict[str, int] = defaultdict(int)
-    month_activity: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
-    for fact, row, sender in resolved:
-        first_seen.setdefault(sender, row.sent_at)
-        last_seen[sender] = row.sent_at
-        person_days[sender].add(fact.day)
-        own = _nfc(own_words_of(row)).casefold()
-        person_tokens[sender].update(_WORD.findall(own))
-        partner = _canon(mapping, targets.get(row.message_id))
-        if partner:
-            replies_received[partner] += 1
-        month_activity[sender][_month_key(row.sent_at)].append(fact.own_words)
+    first_seen = loaded.first_seen
+    last_seen = loaded.last_seen
+    person_tokens = loaded.person_tokens
+    replies_received = loaded.replies_received
+    month_activity = loaded.month_activity
 
     cohort_key = _half_year(first_seen[canonical]) if canonical in first_seen else ""
     cohort = [
@@ -614,7 +723,7 @@ def compute_f5_profile(
     centre_median = (
         sorted(centre_values)[len(centre_values) // 2] if centre_values else 0
     )
-    archive_end = max((row.sent_at for _f, row, _s in resolved), default=None)
+    archive_end = loaded.archive_end
     left = False
     if archive_end is not None and canonical in last_seen:
         left = (as_utc(archive_end) - as_utc(last_seen[canonical])).days >= 30
@@ -634,9 +743,7 @@ def compute_f5_profile(
     own_day_keys = sorted(own_days)
     if len(own_day_keys) >= 2:
         split_day = own_day_keys[len(own_day_keys) // 2]
-        talk_sizes: dict[str, int] = defaultdict(int)
-        for fact, _row, _sender in resolved:
-            talk_sizes[fact.talk_id] += 1
+        talk_sizes = loaded.talk_sizes
         early_strata: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
         late_strata: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
         for fact, row, sender in resolved:
@@ -664,6 +771,7 @@ def compute_f5_profile(
         "kitagawa": kitagawa,
         "manski": None
         if kitagawa is None
+        or (isinstance(kitagawa, dict) and kitagawa.get("reason") == "kitagawa_failed")
         else {
             "lower": _fraction_number(
                 (kitagawa.get("missingness_bounds") or {}).get("diff_lower")
@@ -738,6 +846,8 @@ def compute_f5_profile(
         )
 
     return {
+        "corpus_id": corpus_id,
+        "snapshot_id": snapshot_id,
         "participant_id": participant_id,
         "canonical_id": canonical,
         "reason": None,
@@ -754,6 +864,8 @@ def compute_f5_profile(
 __all__ = [
     "PAIR_MIN_DAYS",
     "STORY_GAP",
+    "F5SnapshotScan",
     "StoriesScopeError",
     "compute_f5_profile",
+    "load_f5_scan",
 ]
