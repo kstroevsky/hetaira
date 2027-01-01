@@ -21,7 +21,6 @@ from typing import Any
 from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..models import (
     Conversation,
     CorpusSnapshot,
@@ -31,7 +30,6 @@ from ..models import (
     Participant,
     ParticipantAccountLink,
     ParticipantIdentity,
-    PersonProfileSettings,
     ProfileAliasDiscovery,
     ProfileAliasPosterior,
     ProfileDisambiguationQueue,
@@ -45,6 +43,7 @@ from ..models import (
 from ..shared_rules.morphology import get_morph_analyzer
 from ..snapshot_facts import OWN_WORDS_COLUMNS
 from ..text import text_hash
+from ._common import canonical_map, profile_off_ids
 from .hypocoristics_ru import (
     AMBIGUOUS_CANDIDATES,
     CANONICAL_NOMINATIVES,
@@ -278,21 +277,11 @@ def _require(session: Session, corpus_id: str, snapshot_id: str) -> CorpusSnapsh
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
-    rows = session.scalars(
-        select(PersonProfileSettings.participant_id).where(
-            PersonProfileSettings.corpus_id == corpus_id,
-            PersonProfileSettings.profile_off.is_(True),
-        )
-    )
-    return set(rows)
+    return profile_off_ids(session, corpus_id)
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    mapping: dict[str, str] = {}
-    for participant_id, members in clusters.items():
-        mapping[participant_id] = min(members)
-    return mapping
+    return canonical_map(session, corpus_id)
 
 
 def _known_gender(display: str) -> str | None:

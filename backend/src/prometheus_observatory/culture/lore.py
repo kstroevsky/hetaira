@@ -52,7 +52,7 @@ def _month_key(day: int) -> tuple[int, int]:
     return moment.year, moment.month
 
 
-def _origin_span(origin: CultureRow) -> tuple[int, int]:
+def _origin_span(origin: CultureRow) -> tuple[int, int] | None:
     if origin.spans:
         return origin.spans[0][0], origin.spans[-1][1]
     return map_own_span_to_body(origin.body, origin.own, 0, len(origin.own))
@@ -163,7 +163,9 @@ def compute_lore_moments(
         )
         if score < _LORE_MIN or len(months) < _BACKREF_MONTHS:
             continue
-        span_start, span_end = _origin_span(origin)
+        mapped_span = _origin_span(origin)
+        span_start = None if mapped_span is None else mapped_span[0]
+        span_end = None if mapped_span is None else mapped_span[1]
         cards.append(
             {
                 "message_id": origin.message_id,

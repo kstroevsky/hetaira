@@ -474,14 +474,14 @@ def extract_track_b_spans(row: ScanRow) -> list[ExtractedClaim]:
 
 def _play_map(
     session: Session, corpus_id: str, snapshot_id: str, message_ids: list[str]
-) -> dict[str, dict[str, bool]]:
+) -> tuple[dict[str, dict[str, bool]], str | None]:
     if not message_ids:
-        return {}
+        return {}, None
     try:
         found = play_cues(session, corpus_id, snapshot_id, message_ids)
-    except Exception:
-        return {}
-    return found or {}
+    except Exception as exc:
+        return {}, type(exc).__name__
+    return found or {}, None
 
 
 def _vetoed(bits: dict[str, bool] | None) -> bool:
@@ -559,7 +559,8 @@ def run_fact_extraction(
     )
 
     message_ids = [row.message_id for row in scan.rows]
-    play = _play_map(session, corpus_id, snapshot_id, message_ids)
+    play, play_error_type = _play_map(session, corpus_id, snapshot_id, message_ids)
+    play_cues_unavailable = play_error_type is not None
     self_count = 0
     peer_count = 0
     skipped_unresolved = 0
@@ -569,7 +570,7 @@ def run_fact_extraction(
             skipped_unresolved += 1
             continue
         bits = play.get(row.message_id)
-        play_hit = _vetoed(bits)
+        play_hit = True if play_cues_unavailable else _vetoed(bits)
         observed = row.sent_at if row.sent_at.tzinfo else row.sent_at.replace(tzinfo=UTC)
         for claim in extract_track_a(row):
             session.add(
@@ -660,7 +661,11 @@ def run_fact_extraction(
         "self_claims": self_count,
         "peer_claims": peer_count,
         "skipped_unresolved": skipped_unresolved,
-        "play_veto": "on" if play else "off",
+        "play_veto": "unavailable" if play_cues_unavailable else ("on" if play else "off"),
+        "play_cues_status": (
+            "play_cues_unavailable" if play_cues_unavailable else "ok"
+        ),
+        "play_cues_error_type": play_error_type,
     }
     session.flush()
     return {"run_id": run.id, "status": run.status, "summary": run.summary}

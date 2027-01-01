@@ -11,12 +11,11 @@ from datetime import timedelta
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..excluded_people import excluded_participants
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
-from ..models import PersonFinding, PersonMessageFact, PersonProfileSettings, new_id
+from ..models import PersonFinding, PersonMessageFact, new_id
+from ._common import canonical_map, join_facts, profile_off_ids
 from .gate import (
     KIND_LINK,
     KIND_QUESTION,
@@ -47,43 +46,17 @@ MAX_PAIR_SITS = 5
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    mapping: dict[str, str] = {}
-    for participant_id, accounts in clusters.items():
-        mapping[participant_id] = min(accounts)
-    return mapping
+    return canonical_map(session, corpus_id)
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
-    rows = session.execute(
-        select(PersonProfileSettings.participant_id).where(
-            PersonProfileSettings.corpus_id == corpus_id,
-            PersonProfileSettings.profile_off.is_(True),
-        )
-    ).all()
-    return {row[0] for row in rows}
+    return profile_off_ids(session, corpus_id)
 
 
 def _join_facts(
     session: Session, scan: ArchiveScan
 ) -> list[tuple[PersonMessageFact, ScanRow]]:
-    facts = {
-        fact.message_id: fact
-        for fact in session.execute(
-            select(PersonMessageFact).where(
-                PersonMessageFact.corpus_id == scan.corpus_id,
-                PersonMessageFact.snapshot_id == scan.snapshot_id,
-            )
-        ).scalars()
-    }
-    joined: list[tuple[PersonMessageFact, ScanRow]] = []
-    for row in scan.rows:
-        fact = facts.get(row.message_id)
-        if fact is None:
-            continue
-        joined.append((fact, row))
-    joined.sort(key=lambda item: (as_utc(item[1].sent_at), item[1].message_id))
-    return joined
+    return join_facts(session, scan.corpus_id, scan.snapshot_id, scan)
 
 
 def _logit(p: float) -> float:

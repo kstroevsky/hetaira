@@ -167,13 +167,24 @@ def compare_cue_periods(
             "form": "FORM-12",
         }
     result, limitations = compute_comparison_result(before, after)
+    unresolved_sender_messages = sum(
+        1
+        for row in rows
+        if row["sender_id"] is None
+        and (
+            _in_period(row, _as_utc(before_start), _as_utc(before_end))
+            or _in_period(row, _as_utc(after_start), _as_utc(after_end))
+        )
+    )
+    topic_branch = stratum == "topic"
     return {
         "status": result.get("status", "available"),
         "cue": cue_name,
         "form": "FORM-12",
         "stratum": stratum,
         "unresolved_for_cues": 0,
-        "null_senders_dropped": True,
+        "null_senders_dropped": not topic_branch,
+        "unresolved_sender_messages": unresolved_sender_messages,
         "comparison": result,
         "limitations": limitations,
         "kitagawa": result.get("kitagawa_decomposition"),

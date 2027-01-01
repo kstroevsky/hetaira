@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..models import (
     Conversation,
     CorpusSnapshot,
@@ -25,6 +24,7 @@ from ..models import (
     SnapshotMessageRevision,
     new_id,
 )
+from ._common import canonical_map
 from .hypocoristics_ru import (
     candidates_for_form,
     canonical_for_unique_form,
@@ -77,11 +77,7 @@ class Resolution:
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    mapping: dict[str, str] = {}
-    for participant_id, members in clusters.items():
-        mapping[participant_id] = min(members)
-    return mapping
+    return canonical_map(session, corpus_id)
 
 
 def _canonical(mapping: dict[str, str], participant_id: str) -> str:

@@ -157,6 +157,7 @@ def _daily_series(
         "observed_days": 0,
         "unresolved_messages": 0,
         "calendar_days": 0,
+        "missingness_policy": "complete_case_days_dropping_unresolved_only",
     }
     if not rows:
         empty = np.zeros(0)
@@ -336,7 +337,7 @@ def placebo_pvalue(
 
 def _kitagawa_manski(
     rows: list[CultureRow], t0_day: int, behaviour_key: str
-) -> dict[str, float | None]:
+) -> dict[str, float | str | None]:
     before: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     after: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     unresolved_before = [0, 0, 0]
@@ -389,6 +390,7 @@ def _kitagawa_manski(
             "kitagawa_mix": None,
             "manski_low": None,
             "manski_high": None,
+            "missingness_policy": "unresolved_stratum_manski_bounds",
         }
     result, _limitations = compute_comparison_result(before_strata, after_strata)
     kitagawa = result.get("kitagawa_decomposition") or {}
@@ -402,6 +404,7 @@ def _kitagawa_manski(
         "kitagawa_mix": None if mix_pp is None else float(mix_pp) / 100.0,
         "manski_low": None if low_pp is None else float(low_pp) / 100.0,
         "manski_high": None if high_pp is None else float(high_pp) / 100.0,
+        "missingness_policy": "unresolved_stratum_manski_bounds",
     }
 
 
@@ -506,6 +509,12 @@ def compute_its_for_event(
         "manski_high": km["manski_high"],
         "matched_cohort_delta": matched,
         "missingness": missing,
+        "missingness_policy": {
+            "daily_its": "complete_case_days_dropping_unresolved_only",
+            "kitagawa_manski": km.get(
+                "missingness_policy", "unresolved_stratum_manski_bounds"
+            ),
+        },
         "state": state,
         "hac_lag": fit["hac_lag"],
         "competing_explanations": list(COMPETING),

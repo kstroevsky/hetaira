@@ -21,7 +21,6 @@ from sqlalchemy.orm import Session
 from chat_rules.messages import ChatMessage
 
 from ..excluded_people import excluded_participants
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..models import (
     Conversation,
     CorpusSnapshot,
@@ -30,7 +29,6 @@ from ..models import (
     MultiplexPairEdge,
     MultiplexRoleSignature,
     Participant,
-    PersonProfileSettings,
     PortraitTrial,
     SnapshotMessageReactor,
     SnapshotMessageRevision,
@@ -51,6 +49,7 @@ from ..tone.stance import (
     pair_signs,
 )
 from ..tone.voice import owner_readings
+from ._common import canonical_map, profile_off_ids
 
 SEAM_VERSION = "tone-to-profiles@0.3.0"
 LAYER_REPLY = "reply"
@@ -122,8 +121,7 @@ def require_participant(session: Session, corpus_id: str, participant_id: str) -
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    return {pid: min(members) for pid, members in clusters.items()}
+    return canonical_map(session, corpus_id)
 
 
 def _canon(mapping: dict[str, str], participant_id: str | None) -> str | None:
@@ -152,13 +150,7 @@ def _raw_members(
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
-    rows = session.execute(
-        select(PersonProfileSettings.participant_id).where(
-            PersonProfileSettings.corpus_id == corpus_id,
-            PersonProfileSettings.profile_off.is_(True),
-        )
-    ).all()
-    return {row[0] for row in rows}
+    return profile_off_ids(session, corpus_id)
 
 
 def _reserved_ids(session: Session, corpus_id: str, snapshot_id: str) -> set[str]:

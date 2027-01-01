@@ -38,6 +38,7 @@ from ..models import (
 from ..person_rules.days import day_floor
 from ..shared_rules.morphology import get_morph_analyzer
 from ..shared_rules.own_words import own_text
+from ._common import canonical_map
 from .gate import KIND_QUESTION, KIND_REPLY
 from .message_facts import own_words_of
 from .scan import ArchiveScan, ScanRow, ScanScopeError, as_utc, scan_snapshot
@@ -98,8 +99,7 @@ def _reserved(session: Session, corpus_id: str, snapshot_id: str, participant_id
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    return {pid: min(members) for pid, members in clusters.items()}
+    return canonical_map(session, corpus_id)
 
 
 def _canon(mapping: dict[str, str], participant_id: str | None) -> str | None:
@@ -393,10 +393,11 @@ def _kitagawa_path(
         return None
     try:
         result, _warnings = compute_comparison_result(before, after)
-    except Exception:
+    except Exception as exc:
         return {
-            "unavailable": True,
+            "available": False,
             "reason": "kitagawa_failed",
+            "error_type": type(exc).__name__,
         }
     return result
 
@@ -770,8 +771,16 @@ def compute_f5_profile(
         "trajectory": trajectory,
         "kitagawa": kitagawa,
         "manski": None
-        if kitagawa is None
-        or (isinstance(kitagawa, dict) and kitagawa.get("reason") == "kitagawa_failed")
+        if (
+            not kitagawa
+            or (
+                isinstance(kitagawa, dict)
+                and (
+                    kitagawa.get("available") is False
+                    or kitagawa.get("reason") == "kitagawa_failed"
+                )
+            )
+        )
         else {
             "lower": _fraction_number(
                 (kitagawa.get("missingness_bounds") or {}).get("diff_lower")

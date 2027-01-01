@@ -331,12 +331,13 @@ def _maybe_llm_codes(
     coding: SnapshotCoding,
     base_url: str | None,
     client: Any | None = None,
-) -> str | None:
+) -> tuple[str | None, list[dict[str, Any]]]:
+    llm_pass_failures: list[dict[str, Any]] = []
     if not settings["llm_act_coding_on"]:
-        return None
+        return None, llm_pass_failures
     adapter = _llm_client(base_url, client)
     if adapter is None:
-        return None
+        return None, llm_pass_failures
     session.execute(
         delete(PsychLlmActCode).where(
             PsychLlmActCode.corpus_id == corpus_id, PsychLlmActCode.run_id == run_id
@@ -377,8 +378,14 @@ def _maybe_llm_codes(
                     policy,
                 )
                 codes = _parse_llm_codes(getattr(result, "value", result))
-            except Exception:
+            except Exception as exc:
                 codes = []
+                llm_pass_failures.append(
+                    {
+                        "pass_index": pass_index,
+                        "error_type": type(exc).__name__,
+                    }
+                )
             pass_rows.append(codes)
             seen_keys: set[tuple[str, int, int, str]] = set()
             for code in codes:
@@ -418,8 +425,8 @@ def _maybe_llm_codes(
         _majority_or_abstain(pass_rows)
     session.flush()
     if written == 0:
-        return None
-    return model_id
+        return None, llm_pass_failures
+    return model_id, llm_pass_failures
 
 
 def run_psych_profile(
@@ -581,7 +588,7 @@ def run_psych_profile(
             lenses=lenses,
             lore=lore,
         )
-        model_id = _maybe_llm_codes(
+        model_id, llm_pass_failures = _maybe_llm_codes(
             session,
             corpus_id=corpus_id,
             snapshot_id=snapshot_id,
@@ -607,6 +614,7 @@ def run_psych_profile(
             "lore": len(lore),
             "humour_gate": humour_gate,
             "llm_act_coding_on": settings["llm_act_coding_on"],
+            "llm_pass_failures": llm_pass_failures,
         }
         session.flush()
         return _run_payload(run)

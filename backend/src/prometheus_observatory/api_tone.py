@@ -646,6 +646,54 @@ def census_shares(
     )
 
 
+def _latest_corpus_snapshot(session: Session, corpus_id: str) -> CorpusSnapshot | None:
+    return session.scalar(
+        select(CorpusSnapshot)
+        .where(CorpusSnapshot.corpus_id == corpus_id)
+        .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+    )
+
+
+def _snapshots_conversation_external_ids(
+    session: Session, corpus_id: str, snapshot_ids: list[str]
+) -> set[str]:
+    if not snapshot_ids:
+        return set()
+    rows = session.scalars(
+        select(Conversation.external_id)
+        .join(Message, Message.conversation_id == Conversation.id)
+        .join(
+            SnapshotMessageRevision,
+            SnapshotMessageRevision.message_id == Message.id,
+        )
+        .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .where(
+            SnapshotMessageRevision.snapshot_id.in_(snapshot_ids),
+            CorpusSnapshot.corpus_id == corpus_id,
+            Conversation.corpus_id == corpus_id,
+            MessageRevision.message_id == Message.id,
+        )
+        .distinct()
+    )
+    return {str(item) for item in rows}
+
+
+def _old_corpus_carry_snapshot_ids(session: Session, old_corpus_id: str) -> list[str]:
+    snapshot_ids = [
+        str(item)
+        for item in session.scalars(
+            select(AnnotationSet.snapshot_id)
+            .where(AnnotationSet.corpus_id == old_corpus_id)
+            .distinct()
+        )
+    ]
+    if snapshot_ids:
+        return snapshot_ids
+    latest = _latest_corpus_snapshot(session, old_corpus_id)
+    return [] if latest is None else [latest.id]
+
+
 @router.post("/corpora/{corpus_id}/tone/census/carry")
 def census_carry(
     corpus_id: str,
@@ -656,6 +704,18 @@ def census_carry(
     _refuse_person_ranking(request)
     _require_snapshot(session, corpus_id, payload.snapshot_id)
     _require_corpus(session, payload.old_corpus_id)
+    if payload.old_corpus_id != corpus_id and not payload.confirm_cross_corpus:
+        raise HTTPException(422, "carry_confirmation_required")
+    old_chats = _snapshots_conversation_external_ids(
+        session,
+        payload.old_corpus_id,
+        _old_corpus_carry_snapshot_ids(session, payload.old_corpus_id),
+    )
+    new_chats = _snapshots_conversation_external_ids(
+        session, corpus_id, [payload.snapshot_id]
+    )
+    if not (old_chats & new_chats):
+        raise HTTPException(409, "archive_mismatch")
     try:
         result = carry_readings(
             session,

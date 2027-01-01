@@ -12,12 +12,12 @@ import igraph as ig
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..models import (
     ProfileCommunityAttribute,
     new_id,
 )
 from ..shared_rules.own_words import activity_day, quietest_hour
+from ._common import canonical_map
 from .scan import scan_snapshot
 
 BURT_MIN_NEIGHBOURS = 3
@@ -50,8 +50,7 @@ def _as_utc(moment: datetime) -> datetime:
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    return {pid: min(members) for pid, members in clusters.items()}
+    return canonical_map(session, corpus_id)
 
 
 def _canon(mapping: dict[str, str], participant_id: str) -> str:

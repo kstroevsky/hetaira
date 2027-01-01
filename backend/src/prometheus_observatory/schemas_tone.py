@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 
 class ToneModel(BaseModel):
@@ -49,6 +49,7 @@ class ToneCensusSetRequest(ToneModel):
 class ToneCensusCarryRequest(ToneModel):
     snapshot_id: str = Field(min_length=1, max_length=36)
     old_corpus_id: str = Field(min_length=1, max_length=36)
+    confirm_cross_corpus: StrictBool = False
 
 
 class ToneDictionaryWrite(ToneModel):

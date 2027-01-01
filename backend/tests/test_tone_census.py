@@ -254,6 +254,7 @@ def test_census_carry_http_pins_posted_snapshot_id(db_session: Session) -> None:
             annotations=[],
         )
     new = build_tone_archive(db_session, name="Новый HTTP пин", chat_id="chat-carry-http-pin")
+    assert old.conversation.external_id == new.conversation.external_id
     later = CorpusSnapshot(
         corpus_id=new.corpus.id,
         source_hash="e" * 64,
@@ -270,7 +271,11 @@ def test_census_carry_http_pins_posted_snapshot_id(db_session: Session) -> None:
     client = TestClient(app, raise_server_exceptions=False)
     carried = client.post(
         f"/api/corpora/{new.corpus.id}/tone/census/carry",
-        json={"snapshot_id": new.snapshot.id, "old_corpus_id": old.corpus.id},
+        json={
+            "snapshot_id": new.snapshot.id,
+            "old_corpus_id": old.corpus.id,
+            "confirm_cross_corpus": True,
+        },
     )
     assert carried.status_code == 200, carried.text
     body = carried.json()

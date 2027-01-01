@@ -10,13 +10,22 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
+from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
 from prometheus_observatory.api_tone import router
 from prometheus_observatory.codebooks import register_codebooks
 from prometheus_observatory.database import get_session
-from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
+from prometheus_observatory.models import (
+    AnnotationSet,
+    AnnotationUnit,
+    CorpusSnapshot,
+    ExcludedPerson,
+    ParticipantIdentity,
+    new_id,
+)
 from prometheus_observatory.models_profiles import PersonProfileSettings, PortraitTrial
 from prometheus_observatory.models_tone import SnapshotVoiceFact
 from prometheus_observatory.tone import phrases as tone_phrases
+from prometheus_observatory.tone.facts import build_tone_facts
 from prometheus_observatory.tone.signs import put_gloss
 
 
@@ -134,13 +143,6 @@ def test_census_set_shares_and_carry(db_session: Session) -> None:
     )
     assert shares.status_code == 200, shares.text
     assert shares.json()["share"]["classify_and_count_used"] is False
-    other = build_tone_archive(db_session, name="Новый", chat_id="chat-carry-http")
-    carried = client.post(
-        f"/api/corpora/{other.corpus.id}/tone/census/carry",
-        json={"snapshot_id": other.snapshot.id, "old_corpus_id": archive.corpus.id},
-    )
-    assert carried.status_code == 200, carried.text
-    assert "carried_count" in carried.json()
     listed = client.get(f"/api/corpora/{archive.corpus.id}/tone/census/sets")
     assert listed.status_code == 200, listed.text
     body = listed.json()
@@ -160,11 +162,186 @@ def test_census_set_shares_and_carry(db_session: Session) -> None:
     assert scoped.json()["latest_set_id"] == set_id
     missing = client.get("/api/corpora/missing-corpus/tone/census/sets")
     assert missing.status_code == 404
+    other = build_tone_archive(db_session, name="Новый", chat_id="chat-carry-http")
     foreign = client.get(
         f"/api/corpora/{other.corpus.id}/tone/census/sets",
         params={"snapshot_id": archive.snapshot.id},
     )
     assert foreign.status_code == 404
+
+
+def _seed_census_judgments(session: Session, archive) -> int:
+    register_codebooks(session)
+    build_tone_facts(session, archive.corpus.id, archive.snapshot.id)
+    session.commit()
+    service = AnnotationWorkbenchService(session)
+    created = service.create_set(
+        corpus_id=archive.corpus.id,
+        snapshot_id=archive.snapshot.id,
+        name="carry-http-source",
+        target_size=2,
+        codebook_key="tone-ru",
+        codebook_version="0.2.0",
+        seed="carry-http-seed",
+        required_tasks=["tone_key"],
+        judgment_protocol="single_reader_census_v1",
+    )
+    units = list(
+        session.scalars(
+            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == created.id)
+        )
+    )
+    for unit in units:
+        service.submit_task_judgment(
+            unit.id,
+            "tone_key",
+            "FINAL",
+            status="ABSENT",
+            annotator="owner-reader",
+            annotations=[],
+        )
+    session.commit()
+    return len(units)
+
+
+def test_census_carry_requires_cross_corpus_confirmation(db_session: Session) -> None:
+    archive, client = _ready(db_session)
+    _seed_census_judgments(db_session, archive)
+    other = build_tone_archive(db_session, name="Новый", chat_id="chat-carry-http")
+    refused = client.post(
+        f"/api/corpora/{other.corpus.id}/tone/census/carry",
+        json={"snapshot_id": other.snapshot.id, "old_corpus_id": archive.corpus.id},
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == "carry_confirmation_required"
+    copied = list(
+        db_session.scalars(select(AnnotationSet).where(AnnotationSet.corpus_id == other.corpus.id))
+    )
+    assert copied == []
+
+
+def test_census_carry_rejects_disjoint_chat_ids(db_session: Session) -> None:
+    archive, client = _ready(db_session)
+    _seed_census_judgments(db_session, archive)
+    other = build_tone_archive(db_session, name="Чужой чат", chat_id="chat-carry-mismatch")
+    refused = client.post(
+        f"/api/corpora/{other.corpus.id}/tone/census/carry",
+        json={
+            "snapshot_id": other.snapshot.id,
+            "old_corpus_id": archive.corpus.id,
+            "confirm_cross_corpus": True,
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "archive_mismatch"
+    copied = list(
+        db_session.scalars(select(AnnotationSet).where(AnnotationSet.corpus_id == other.corpus.id))
+    )
+    assert copied == []
+
+
+def test_census_carry_uses_old_annotation_set_snapshots_not_later_empty(
+    db_session: Session,
+) -> None:
+    archive, client = _ready(db_session)
+    unit_count = _seed_census_judgments(db_session, archive)
+    later_empty = CorpusSnapshot(
+        corpus_id=archive.corpus.id,
+        source_hash="c" * 64,
+        manifest_hash="d" * 64,
+        message_count=0,
+        label="later-empty",
+        created_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    db_session.add(later_empty)
+    db_session.commit()
+    latest = db_session.scalar(
+        select(CorpusSnapshot)
+        .where(CorpusSnapshot.corpus_id == archive.corpus.id)
+        .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+    )
+    assert latest is not None
+    assert latest.id == later_empty.id
+    reimport = build_tone_archive(
+        db_session, name="Реимпорт после пустого снимка", chat_id=archive.conversation.external_id
+    )
+    carried = client.post(
+        f"/api/corpora/{reimport.corpus.id}/tone/census/carry",
+        json={
+            "snapshot_id": reimport.snapshot.id,
+            "old_corpus_id": archive.corpus.id,
+            "confirm_cross_corpus": True,
+        },
+    )
+    assert carried.status_code == 200, carried.text
+    body = carried.json()
+    assert body["carried_count"] == unit_count
+    assert body["gap_count"] == 0
+
+
+def test_census_carry_rejects_coerced_cross_corpus_confirmation(
+    db_session: Session,
+) -> None:
+    archive, client = _ready(db_session)
+    _seed_census_judgments(db_session, archive)
+    other = build_tone_archive(db_session, name="Новый", chat_id=archive.conversation.external_id)
+    for coerced in ("true", 1):
+        refused = client.post(
+            f"/api/corpora/{other.corpus.id}/tone/census/carry",
+            json={
+                "snapshot_id": other.snapshot.id,
+                "old_corpus_id": archive.corpus.id,
+                "confirm_cross_corpus": coerced,
+            },
+        )
+        assert refused.status_code == 422, refused.text
+        copied = list(
+            db_session.scalars(
+                select(AnnotationSet).where(AnnotationSet.corpus_id == other.corpus.id)
+            )
+        )
+        assert copied == []
+
+
+def test_census_carry_reimport_copies_matching_hash_and_gaps_changed_text(
+    db_session: Session,
+) -> None:
+    archive, client = _ready(db_session)
+    unit_count = _seed_census_judgments(db_session, archive)
+    reimport = build_tone_archive(
+        db_session, name="Реимпорт", chat_id=archive.conversation.external_id
+    )
+    carried = client.post(
+        f"/api/corpora/{reimport.corpus.id}/tone/census/carry",
+        json={
+            "snapshot_id": reimport.snapshot.id,
+            "old_corpus_id": archive.corpus.id,
+            "confirm_cross_corpus": True,
+        },
+    )
+    assert carried.status_code == 200, carried.text
+    body = carried.json()
+    assert body["carried_count"] == unit_count
+    assert body["gap_count"] == 0
+    changed = build_tone_archive(
+        db_session,
+        name="Изменённый текст",
+        chat_id=archive.conversation.external_id,
+        rows=[{"sender": "Аня", "text": "Другой текст.", "external_id": "1"}],
+    )
+    gapped = client.post(
+        f"/api/corpora/{changed.corpus.id}/tone/census/carry",
+        json={
+            "snapshot_id": changed.snapshot.id,
+            "old_corpus_id": archive.corpus.id,
+            "confirm_cross_corpus": True,
+        },
+    )
+    assert gapped.status_code == 200, gapped.text
+    gap_body = gapped.json()
+    assert gap_body["gap_count"] >= 1
+    assert gap_body["gap_message_ids"]
+    assert gap_body["carried_count"] == 0
 
 
 def test_dictionary_and_reaction_gloss_append_only(db_session: Session) -> None:

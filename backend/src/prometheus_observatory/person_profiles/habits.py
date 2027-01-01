@@ -10,10 +10,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..investigations import StratumInput, compute_comparison_result
 from ..models import CorpusVisibilityPolicy, Message, Participant, PersonMessageFact
 from ..shared_rules.own_words import activity_day
+from ._common import canonical_map, join_facts, profile_off_ids
 from .gate import (
     KIND_QUESTION,
     KIND_STARTED_TALK,
@@ -107,24 +107,11 @@ def hours_visible_for(session: Session, corpus_id: str) -> bool:
 
 
 def _canonical_map(session: Session, corpus_id: str) -> dict[str, str]:
-    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
-    mapping: dict[str, str] = {}
-    for participant_id, accounts in clusters.items():
-        canonical = min(accounts)
-        mapping[participant_id] = canonical
-    return mapping
+    return canonical_map(session, corpus_id)
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
-    from ..models import PersonProfileSettings
-
-    rows = session.execute(
-        select(PersonProfileSettings.participant_id).where(
-            PersonProfileSettings.corpus_id == corpus_id,
-            PersonProfileSettings.profile_off.is_(True),
-        )
-    ).all()
-    return {row[0] for row in rows}
+    return profile_off_ids(session, corpus_id)
 
 
 def _month_key(moment: datetime) -> str:
@@ -157,23 +144,7 @@ def _weeks_inclusive(start: tuple[int, int], end: tuple[int, int]) -> list[tuple
 def _join_facts(
     session: Session, scan: ArchiveScan
 ) -> list[tuple[PersonMessageFact, ScanRow]]:
-    facts = {
-        fact.message_id: fact
-        for fact in session.execute(
-            select(PersonMessageFact).where(
-                PersonMessageFact.corpus_id == scan.corpus_id,
-                PersonMessageFact.snapshot_id == scan.snapshot_id,
-            )
-        ).scalars()
-    }
-    joined: list[tuple[PersonMessageFact, ScanRow]] = []
-    for row in scan.rows:
-        fact = facts.get(row.message_id)
-        if fact is None:
-            continue
-        joined.append((fact, row))
-    joined.sort(key=lambda item: (item[1].sent_at, item[1].message_id))
-    return joined
+    return join_facts(session, scan.corpus_id, scan.snapshot_id, scan)
 
 
 def _turns(rows: list[ScanRow]) -> list[list[ScanRow]]:
@@ -443,9 +414,19 @@ def _period_halves(days: dict[int, PersonDay]) -> tuple[list[PersonDay], list[Pe
     return ordered[:mid], ordered[mid:]
 
 
-def _kitagawa_asks(early: list[PersonDay], late: list[PersonDay]) -> dict[str, Any] | None:
+def _kitagawa_asks(
+    early: list[PersonDay],
+    late: list[PersonDay],
+    *,
+    unresolved_sender_rows: int = 0,
+) -> dict[str, Any] | None:
     if not early or not late:
         return None
+
+    missingness = {
+        "missingness_policy": "complete_case_questions_only",
+        "unresolved_sender_rows": int(unresolved_sender_rows),
+    }
 
     def strata(buckets: list[PersonDay]) -> list[StratumInput]:
         questions = sum(item.questions for item in buckets)
@@ -463,9 +444,16 @@ def _kitagawa_asks(early: list[PersonDay], late: list[PersonDay]) -> dict[str, A
 
     try:
         result, _warnings = compute_comparison_result(strata(early), strata(late))
-    except Exception:
-        return None
-    return result
+    except Exception as exc:
+        return {
+            "available": False,
+            "reason": "kitagawa_failed",
+            "error_type": type(exc).__name__,
+            **missingness,
+        }
+    annotated = dict(result)
+    annotated.update(missingness)
+    return annotated
 
 
 def _hour_payload(person: PersonBundle) -> dict[str, Any]:
@@ -527,6 +515,7 @@ def compute_habit_rows(
 
     person_values: dict[str, dict[str, float]] = defaultdict(dict)
     series_by_measure: dict[str, dict[str, list[DayPair]]] = defaultdict(dict)
+    unresolved_sender_rows = sum(1 for row in scan.rows if row.sender_id is None)
 
     def add_measure(
         person: PersonBundle,
@@ -748,8 +737,14 @@ def compute_habit_rows(
         )
 
         early, late = _period_halves(person.days)
-        trend = _kitagawa_asks(early, late)
+        trend = _kitagawa_asks(
+            early, late, unresolved_sender_rows=unresolved_sender_rows
+        )
         if trend is not None:
+            kitagawa_failed = (
+                trend.get("available") is False
+                or trend.get("reason") == "kitagawa_failed"
+            )
             findings.append(
                 {
                     "corpus_id": scan.corpus_id,
@@ -761,9 +756,19 @@ def compute_habit_rows(
                     "subject_key": "asks_halves",
                     "payload": {
                         "kitagawa": trend,
-                        "note": "within-stratum rate change separated from composition",
+                        "note": (
+                            "kitagawa_failed: period comparison unavailable"
+                            if kitagawa_failed
+                            else "within-stratum rate change separated from composition"
+                        ),
                     },
-                    "state": "shown" if len(person.days) >= P7_MIN_DAYS else "little_data",
+                    "state": (
+                        "unavailable"
+                        if kitagawa_failed
+                        else (
+                            "shown" if len(person.days) >= P7_MIN_DAYS else "little_data"
+                        )
+                    ),
                     "evidence": [],
                     "counter": [],
                 }

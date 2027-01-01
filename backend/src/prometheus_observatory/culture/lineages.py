@@ -159,11 +159,14 @@ def culture_lemma(surface: str, lemma: str | None) -> str:
     return parsed
 
 
-def map_own_span_to_body(body: str, own: str, start: int, end: int) -> tuple[int, int]:
+def map_own_span_to_body(
+    body: str, own: str, start: int, end: int
+) -> tuple[int, int] | None:
+    """Map an own-text codepoint span onto ``body``. ``None`` means unmapped."""
     body_nfc = nfc(body or "")
     own_nfc = nfc(own or "")
     if start < 0 or end < start or end > len(own_nfc):
-        return start, end
+        return None
     found = body_nfc.find(own_nfc)
     if found >= 0:
         return found + start, found + end
@@ -172,7 +175,7 @@ def map_own_span_to_body(body: str, own: str, start: int, end: int) -> tuple[int
         found = body_nfc.find(piece)
         if found >= 0:
             return found, found + len(piece)
-    return start, end
+    return None
 
 
 def _mask_equal(text: str, start: int, end: int) -> str:
