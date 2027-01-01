@@ -53,9 +53,12 @@ def _isolated_rows(
     statement = (
         select(
             Message.id,
+            Message.conversation_id,
+            Message.external_id,
             Message.sender_id,
             Message.sent_at,
             Message.reply_to_external_id,
+            Message.source_tombstone,
             MessageRevision.text,
             SnapshotToneFact.talk_id,
             SnapshotToneFact.activity_day,
@@ -89,9 +92,12 @@ def _isolated_rows(
     for item in session.execute(statement):
         (
             message_id,
+            conversation_id,
+            external_id,
             sender_id,
             sent_at,
             reply_to,
+            source_tombstone,
             text,
             talk_id,
             activity_day,
@@ -106,8 +112,12 @@ def _isolated_rows(
         rows.append(
             {
                 "message_id": message_id,
+                "conversation_id": conversation_id,
+                "external_id": external_id,
                 "sender_id": sender_id,
                 "sent_at": _as_utc(sent_at),
+                "reply_to_external_id": reply_to,
+                "source_tombstone": bool(source_tombstone),
                 "is_reply": bool(reply_to),
                 "text": text or "",
                 "talk_id": talk_id,
@@ -120,8 +130,19 @@ def _isolated_rows(
                 "length_group": _length_group(text or ""),
                 "part_of_day": _part_of_day(sent_at),
                 "talk_before": before,
+                "parent_unresolved": False,
             }
         )
+    present = {
+        (row["conversation_id"], row["external_id"]): row for row in rows
+    }
+    for row in rows:
+        parent_ext = row["reply_to_external_id"]
+        if not parent_ext:
+            continue
+        parent = present.get((row["conversation_id"], parent_ext))
+        if parent is None or parent["source_tombstone"]:
+            row["parent_unresolved"] = True
     return rows
 
 
@@ -321,6 +342,7 @@ def after_act_outcomes(
     for act in acts:
         form_counts[act["after_class"]] += 1
         missing = act["next_turn_missing"] or act["after_class"] == AFTER_NONE
+        parent_unresolved = bool(act.get("parent_unresolved"))
         if missing:
             unanswered += 1
         else:
@@ -329,13 +351,15 @@ def after_act_outcomes(
             else:
                 unanswered += 1
         # Estimand 1: missing next turn is the form outcome «никто не ответил».
+        # A deleted/missing parent is not silence and does not rewrite the form.
         descriptive = {
             "after_class": AFTER_NONE if missing else act["after_class"],
             "answered_within_60": False if missing else _answered_within_60(act),
             "form_outcome": True,
+            "parent_unresolved": parent_unresolved,
         }
-        # Estimand 2: missing next turn is unresolved, never a negative tone label.
-        if missing:
+        # Estimand 2: missing next turn or a deleted/missing parent is unresolved.
+        if missing or parent_unresolved:
             uptake_unresolved += 1
             talk_again_unresolved += 1
             uptake_state = "unresolved"
@@ -373,6 +397,7 @@ def after_act_outcomes(
                     "uptake": uptake_state,
                     "talk_again": talk_state,
                     "missing_next_is_unresolved": missing,
+                    "parent_unresolved": parent_unresolved,
                 },
                 "matched_control_ids": [item["message_id"] for item in controls],
             }

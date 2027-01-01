@@ -65,6 +65,7 @@ from .reasoning_graph import ReasoningGraphService
 from .recovery_bindings import validated_engine_recovery_binding
 from .segmentation import SnapshotSegmentationService
 from .selectors import select_analytical_artifact
+from .shared_rules import native_accel
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "network-sequence-dynamics@0.14.0"
@@ -206,24 +207,10 @@ def hawkes_exponential_loglik_and_intensity(
         raise ValueError("timestamps must be finite")
     if np.any(np.diff(times) < 0):
         raise ValueError("timestamps must be sorted in non-decreasing order")
-    intensity = np.empty(times.size, dtype=float)
-    recursive_sum = 0.0
-    intensity[0] = mu
-    for index in range(1, times.size):
-        recursive_sum = math.exp(-beta * (times[index] - times[index - 1])) * (
-            1.0 + recursive_sum
-        )
-        intensity[index] = mu + alpha * recursive_sum
+    intensity, log_likelihood = _hawkes_intensity_and_loglik(times, mu, alpha, beta)
     if (not np.all(np.isfinite(intensity))) or np.any(intensity <= 0):
         raise ValueError("hawkes intensity must be finite and positive")
-    horizon = float(times[-1])
-    if not math.isfinite(horizon):
-        raise ValueError("horizon must be finite")
-    compensator = mu * horizon + (alpha / beta) * float(
-        np.sum(1.0 - np.exp(-beta * (horizon - times)))
-    )
-    log_likelihood = float(np.sum(np.log(intensity)) - compensator)
-    if not math.isfinite(compensator) or not math.isfinite(log_likelihood):
+    if not math.isfinite(log_likelihood):
         raise ValueError("hawkes log-likelihood must be finite")
     return {
         "status": "available",
@@ -236,6 +223,73 @@ def hawkes_exponential_loglik_and_intensity(
         "intensity": intensity.tolist(),
         "registered_moment_baseline_path": False,
     }
+
+
+def _python_hawkes_intensity_and_loglik(
+    times: np.ndarray,
+    mu: float,
+    alpha: float,
+    beta: float,
+) -> tuple[np.ndarray, float]:
+    intensity = np.empty(times.size, dtype=float)
+    recursive_sum = 0.0
+    intensity[0] = mu
+    for index in range(1, times.size):
+        recursive_sum = math.exp(-beta * (times[index] - times[index - 1])) * (
+            1.0 + recursive_sum
+        )
+        intensity[index] = mu + alpha * recursive_sum
+    horizon = float(times[-1])
+    if not math.isfinite(horizon):
+        raise ValueError("horizon must be finite")
+    compensator = mu * horizon + (alpha / beta) * float(
+        np.sum(1.0 - np.exp(-beta * (horizon - times)))
+    )
+    log_likelihood = float(np.sum(np.log(intensity)) - compensator)
+    if not math.isfinite(compensator):
+        raise ValueError("hawkes log-likelihood must be finite")
+    return intensity, log_likelihood
+
+
+def _hawkes_intensity_and_loglik(
+    times: np.ndarray,
+    mu: float,
+    alpha: float,
+    beta: float,
+) -> tuple[np.ndarray, float]:
+    """Prefer the native Hawkes kernel; keep the production Python path otherwise."""
+    horizon = float(times[-1])
+    if (
+        native_accel.native_available()
+        and times.size
+        and float(times[0]) >= 0.0
+        and math.isfinite(horizon)
+        and horizon >= 0.0
+    ):
+        try:
+            log_likelihood, intensity = native_accel.hawkes_exp_loglik(
+                times, mu, alpha, beta, horizon
+            )
+            return intensity, float(log_likelihood)
+        except (native_accel.NativeAccelError, ValueError):
+            pass
+    return _python_hawkes_intensity_and_loglik(times, mu, alpha, beta)
+
+
+def _native_transitive_triads(edge_set: set[tuple[str, str]]) -> int | None:
+    if not native_accel.native_available():
+        return None
+    nodes = sorted({node for edge in edge_set for node in edge})
+    index = {node: position for position, node in enumerate(nodes)}
+    try:
+        indptr, indices = native_accel.edges_to_csr(
+            len(nodes),
+            [(index[left], index[right]) for left, right in sorted(edge_set)],
+        )
+        transitive, _cyclic = native_accel.directed_triads_csr(indptr, indices, len(nodes))
+    except (native_accel.NativeAccelError, ValueError):
+        return None
+    return int(transitive)
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
@@ -1493,8 +1547,15 @@ class NetworkSequenceService:
             outgoing: dict[str, set[str]] = defaultdict(set)
             for left, right in edge_set:
                 outgoing[left].add(right)
+            python_transitive = 0
             for left, right in edge_set:
-                transitive += len(outgoing[left] & outgoing[right])
+                python_transitive += len(outgoing[left] & outgoing[right])
+            native_transitive = _native_transitive_triads(edge_set)
+            transitive += (
+                native_transitive
+                if native_transitive is not None and native_transitive == python_transitive
+                else python_transitive
+            )
         return {"reciprocal_dyads": reciprocal, "transitive_triads": transitive}
 
     def _motifs(

@@ -143,6 +143,11 @@ def day_permutation_p(
 
     Draw streams stay on ``_draw_rng(seed, draw)``. The 600→20,000 loop is
     evaluated in NumPy while keeping exact ``(1+S)/(1+n)`` continuity correction.
+
+    ``native_accel.if_then_perm_exceed`` scores a weighted-mean |diff| test.
+    This production null is a day-label t-statistic with mixed-day swaps and
+    ``N(0, s_e)`` noise, so the native kernel is not used: substituting it
+    would change null calibration.
     """
     days = sorted(set(in_rates) | set(out_rates))
     if not days:

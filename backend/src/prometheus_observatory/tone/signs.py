@@ -105,12 +105,95 @@ class SignUseRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class SignSnapshotAggregates:
+    first_message_rows_by_person: dict[str, tuple[SignUseRecord, ...]]
+    sign_uses_by_sign_person: dict[str, dict[str, tuple[SignUseRecord, ...]]]
+    person_order: tuple[str, ...]
+    chat_all_counts: dict[str, int]
+    chat_sign_counts: dict[str, dict[str, int]]
+    person_sign_after: dict[str, dict[str, dict[str, int]]]
+    grouped_by_person: dict[str, dict[tuple[str, str], tuple[SignUseRecord, ...]]]
+    person_rows: dict[str, tuple[SignUseRecord, ...]]
+
+
+@dataclass(frozen=True, slots=True)
 class SignSnapshotIndex:
     corpus_id: str
     snapshot_id: str
     rows: tuple[SignUseRecord, ...]
     participant_ids: frozenset[str]
     hidden_ids: frozenset[str]
+    aggregates: SignSnapshotAggregates | None = None
+
+
+SIGN_ROW_SCAN_PASSES = 0
+
+
+def _build_sign_aggregates(rows: tuple[SignUseRecord, ...]) -> SignSnapshotAggregates:
+    global SIGN_ROW_SCAN_PASSES
+    SIGN_ROW_SCAN_PASSES += 1
+    first_message_rows_by_person: dict[str, list[SignUseRecord]] = defaultdict(list)
+    seen_person_messages: dict[str, set[str]] = defaultdict(set)
+    sign_uses_by_sign_person: dict[str, dict[str, list[SignUseRecord]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    person_order: list[str] = []
+    seen_people: set[str] = set()
+    chat_all_counts: dict[str, int] = defaultdict(int)
+    chat_sign_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    seen_chat: set[str] = set()
+    person_sign_after: dict[str, dict[str, dict[str, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+    grouped_by_person: dict[str, dict[tuple[str, str], list[SignUseRecord]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    person_rows: dict[str, list[SignUseRecord]] = defaultdict(list)
+    for row in rows:
+        sender_id = row.sender_id
+        if sender_id is None:
+            continue
+        if sender_id not in seen_people:
+            seen_people.add(sender_id)
+            person_order.append(sender_id)
+        if row.message_id not in seen_person_messages[sender_id]:
+            first_message_rows_by_person[sender_id].append(row)
+            seen_person_messages[sender_id].add(row.message_id)
+        sign_uses_by_sign_person[row.sign_key][sender_id].append(row)
+        if row.message_id not in seen_chat:
+            chat_all_counts[row.after_class] += 1
+            seen_chat.add(row.message_id)
+        chat_sign_counts[row.sign_key][row.after_class] += 1
+        person_sign_after[row.sign_key][sender_id][row.after_class] += 1
+        grouped_by_person[sender_id][(row.sign_key, row.sign_kind)].append(row)
+        person_rows[sender_id].append(row)
+    return SignSnapshotAggregates(
+        first_message_rows_by_person={
+            person: tuple(items) for person, items in first_message_rows_by_person.items()
+        },
+        sign_uses_by_sign_person={
+            sign: {person: tuple(items) for person, items in people.items()}
+            for sign, people in sign_uses_by_sign_person.items()
+        },
+        person_order=tuple(person_order),
+        chat_all_counts=dict(chat_all_counts),
+        chat_sign_counts={sign: dict(counts) for sign, counts in chat_sign_counts.items()},
+        person_sign_after={
+            sign: {person: dict(counts) for person, counts in people.items()}
+            for sign, people in person_sign_after.items()
+        },
+        grouped_by_person={
+            person: {key: tuple(items) for key, items in groups.items()}
+            for person, groups in grouped_by_person.items()
+        },
+        person_rows={person: tuple(items) for person, items in person_rows.items()},
+    )
+
+
+def _aggregates_for(index: SignSnapshotIndex) -> SignSnapshotAggregates:
+    if index.aggregates is not None:
+        return index.aggregates
+    return _build_sign_aggregates(index.rows)
 
 
 def _profile_off_ids(session: Session, corpus_id: str) -> frozenset[str]:
@@ -209,6 +292,7 @@ def build_sign_snapshot_index(
         rows=rows,
         participant_ids=participant_ids,
         hidden_ids=hidden_ids,
+        aggregates=_build_sign_aggregates(rows),
     )
 
 
@@ -269,25 +353,20 @@ def expected_share_e(
     """FORM-04 expected share ``e``. ``chat_share`` on the seam is this value."""
     bound = _bound_sign_index(session, corpus_id, snapshot_id, index)
     keys = list(OUTCOME_KEYS)
-    others_sign: dict[str, list[SignUseRecord]] = defaultdict(list)
-    others_all: dict[str, list[SignUseRecord]] = defaultdict(list)
-    person_all: list[SignUseRecord] = []
-    seen_person_messages: set[str] = set()
-    seen_other_messages: dict[str, set[str]] = defaultdict(set)
-    for row in bound.rows:
-        sender_id = row.sender_id
-        if sender_id is None:
-            continue
+    aggregates = _aggregates_for(bound)
+    others_sign: dict[str, list[SignUseRecord]] = {}
+    others_all: dict[str, list[SignUseRecord]] = {}
+    person_all = list(aggregates.first_message_rows_by_person.get(participant_id, ()))
+    sign_people = aggregates.sign_uses_by_sign_person.get(sign_key, {})
+    for sender_id in aggregates.person_order:
         if sender_id == participant_id:
-            if row.message_id not in seen_person_messages:
-                person_all.append(row)
-                seen_person_messages.add(row.message_id)
             continue
-        if row.message_id not in seen_other_messages[sender_id]:
-            others_all[sender_id].append(row)
-            seen_other_messages[sender_id].add(row.message_id)
-        if row.sign_key == sign_key:
-            others_sign[sender_id].append(row)
+        others_all[sender_id] = list(
+            aggregates.first_message_rows_by_person.get(sender_id, ())
+        )
+        uses = sign_people.get(sender_id)
+        if uses:
+            others_sign[sender_id] = list(uses)
 
     def capped_share(groups: dict[str, list[SignUseRecord]], cap: int) -> dict[str, float]:
         pooled: dict[str, float] = defaultdict(float)
@@ -314,23 +393,13 @@ def expected_share_e(
     total = sum(raw.values())
     if total > 0:
         return {key: raw[key] / total for key in keys}
-    chat_sign: dict[str, int] = defaultdict(int)
-    chat_all: dict[str, int] = defaultdict(int)
-    seen_chat: set[str] = set()
-    for row in bound.rows:
-        sender_id = row.sender_id
-        if sender_id is None:
-            continue
-        if row.message_id not in seen_chat:
-            chat_all[row.after_class] += 1
-            seen_chat.add(row.message_id)
-        if row.sign_key == sign_key:
-            chat_sign[row.after_class] += 1
+    chat_sign = dict(aggregates.chat_sign_counts.get(sign_key, {}))
+    chat_all = dict(aggregates.chat_all_counts)
     for candidate in (
         m_k,
-        _normalize(dict(chat_sign), keys),
+        _normalize(chat_sign, keys),
         b_k,
-        _normalize(dict(chat_all), keys),
+        _normalize(chat_all, keys),
     ):
         if _nonzero_share(candidate, keys):
             mass = sum(candidate.get(key, 0.0) for key in keys)
@@ -664,13 +733,9 @@ def person_expression(
             return {"items": [], "reason": "profile_off"}
         if participant_id not in bound.participant_ids:
             return {"items": [], "reason": "not_found"}
-    grouped: dict[tuple[str, str], list[SignUseRecord]] = defaultdict(list)
-    person_rows: list[SignUseRecord] = []
-    for row in bound.rows:
-        if row.sender_id != participant_id:
-            continue
-        person_rows.append(row)
-        grouped[(row.sign_key, row.sign_kind)].append(row)
+    aggregates = _aggregates_for(bound)
+    grouped = aggregates.grouped_by_person.get(participant_id, {})
+    person_rows = aggregates.person_rows.get(participant_id, ())
     items: list[dict[str, Any]] = []
     saw_floor = False
     for (sign_key, sign_kind), rows in grouped.items():
@@ -685,12 +750,11 @@ def person_expression(
         expected = expected_share_e(
             session, corpus_id, snapshot_id, participant_id, sign_key, index=bound
         )
-        person_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        raw_counts = aggregates.person_sign_after.get(sign_key, {})
+        person_counts: dict[str, dict[str, int]] = {
+            person: dict(counts) for person, counts in raw_counts.items()
+        }
         expected_by_person: dict[str, dict[str, float]] = {}
-        for row in bound.rows:
-            if row.sender_id is None or row.sign_key != sign_key:
-                continue
-            person_counts[row.sender_id][row.after_class] += 1
         for person in person_counts:
             expected_by_person[person] = expected_share_e(
                 session, corpus_id, snapshot_id, person, sign_key, index=bound

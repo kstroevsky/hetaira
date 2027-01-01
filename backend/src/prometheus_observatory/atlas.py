@@ -194,6 +194,7 @@ class _AtlasTurnMeta:
     sender_id: str | None
     revision_id: str
     is_service: bool = False
+    source_tombstone: bool = False
 
 
 class AtlasService:
@@ -1309,6 +1310,7 @@ class AtlasService:
                 Message.sender_id,
                 MessageRevision.id,
                 Message.message_type,
+                Message.source_tombstone,
             )
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
@@ -1330,6 +1332,7 @@ class AtlasService:
                 sender_id=sender_id if sender_id in part_by_id else None,
                 revision_id=rev_id,
                 is_service=msg_type == "service",
+                source_tombstone=bool(tombstone),
             )
             for (
                 msg_id,
@@ -1340,6 +1343,7 @@ class AtlasService:
                 sender_id,
                 rev_id,
                 msg_type,
+                tombstone,
             ) in rows
         }
         return turn_meta, part_by_id
@@ -1375,6 +1379,8 @@ class AtlasService:
         ).all()
         for src_id, tgt_id in rows:
             if src_id != tgt_id and src_id in turn_meta and tgt_id in turn_meta:
+                if turn_meta[src_id].source_tombstone or turn_meta[tgt_id].source_tombstone:
+                    continue
                 edges.add((src_id, tgt_id))
 
         # Also resolve native reply_to_external_id inside the same conversation & snapshot
@@ -1384,9 +1390,27 @@ class AtlasService:
         for meta in turn_meta.values():
             if meta.reply_to_external_id:
                 tgt_id = by_conv_ext.get((meta.conversation_id, meta.reply_to_external_id))
-                if tgt_id and tgt_id != meta.id:
-                    edges.add((meta.id, tgt_id))
+                if not tgt_id or tgt_id == meta.id:
+                    continue
+                if turn_meta[tgt_id].source_tombstone:
+                    continue
+                edges.add((meta.id, tgt_id))
         return sorted(edges)
+
+    @staticmethod
+    def _unresolved_parent_reply_count(turn_meta: dict[str, _AtlasTurnMeta]) -> int:
+        by_conv_ext = {
+            (meta.conversation_id, meta.external_id): meta for meta in turn_meta.values()
+        }
+        unresolved = 0
+        for meta in turn_meta.values():
+            parent_ext = meta.reply_to_external_id
+            if not parent_ext:
+                continue
+            parent = by_conv_ext.get((meta.conversation_id, parent_ext))
+            if parent is None or parent.source_tombstone:
+                unresolved += 1
+        return unresolved
 
     def _load_revision_texts(self, revision_ids: set[str]) -> dict[str, str]:
         """Fetch MessageRevision.text ONLY for targeted revision IDs in safe SQL chunks."""
@@ -1574,6 +1598,8 @@ class AtlasService:
                 ResponseRelation.explicit.is_(True),
                 src_msg.id != tgt_msg.id,
                 src_part.id != tgt_part.id,
+                src_msg.source_tombstone.is_(False),
+                tgt_msg.source_tombstone.is_(False),
             )
         )
 
@@ -1633,6 +1659,7 @@ class AtlasService:
                 src_msg2.reply_to_external_id.is_not(None),
                 src_msg2.reply_to_external_id != "",
                 src_part2.id != tgt_part2.id,
+                tgt_msg2.source_tombstone.is_(False),
             )
         )
 
@@ -1726,6 +1753,8 @@ class AtlasService:
                 }
             )
 
+        turn_meta, _parts = self._snapshot_turn_meta(corpus_id, snapshot.id)
+        unresolved_parent_replies = self._unresolved_parent_reply_count(turn_meta)
         return {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
@@ -1741,6 +1770,7 @@ class AtlasService:
                 for p in participants
             ],
             "pairs": pairs,
+            "unresolved_parent_replies": unresolved_parent_replies,
         }
 
     def get_pair_atlas(
@@ -2472,6 +2502,7 @@ class AtlasService:
                 "total_directed_replies": total_directed,
                 "a_to_b_replies": len(a_to_b_edges),
                 "b_to_a_replies": len(b_to_a_edges),
+                "unresolved_parent_replies": self._unresolved_parent_reply_count(full_meta),
                 "a_initiations": a_initiations,
                 "b_initiations": b_initiations,
                 "sustained_exchange_count": sustained_exchanges,

@@ -211,6 +211,20 @@ class TelegramHTMLParser:
                 forwarded_from = self._forwarded_from(node, last_forwarded)
                 last_forwarded = forwarded_from or DELETED_ACCOUNT
                 links = text_nodes[0].xpath(".//a/@href") if text_nodes else []
+                media_fields = self._normalized_media_fields(media, text)
+                metadata = {
+                    "html_file": page_name,
+                    "source_index": source_index,
+                    "source_sender_name": last_sender_source_name,
+                    "sender_identity_basis": last_sender_identity_basis,
+                    "unresolved_sender_run_id": last_sender_run_id,
+                    "joined_sender_inherited": "joined" in classes,
+                    "reactions": reactions,
+                    "forwarded_from": forwarded_from,
+                    "links": links,
+                    "media": media,
+                    **media_fields,
+                }
                 yield NormalizedMessage(
                     external_id=external_id,
                     sender_external_id=last_sender_id,
@@ -224,18 +238,7 @@ class TelegramHTMLParser:
                     text=text,
                     reply_to_external_id=reply_to,
                     message_type="message",
-                    metadata={
-                        "html_file": page_name,
-                        "source_index": source_index,
-                        "source_sender_name": last_sender_source_name,
-                        "sender_identity_basis": last_sender_identity_basis,
-                        "unresolved_sender_run_id": last_sender_run_id,
-                        "joined_sender_inherited": "joined" in classes,
-                        "reactions": reactions,
-                        "forwarded_from": forwarded_from,
-                        "links": links,
-                        "media": media,
-                    },
+                    metadata=metadata,
                     attachments=attachments,
                 )
 
@@ -424,7 +427,86 @@ class TelegramHTMLParser:
         return {**reaction, "emoji": compact_text("".join(sign))}
 
     @staticmethod
-    def _media(node, external_id: str) -> tuple[list[dict], list[NormalizedAttachment]]:
+    def _classify_html_media(
+        media_node, title: str, path: str | None
+    ) -> tuple[str | None, str | None]:
+        class_blob = " ".join(
+            str(value) for value in media_node.xpath(".//@class")
+        ).casefold()
+        title_cf = (title or "").casefold()
+        path_cf = (path or "").casefold()
+
+        def _sticker_fields() -> tuple[str, str | None]:
+            emoji = None
+            emoji_nodes = media_node.xpath(".//a//text() | .//img/@alt")
+            for raw in emoji_nodes:
+                candidate = compact_text(str(raw))
+                if candidate and candidate.casefold() not in {"sticker", title_cf}:
+                    emoji = candidate
+                    break
+            if emoji is None and title and title_cf not in {"sticker", "attachment"}:
+                emoji = title
+            return "sticker", emoji
+
+        if "media_voice_message" in class_blob or title_cf in {
+            "voice message",
+            "voice_message",
+        }:
+            return "voice_message", None
+        if "media_video_message" in class_blob or title_cf in {
+            "video message",
+            "video_message",
+        }:
+            return "video_message", None
+        if "sticker_wrap" in class_blob or "sticker" in class_blob or "sticker" in title_cf:
+            return _sticker_fields()
+        if (
+            "media_photo" in class_blob
+            or "photo_wrap" in class_blob
+            or title_cf == "photo"
+        ):
+            return "photo", None
+        if "media_video" in class_blob or title_cf in {"video", "video file"}:
+            return "video_file", None
+        if "media_audio_file" in class_blob or title_cf in {"audio", "audio file"}:
+            return "audio_file", None
+        if "media_file" in class_blob or title_cf in {"file", "document"}:
+            return "file", None
+        sticker_path = path_cf.endswith((".tgs", ".webp", ".webm")) or (
+            "stickers/" in path_cf or path_cf.startswith("stickers/")
+        )
+        if sticker_path:
+            return _sticker_fields()
+        return None, None
+
+    @classmethod
+    def _normalized_media_fields(
+        cls, media: list[dict], text: str
+    ) -> dict[str, Any]:
+        if not media:
+            return {}
+        primary = next((item for item in media if item.get("media_type")), media[0])
+        media_type = primary.get("media_type")
+        sticker_emoji = primary.get("sticker_emoji")
+        file_path = primary.get("path")
+        fields: dict[str, Any] = {}
+        source: dict[str, Any] = {}
+        if media_type:
+            fields["media_type"] = media_type
+            source["media_type"] = media_type
+        if sticker_emoji:
+            fields["sticker_emoji"] = sticker_emoji
+            source["sticker_emoji"] = sticker_emoji
+        if file_path:
+            fields["file"] = file_path
+            source["file"] = file_path
+        if source:
+            fields["source"] = source
+        _ = text
+        return fields
+
+    @classmethod
+    def _media(cls, node, external_id: str) -> tuple[list[dict], list[NormalizedAttachment]]:
         media: list[dict] = []
         attachments: list[NormalizedAttachment] = []
         for media_node in node.xpath(
@@ -440,20 +522,25 @@ class TelegramHTMLParser:
             title = compact_text(titles[0].text_content()) if titles else "Attachment"
             status = compact_text(statuses[0].text_content()) if statuses else None
             included = bool(hrefs)
+            path = hrefs[0] if included else None
+            media_type, sticker_emoji = cls._classify_html_media(media_node, title, path)
             record = {
                 "title": title,
                 "status": status,
                 "included": included,
-                "path": hrefs[0] if included else None,
+                "path": path,
+                "media_type": media_type,
+                "sticker_emoji": sticker_emoji,
             }
             media.append(record)
             attachments.append(
                 NormalizedAttachment(
                     path=(
-                        hrefs[0]
+                        path
                         if included
                         else f"telegram-html://not-included/{external_id}/{title}"
                     ),
+                    media_type=media_type,
                     caption=None,
                     metadata=record,
                 )

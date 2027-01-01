@@ -21,6 +21,7 @@ from ..models import (
 from ..models_profiles import PersonProfileSettings
 from ..models_shared import ComputeWatermark
 from ..models_tone import SnapshotToneFact
+from ..shared_rules import native_accel
 from ..shared_rules.own_words import own_text
 from ..snapshot_facts import OWN_WORDS_COLUMNS, _as_utc
 from ..text import text_hash
@@ -356,6 +357,126 @@ def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, 
     return rows
 
 
+def _python_within_day_lsm_shuffles(
+    by_day: dict[int, list[dict[str, Any]]],
+    rate_cache: dict[str, RateVector],
+    rng: np.random.Generator,
+    draws: int,
+) -> list[float]:
+    null_means: list[float] = []
+    for _ in range(draws):
+        scores: list[float] = []
+        for day_pairs in by_day.values():
+            replies = [item["reply_id"] for item in day_pairs]
+            order = rng.permutation(len(replies))
+            for item, index in zip(day_pairs, order, strict=True):
+                scores.append(
+                    lsm_from_vectors(
+                        rate_cache[str(item["prev_id"])],
+                        rate_cache[str(replies[int(index)])],
+                    )
+                )
+        if scores:
+            null_means.append(float(sum(scores) / len(scores)))
+    return null_means
+
+
+def _native_within_day_lsm_shuffles(
+    by_day: dict[int, list[dict[str, Any]]],
+    rate_cache: dict[str, RateVector],
+    observed_mean: float,
+    rng: np.random.Generator,
+    draws: int,
+) -> tuple[list[float], int] | None:
+    """Run the same within-day shuffle with the native exceed kernel.
+
+    Permutation order matches ``_python_within_day_lsm_shuffles``. Shuffle means
+    stay on the Python LSM scorer so FORM-20 accommodation remains bit-identical.
+    """
+    ordered_days = list(by_day.values())
+    flat_pairs = [item for day_pairs in ordered_days for item in day_pairs]
+    if not flat_pairs:
+        return [], 0
+    message_ids: list[str] = []
+    index_of: dict[str, int] = {}
+    for item in flat_pairs:
+        for key in (str(item["prev_id"]), str(item["reply_id"])):
+            if key not in index_of:
+                index_of[key] = len(message_ids)
+                message_ids.append(key)
+    rates = np.asarray([rate_cache[message_id] for message_id in message_ids], dtype=np.float64)
+    parent_ids = np.asarray(
+        [index_of[str(item["prev_id"])] for item in flat_pairs], dtype=np.uint32
+    )
+    reply_ids = np.asarray(
+        [index_of[str(item["reply_id"])] for item in flat_pairs], dtype=np.uint32
+    )
+    day_offsets = [0]
+    for day_pairs in ordered_days:
+        day_offsets.append(day_offsets[-1] + len(day_pairs))
+    perms = np.empty((draws, len(flat_pairs)), dtype=np.uint32)
+    for shuffle in range(draws):
+        cursor = 0
+        for day_pairs in ordered_days:
+            width = len(day_pairs)
+            order = rng.permutation(width)
+            perms[shuffle, cursor : cursor + width] = cursor + order.astype(np.uint32)
+            cursor += width
+    exceed: int | None
+    try:
+        exceed = native_accel.lsm_shuffle_exceed(
+            rates,
+            parent_ids,
+            reply_ids,
+            day_offsets,
+            perms,
+            observed_mean,
+            EPSILON,
+        )
+    except (native_accel.NativeAccelError, ValueError):
+        exceed = None
+    null_means: list[float] = []
+    for shuffle in range(draws):
+        scores: list[float] = []
+        cursor = 0
+        for day_pairs in ordered_days:
+            replies = [item["reply_id"] for item in day_pairs]
+            width = len(day_pairs)
+            mapped = perms[shuffle, cursor : cursor + width]
+            for item, dest in zip(day_pairs, mapped, strict=True):
+                scores.append(
+                    lsm_from_vectors(
+                        rate_cache[str(item["prev_id"])],
+                        rate_cache[str(replies[int(dest) - cursor])],
+                    )
+                )
+            cursor += width
+        if scores:
+            null_means.append(float(sum(scores) / len(scores)))
+    python_exceed = sum(1 for item in null_means if item >= observed_mean)
+    if exceed is None or python_exceed != exceed:
+        return null_means, python_exceed
+    return null_means, int(exceed)
+
+
+def _within_day_lsm_shuffles(
+    by_day: dict[int, list[dict[str, Any]]],
+    rate_cache: dict[str, RateVector],
+    observed_mean: float,
+    rng: np.random.Generator,
+    draws: int,
+) -> tuple[list[float], int]:
+    if native_accel.native_available():
+        native_result = _native_within_day_lsm_shuffles(
+            by_day, rate_cache, observed_mean, rng, draws
+        )
+        if native_result is not None:
+            return native_result
+    null_means = _python_within_day_lsm_shuffles(by_day, rate_cache, rng, draws)
+    exceed = sum(1 for item in null_means if item >= observed_mean)
+    return null_means, exceed
+
+
 def _eligible_pair(
     prev: dict[str, Any],
     reply: dict[str, Any],
@@ -437,21 +558,9 @@ def linguistic_style_matching(
     for item in pairs:
         by_day[item["activity_day"]].append(item)
     rng = np.random.default_rng(seed)
-    null_means: list[float] = []
-    for _ in range(SHUFFLE_DRAWS):
-        scores: list[float] = []
-        for day_pairs in by_day.values():
-            replies = [item["reply_id"] for item in day_pairs]
-            order = rng.permutation(len(replies))
-            for item, index in zip(day_pairs, order, strict=True):
-                scores.append(
-                    lsm_from_vectors(
-                        rate_cache[str(item["prev_id"])],
-                        rate_cache[str(replies[int(index)])],
-                    )
-                )
-        if scores:
-            null_means.append(float(sum(scores) / len(scores)))
+    null_means, exceed = _within_day_lsm_shuffles(
+        by_day, rate_cache, real_mean, rng, SHUFFLE_DRAWS
+    )
     if not null_means:
         return {
             "status": "hidden",
@@ -463,7 +572,6 @@ def linguistic_style_matching(
             "profile_off_excluded": True,
             "dyads": [],
         }
-    exceed = sum(1 for item in null_means if item >= real_mean)
     p_value = (1 + exceed) / (1 + len(null_means))
     accommodation = real_mean - float(sum(null_means) / len(null_means))
     beaten = p_value <= PRE_REGISTERED_P and accommodation > 0
