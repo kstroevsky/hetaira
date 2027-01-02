@@ -139,72 +139,66 @@ def _step_back(row: dict[str, Any]) -> str | None:
     return None
 
 
+def _talk_qualifies(talk_rows: list[dict[str, Any]]) -> bool:
+    """FORM-09 window predicates are monotone, so a talk has an arc iff the talk does."""
+    if len(talk_rows) < MIN_WINDOW:
+        return False
+    senders = [row["sender_id"] for row in talk_rows]
+    people = {sender for sender in senders if sender is not None}
+    if len(people) < 2:
+        return False
+    if _alternations(senders) < MIN_ALTERNATIONS:
+        return False
+    sharp_rows = [row for row in talk_rows if _is_sharp(row)]
+    sharp_people = {row["sender_id"] for row in sharp_rows if row["sender_id"]}
+    return len(sharp_rows) >= MIN_SHARP_MESSAGES and len(sharp_people) >= MIN_SHARP_PEOPLE
+
+
 def _windows_for_talk(talk_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    found: list[tuple[int, int]] = []
-    n = len(talk_rows)
-    for start in range(n):
-        for end in range(start + MIN_WINDOW, n + 1):
-            window = talk_rows[start:end]
-            senders = [row["sender_id"] for row in window]
-            people = {sender for sender in senders if sender is not None}
-            if len(people) < 2:
-                continue
-            if _alternations(senders) < MIN_ALTERNATIONS:
-                continue
-            sharp_rows = [row for row in window if _is_sharp(row)]
-            sharp_people = {row["sender_id"] for row in sharp_rows if row["sender_id"]}
-            if len(sharp_rows) < MIN_SHARP_MESSAGES or len(sharp_people) < MIN_SHARP_PEOPLE:
-                continue
-            found.append((start, end))
-    if not found:
+    if not _talk_qualifies(talk_rows):
         return []
-    found.sort()
-    joined: list[tuple[int, int]] = [found[0]]
-    for start, end in found[1:]:
-        last_start, last_end = joined[-1]
-        if start <= last_end:
-            joined[-1] = (last_start, max(last_end, end))
-        else:
-            joined.append((start, end))
-    arcs: list[dict[str, Any]] = []
-    for start, end in joined:
-        window = talk_rows[start:end]
-        peak_index = 0
-        peak_score = -1
-        for index, _row in enumerate(window):
-            lo = max(0, index - 3)
-            hi = min(len(window), index + 4)
-            score = sum(_sharp_count(item["cues"]) + int(_is_sharp(item)) for item in window[lo:hi])
-            if score > peak_score:
-                peak_score = score
-                peak_index = index
-        step = None
-        step_message_id = None
-        for row in window[peak_index + 1 :]:
-            label = _step_back(row)
-            if label is not None:
-                step = label
-                step_message_id = row["message_id"]
-                break
-        peak = window[peak_index]
-        arcs.append(
-            {
-                "talk_id": window[0]["talk_id"],
-                "start_message_id": window[0]["message_id"],
-                "peak_message_id": peak["message_id"],
-                "end_message_id": window[-1]["message_id"],
-                "length": len(window),
-                "step_back": step,
-                "step_back_message_id": step_message_id,
-                "escalation": True,
-                "deescalation": step is not None,
-                "before_class_at_peak": peak["before_class"],
-                "after_class_at_peak": peak["after_class"],
-                "descriptive_only": True,
-                "risk_predicted": False,
-            }
-        )
-    return arcs
+    window = talk_rows
+    peak_index = 0
+    peak_score = -1
+    point_scores = [
+        _sharp_count(item["cues"]) + int(_is_sharp(item)) for item in window
+    ]
+    prefix = [0]
+    for score in point_scores:
+        prefix.append(prefix[-1] + score)
+    for index in range(len(window)):
+        lo = max(0, index - 3)
+        hi = min(len(window), index + 4)
+        score = prefix[hi] - prefix[lo]
+        if score > peak_score:
+            peak_score = score
+            peak_index = index
+    step = None
+    step_message_id = None
+    for row in window[peak_index + 1 :]:
+        label = _step_back(row)
+        if label is not None:
+            step = label
+            step_message_id = row["message_id"]
+            break
+    peak = window[peak_index]
+    return [
+        {
+            "talk_id": window[0]["talk_id"],
+            "start_message_id": window[0]["message_id"],
+            "peak_message_id": peak["message_id"],
+            "end_message_id": window[-1]["message_id"],
+            "length": len(window),
+            "step_back": step,
+            "step_back_message_id": step_message_id,
+            "escalation": True,
+            "deescalation": step is not None,
+            "before_class_at_peak": peak["before_class"],
+            "after_class_at_peak": peak["after_class"],
+            "descriptive_only": True,
+            "risk_predicted": False,
+        }
+    ]
 
 
 def talk_arcs(session: Session, corpus_id: str, snapshot_id: str) -> dict[str, Any]:

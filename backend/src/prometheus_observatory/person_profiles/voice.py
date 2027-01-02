@@ -20,7 +20,11 @@ from ..models import (
     new_id,
 )
 from ..person_rules.harmless import is_harmless
-from ..tone.reactions import person_reactions
+from ..tone.reactions import (
+    _person_reactions_from_named,
+    build_reaction_pair_context,
+    person_reactions,
+)
 from ..tone.signs import SignSnapshotIndex, build_sign_snapshot_index, person_expression
 from ._common import canonical_map, join_facts, profile_off_ids
 from .gate import (
@@ -169,26 +173,7 @@ def _strip_prof05(item: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
-def person_p9(
-    session: Session,
-    corpus_id: str,
-    snapshot_id: str,
-    participant_id: str,
-    *,
-    index: SignSnapshotIndex | None = None,
-) -> dict[str, Any]:
-    """P-9: tone signs only. Off when tone facts are absent. PROF-05 strips shares."""
-    participant = session.get(Participant, participant_id)
-    if participant is None or participant.corpus_id != corpus_id:
-        return {"state": "off", "reason": "not_found", "items": []}
-    if participant_id in _profile_off_ids(session, corpus_id):
-        return {"state": "off", "reason": "profile_off", "items": []}
-    if not tone_facts_exist(session, corpus_id, snapshot_id):
-        return {"state": "off", "reason": "tone_absent", "items": []}
-    expression = person_expression(
-        session, corpus_id, snapshot_id, participant_id, index=index
-    )
-    reactions = person_reactions(session, corpus_id, snapshot_id, participant_id)
+def _p9_payload(expression: dict[str, Any], reactions: dict[str, Any]) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for raw in expression.get("items") or []:
         if not isinstance(raw, dict):
@@ -216,6 +201,29 @@ def person_p9(
     }
 
 
+def person_p9(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    participant_id: str,
+    *,
+    index: SignSnapshotIndex | None = None,
+) -> dict[str, Any]:
+    """P-9: tone signs only. Off when tone facts are absent. PROF-05 strips shares."""
+    participant = session.get(Participant, participant_id)
+    if participant is None or participant.corpus_id != corpus_id:
+        return {"state": "off", "reason": "not_found", "items": []}
+    if participant_id in _profile_off_ids(session, corpus_id):
+        return {"state": "off", "reason": "profile_off", "items": []}
+    if not tone_facts_exist(session, corpus_id, snapshot_id):
+        return {"state": "off", "reason": "tone_absent", "items": []}
+    expression = person_expression(
+        session, corpus_id, snapshot_id, participant_id, index=index
+    )
+    reactions = person_reactions(session, corpus_id, snapshot_id, participant_id)
+    return _p9_payload(expression, reactions)
+
+
 def compute_voice_findings(
     session: Session,
     scan: ArchiveScan,
@@ -241,6 +249,9 @@ def compute_voice_findings(
     seen_chat_days: set[tuple[str, int]] = set()
 
     html_off = bool(scan.html_without_spans or scan.fact_tracks_off)
+    noun_text_cache: dict[str, frozenset[str]] = {}
+    noun_lemma_cache: dict[str, str | None] = {}
+    noun_name_cache: dict[str, bool] = {}
 
     for fact, row in joined:
         if row.sender_id is None:
@@ -252,7 +263,16 @@ def compute_voice_findings(
         people_months[person].add(_month_key(row))
         people_messages[person] += 1
         own = own_words_of(row)
-        tokens = _voice_tokens(own, banned | noun_tokens(own))
+        tokens = _voice_tokens(
+            own,
+            banned
+            | noun_tokens(
+                own,
+                cache=noun_text_cache,
+                lemma_cache=noun_lemma_cache,
+                name_cache=noun_name_cache,
+            ),
+        )
         day_tokens[person][fact.day].update(tokens)
         key = (person, fact.day)
         if key not in seen_chat_days:
@@ -284,15 +304,92 @@ def compute_voice_findings(
     ]
     activity_by_id = {item.participant_id: item for item in activities}
 
+    token_person_days: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    for person, days_map in day_tokens.items():
+        for day, tokens in days_map.items():
+            for token in tokens:
+                token_person_days[token][person].add(day)
+    day_total = {person: float(len(people_days[person])) for person in visible}
+    icc_by_token: dict[str, float] = {}
+    noun_token_cache: dict[str, set[str]] = {}
+    joined_by_person_day: dict[tuple[str, int], list[tuple[Any, ScanRow]]] = defaultdict(list)
+    for fact, row in joined:
+        if row.sender_id is None:
+            continue
+        mapped = canonical.get(row.sender_id, row.sender_id)
+        joined_by_person_day[(mapped, fact.day)].append((fact, row))
+
+    def _nouns(token: str) -> set[str]:
+        cached = noun_token_cache.get(token)
+        if cached is None:
+            cached = noun_tokens(
+                token,
+                cache=noun_text_cache,
+                lemma_cache=noun_lemma_cache,
+                name_cache=noun_name_cache,
+            )
+            noun_token_cache[token] = cached
+        return cached
+
+    def _icc(token: str) -> float:
+        cached = icc_by_token.get(token)
+        if cached is None:
+            cached = chat_level_icc(
+                {
+                    other: daily_rates(
+                        [
+                            (
+                                1.0 if day in token_person_days[token].get(other, ()) else 0.0,
+                                1.0,
+                            )
+                            for day in sorted(people_days[other])
+                        ]
+                    )
+                    for other in visible
+                }
+            )
+            icc_by_token[token] = cached
+        return cached
+
+    participant_ids = {
+        row[0]
+        for row in session.execute(
+            select(Participant.id).where(Participant.corpus_id == scan.corpus_id)
+        ).all()
+    }
+    tone_on = tone_facts_exist(session, scan.corpus_id, scan.snapshot_id)
     sign_index = None
-    if tone_facts_exist(session, scan.corpus_id, scan.snapshot_id):
+    reaction_ctx = None
+    if tone_on:
         sign_index = build_sign_snapshot_index(session, scan.corpus_id, scan.snapshot_id)
-    p9_by_person = {
-        person: person_p9(
+        reaction_ctx = build_reaction_pair_context(
+            session, scan.corpus_id, scan.snapshot_id
+        )
+    p9_by_person: dict[str, dict[str, Any]] = {}
+    for person in visible:
+        if person not in participant_ids:
+            p9_by_person[person] = {"state": "off", "reason": "not_found", "items": []}
+            continue
+        if person in off_ids:
+            p9_by_person[person] = {"state": "off", "reason": "profile_off", "items": []}
+            continue
+        if not tone_on or reaction_ctx is None:
+            p9_by_person[person] = {"state": "off", "reason": "tone_absent", "items": []}
+            continue
+        expression = person_expression(
             session, scan.corpus_id, scan.snapshot_id, person, index=sign_index
         )
-        for person in visible
-    }
+        if person in reaction_ctx.profile_off_ids:
+            reactions = {"reason": "profile_off", "items": []}
+        else:
+            reactions = _person_reactions_from_named(
+                reaction_ctx.named,
+                reaction_ctx.coverage,
+                scan.corpus_id,
+                scan.snapshot_id,
+                person,
+            )
+        p9_by_person[person] = _p9_payload(expression, reactions)
 
     for person in visible:
         p9 = p9_by_person[person]
@@ -359,25 +456,21 @@ def compute_voice_findings(
                 token_days[token].add(day)
 
         others = [item for item in visible if item != person]
+        n_j = float(sum(day_total[other] for other in others))
         scored: list[tuple[float, str, dict[str, Any]]] = []
         for token, used_days in token_days.items():
             if len(used_days) < P8_MIN_DAYS:
                 continue
-            if noun_tokens(token):
+            if _nouns(token):
                 continue
             owner_ok = owner_participant_id is not None and person == owner_participant_id
             if not owner_ok and not is_harmless(token):
                 continue
             y_i = float(len(used_days))
             n_i = float(len(days))
-            y_j = 0.0
-            n_j = 0.0
-            for other in others:
-                other_days = people_days[other]
-                n_j += float(len(other_days))
-                y_j += float(
-                    sum(1 for day in other_days if token in day_tokens[other].get(day, set()))
-                )
+            y_j = float(
+                sum(len(token_person_days[token].get(other, ())) for other in others)
+            )
             y_all = float(chat_day_uses.get(token, 0))
             n_all = float(max(chat_days, 1))
             z_all = _log_odds_z(y_i, n_i, y_j, n_j, y_all, n_all)
@@ -397,20 +490,7 @@ def compute_voice_findings(
                 measure=f"p8:{token}",
                 share=y_i / max(n_i, 1.0),
                 extra_floor=P8_MIN_DAYS,
-                rho1=chat_level_icc(
-                    {
-                        other: daily_rates(
-                            [
-                                (
-                                    1.0 if token in day_tokens[other].get(day, set()) else 0.0,
-                                    1.0,
-                                )
-                                for day in sorted(people_days[other])
-                            ]
-                        )
-                        for other in visible
-                    }
-                ),
+                rho1=_icc(token),
             )
             target = activity_by_id[person]
             members, band = comparison_group(
@@ -421,9 +501,7 @@ def compute_voice_findings(
                 member_days = people_days.get(member) or set()
                 if not member_days:
                     continue
-                hits = sum(
-                    1 for day in member_days if token in day_tokens[member].get(day, set())
-                )
+                hits = len(token_person_days[token].get(member, set()) & member_days)
                 group_values.append(hits / len(member_days))
             summary = quartile_summary(group_values)
             differs = False
@@ -443,12 +521,7 @@ def compute_voice_findings(
             for day in days:
                 if day in used_days:
                     continue
-                for fact, row in joined:
-                    if row.sender_id is None:
-                        continue
-                    mapped = canonical.get(row.sender_id, row.sender_id)
-                    if mapped != person or fact.day != day:
-                        continue
+                for fact, row in joined_by_person_day.get((person, day), ()):
                     miss_refs.append(
                         EvidenceRef(
                             message_id=row.message_id,

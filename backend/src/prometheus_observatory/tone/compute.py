@@ -59,6 +59,20 @@ from .tokens import SIGN_VERSION, split_tokens
 
 TONE_FOUNDATION_RUN = "tone-foundation"
 TONE_CENSUS_RUN = "tone-census"
+# PostgreSQL 18 rejects statements with more than 65,535 bind parameters.
+_SQL_IN_CHUNK = 5_000
+
+
+def _id_chunks(ids: Sequence[str] | set[str], size: int | None = None) -> list[tuple[str, ...]]:
+    chunk_size = _SQL_IN_CHUNK if size is None else size
+    if chunk_size < 1:
+        raise ValueError("SQL IN chunk size must be positive")
+    ordered = tuple(ids)
+    if not ordered:
+        return []
+    return [ordered[start : start + chunk_size] for start in range(0, len(ordered), chunk_size)]
+
+
 TONE_ARTIFACT_KINDS: tuple[str, ...] = (
     "tone-census",
     "tone-signs",
@@ -660,20 +674,21 @@ def _write_tone_facts_for_messages(
             row.own.strip().endswith("?") or "repair_ask" in result.names,
         )
     targets = _target_present_ids(session, corpus_id, snapshot_id)
-    session.execute(
-        delete(SnapshotToneFact).where(
-            SnapshotToneFact.snapshot_id == snapshot_id,
-            SnapshotToneFact.corpus_id == corpus_id,
-            SnapshotToneFact.message_id.in_(tuple(message_ids)),
+    for chunk in _id_chunks(message_ids):
+        session.execute(
+            delete(SnapshotToneFact).where(
+                SnapshotToneFact.snapshot_id == snapshot_id,
+                SnapshotToneFact.corpus_id == corpus_id,
+                SnapshotToneFact.message_id.in_(chunk),
+            )
         )
-    )
-    session.execute(
-        delete(SnapshotSignUse).where(
-            SnapshotSignUse.snapshot_id == snapshot_id,
-            SnapshotSignUse.corpus_id == corpus_id,
-            SnapshotSignUse.message_id.in_(tuple(message_ids)),
+        session.execute(
+            delete(SnapshotSignUse).where(
+                SnapshotSignUse.snapshot_id == snapshot_id,
+                SnapshotSignUse.corpus_id == corpus_id,
+                SnapshotSignUse.message_id.in_(chunk),
+            )
         )
-    )
     written = 0
     fact_rows: list[dict[str, Any]] = []
     sign_rows: list[dict[str, Any]] = []
@@ -800,24 +815,27 @@ def _load_copy_forward_rows(
 ) -> tuple[list[SnapshotToneFact], list[SnapshotSignUse]]:
     if not keep_ids:
         return [], []
-    facts = list(
-        session.scalars(
-            select(SnapshotToneFact).where(
-                SnapshotToneFact.corpus_id == corpus_id,
-                SnapshotToneFact.snapshot_id == donor_snapshot_id,
-                SnapshotToneFact.message_id.in_(tuple(keep_ids)),
+    facts: list[SnapshotToneFact] = []
+    signs: list[SnapshotSignUse] = []
+    for chunk in _id_chunks(keep_ids):
+        facts.extend(
+            session.scalars(
+                select(SnapshotToneFact).where(
+                    SnapshotToneFact.corpus_id == corpus_id,
+                    SnapshotToneFact.snapshot_id == donor_snapshot_id,
+                    SnapshotToneFact.message_id.in_(chunk),
+                )
             )
         )
-    )
-    signs = list(
-        session.scalars(
-            select(SnapshotSignUse).where(
-                SnapshotSignUse.corpus_id == corpus_id,
-                SnapshotSignUse.snapshot_id == donor_snapshot_id,
-                SnapshotSignUse.message_id.in_(tuple(keep_ids)),
+        signs.extend(
+            session.scalars(
+                select(SnapshotSignUse).where(
+                    SnapshotSignUse.corpus_id == corpus_id,
+                    SnapshotSignUse.snapshot_id == donor_snapshot_id,
+                    SnapshotSignUse.message_id.in_(chunk),
+                )
             )
         )
-    )
     return facts, signs
 
 

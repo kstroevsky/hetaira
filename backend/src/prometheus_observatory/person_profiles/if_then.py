@@ -309,6 +309,9 @@ def build_if_then_tables(session: Session, scan: ArchiveScan) -> IfThenTables:
     excluded = excluded_participants(session, scan.corpus_id)
     joined = _join_facts(session, scan)
     skip_names = corpus_name_tokens(session, scan.corpus_id)
+    noun_cache: dict[str, frozenset[str]] = {}
+    lemma_cache: dict[str, str | None] = {}
+    name_cache: dict[str, bool] = {}
     by_ext = {(row.conversation_id, row.external_id): row for _fact, row in joined}
 
     talk_people: dict[str, set[str]] = defaultdict(set)
@@ -330,7 +333,13 @@ def build_if_then_tables(session: Session, scan: ArchiveScan) -> IfThenTables:
         if person in off_ids or person in excluded:
             continue
         mapped_rows.append((fact, row, person))
-        for noun in noun_tokens(own_words_of(row), skip=skip_names):
+        for noun in noun_tokens(
+            own_words_of(row),
+            skip=skip_names,
+            cache=noun_cache,
+            lemma_cache=lemma_cache,
+            name_cache=name_cache,
+        ):
             topic_talks[noun] += 1
 
     top_topics = [
@@ -359,7 +368,13 @@ def build_if_then_tables(session: Session, scan: ArchiveScan) -> IfThenTables:
                 reply_target = target
                 partner = canonical.get(target.sender_id, target.sender_id)
         talk_size = len(talk_people[fact.talk_id])
-        nouns = noun_tokens(own_words_of(row), skip=skip_names)
+        nouns = noun_tokens(
+            own_words_of(row),
+            skip=skip_names,
+            cache=noun_cache,
+            lemma_cache=lemma_cache,
+            name_cache=name_cache,
+        )
         situations = {
             "reply_to_question": bool(reply_target is not None and reply_target.is_question),
             "newcomer": bool(talk_has_newcomer.get(fact.talk_id)),
@@ -430,28 +445,72 @@ def compute_if_then_findings(
     person_day_sit = built.person_day_sit
     evidence = built.evidence
     people = sorted(person_day_act)
+    person_days = {person: sorted(person_day_act[person]) for person in people}
+    person_acts = {
+        person: sorted({act for day in person_days[person] for act in person_day_act[person][day]})
+        for person in people
+    }
+    person_sits = {
+        person: sorted(
+            {
+                key.split("|", 1)[1]
+                for day in person_days[person]
+                for key in person_day_sit[person][day]
+            }
+        )
+        for person in people
+    }
+    target_rates: dict[tuple[str, str, str], tuple[dict[int, float], dict[int, float]]] = {}
+    other_delta: dict[tuple[str, str, str], float] = {}
+    needed_pairs = {
+        (person, act, sit)
+        for person in people
+        for act in person_acts[person]
+        for sit in (
+            [item for item in person_sits[person] if item.startswith("pair:")]
+            if pair_only
+            else person_sits[person]
+        )
+    }
+    needed_act_sit = {(act, sit) for _person, act, sit in needed_pairs}
+    for person, act, sit in needed_pairs:
+        in_rates: dict[int, float] = {}
+        out_rates: dict[int, float] = {}
+        for day in person_days[person]:
+            sit_k, sit_n = person_day_sit[person][day].get(f"{act}|{sit}", [0, 0])
+            all_k, all_n = person_day_act[person][day].get(act, [0, 0])
+            if sit_n > 0:
+                in_rates[day] = sit_k / sit_n
+            out_n = all_n - sit_n
+            out_k = all_k - sit_k
+            if out_n > 0:
+                out_rates[day] = out_k / out_n
+        target_rates[(person, act, sit)] = (in_rates, out_rates)
+    for other in people:
+        for act, sit in needed_act_sit:
+            o_in: list[float] = []
+            o_out: list[float] = []
+            for day, buckets in person_day_sit[other].items():
+                sit_k, sit_n = buckets.get(f"{act}|{sit}", [0, 0])
+                all_k, all_n = person_day_act[other][day].get(act, [0, 0])
+                if sit_n > 0:
+                    o_in.append(sit_k / sit_n)
+                out_n = all_n - sit_n
+                if out_n > 0:
+                    o_out.append((all_k - sit_k) / out_n)
+            if len(o_in) >= P12_OTHER_IN and len(o_out) >= P12_OTHER_OUT:
+                op1 = _half_case(_mean(o_in) or 0.0, len(o_in))
+                op0 = _half_case(_mean(o_out) or 0.0, len(o_out))
+                other_delta[(other, act, sit)] = _logit(op1) - _logit(op0)
     tests: list[dict[str, Any]] = []
     for person in people:
-        days = sorted(person_day_act[person])
-        act_names = sorted({act for day in days for act in person_day_act[person][day]})
-        sit_names = sorted(
-            {key.split("|", 1)[1] for day in days for key in person_day_sit[person][day]}
-        )
+        act_names = person_acts[person]
+        sit_names = person_sits[person]
         if pair_only:
             sit_names = [sit for sit in sit_names if sit.startswith("pair:")]
         for act in act_names:
             for sit in sit_names:
-                in_rates: dict[int, float] = {}
-                out_rates: dict[int, float] = {}
-                for day in days:
-                    sit_k, sit_n = person_day_sit[person][day].get(f"{act}|{sit}", [0, 0])
-                    all_k, all_n = person_day_act[person][day].get(act, [0, 0])
-                    if sit_n > 0:
-                        in_rates[day] = sit_k / sit_n
-                    out_n = all_n - sit_n
-                    out_k = all_k - sit_k
-                    if out_n > 0:
-                        out_rates[day] = out_k / out_n
+                in_rates, out_rates = target_rates[(person, act, sit)]
                 days_in = len(in_rates)
                 days_out = len(out_rates)
                 p1 = _mean(list(in_rates.values()))
@@ -477,24 +536,11 @@ def compute_if_then_findings(
                         }
                     )
                     continue
-                other_deltas: list[float] = []
-                for other in people:
-                    if other == person:
-                        continue
-                    o_in: list[float] = []
-                    o_out: list[float] = []
-                    for day, buckets in person_day_sit[other].items():
-                        sit_k, sit_n = buckets.get(f"{act}|{sit}", [0, 0])
-                        all_k, all_n = person_day_act[other][day].get(act, [0, 0])
-                        if sit_n > 0:
-                            o_in.append(sit_k / sit_n)
-                        out_n = all_n - sit_n
-                        if out_n > 0:
-                            o_out.append((all_k - sit_k) / out_n)
-                    if len(o_in) >= P12_OTHER_IN and len(o_out) >= P12_OTHER_OUT:
-                        op1 = _half_case(_mean(o_in) or 0.0, len(o_in))
-                        op0 = _half_case(_mean(o_out) or 0.0, len(o_out))
-                        other_deltas.append(_logit(op1) - _logit(op0))
+                other_deltas = [
+                    other_delta[(other, act, sit)]
+                    for other in people
+                    if other != person and (other, act, sit) in other_delta
+                ]
                 if len(other_deltas) < P12_OTHER_PEOPLE:
                     tests.append(
                         {

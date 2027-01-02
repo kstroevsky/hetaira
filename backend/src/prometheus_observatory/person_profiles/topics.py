@@ -84,42 +84,95 @@ def _morph():
     return get_morph_analyzer()
 
 
-def _has_name_tag(token: str) -> bool:
+def _has_name_tag(token: str, *, cache: dict[str, bool] | None = None) -> bool:
+    if cache is not None:
+        cached = cache.get(token)
+        if cached is not None:
+            return cached
+    found = False
     for parsed in _morph().parse(token):
         tag = str(parsed.tag)
         if any(marker in tag for marker in _NAME_TAGS):
-            return True
-    return False
+            found = True
+            break
+    if cache is not None:
+        cache[token] = found
+    return found
 
 
-def _is_proper_name(token: str, skip: Collection[str]) -> bool:
+def _is_proper_name(
+    token: str,
+    skip: Collection[str],
+    *,
+    name_cache: dict[str, bool] | None = None,
+) -> bool:
     folded = token.casefold()
     skip_folded = {item.casefold() for item in skip}
     if folded in skip_folded:
         return True
     capitalized = bool(token) and token[0].isupper()
-    return capitalized and (_has_name_tag(token) or _has_name_tag(folded))
+    return capitalized and (
+        _has_name_tag(token, cache=name_cache) or _has_name_tag(folded, cache=name_cache)
+    )
 
 
-def noun_tokens(text: str, *, skip: Collection[str] = frozenset()) -> set[str]:
+def noun_tokens(
+    text: str,
+    *,
+    skip: Collection[str] = frozenset(),
+    cache: dict[str, frozenset[str]] | None = None,
+    lemma_cache: dict[str, str | None] | None = None,
+    name_cache: dict[str, bool] | None = None,
+) -> set[str]:
     """Noun lemmas and matching surface forms. Names and non-nouns are dropped."""
+    nfc_text = _nfc(text)
+    if cache is not None:
+        cached = cache.get(nfc_text)
+        if cached is not None:
+            return set(cached)
     found: set[str] = set()
-    for token in _TOKEN.findall(_nfc(text)):
-        lemma = _lemma(token, skip=skip)
+    skip_folded = frozenset(item.casefold() for item in skip)
+    for token in _TOKEN.findall(nfc_text):
+        lemma = _lemma(
+            token, skip=skip_folded, cache=lemma_cache, name_cache=name_cache
+        )
         if lemma is None:
             continue
         found.add(token.casefold())
         found.add(lemma)
+    if cache is not None:
+        cache[nfc_text] = frozenset(found)
     return found
 
 
-def _lemma(token: str, *, skip: Collection[str] = frozenset()) -> str | None:
-    if _is_proper_name(token, skip):
+def _lemma(
+    token: str,
+    *,
+    skip: Collection[str] = frozenset(),
+    cache: dict[str, str | None] | None = None,
+    name_cache: dict[str, bool] | None = None,
+) -> str | None:
+    if cache is not None and token in cache:
+        return cache[token]
+    skip_folded = frozenset(item.casefold() for item in skip)
+    lemma = _lemma_uncached(token, skip_folded, name_cache=name_cache)
+    if cache is not None:
+        cache[token] = lemma
+    return lemma
+
+
+def _lemma_uncached(
+    token: str,
+    skip_folded: frozenset[str],
+    *,
+    name_cache: dict[str, bool] | None = None,
+) -> str | None:
+    if _is_proper_name(token, skip_folded, name_cache=name_cache):
         return None
     folded = token.casefold()
     if len(folded) < 3:
         return None
-    if folded in {item.casefold() for item in skip}:
+    if folded in skip_folded:
         return None
     from ..mcp_observatory.topics import topic_words
 
@@ -127,15 +180,24 @@ def _lemma(token: str, *, skip: Collection[str] = frozenset()) -> str | None:
     if not words:
         return None
     lemma = sorted(words)[0]
-    if lemma in {item.casefold() for item in skip}:
+    if lemma in skip_folded:
         return None
     return lemma
 
 
-def _tokens(text: str, *, skip: Collection[str] = frozenset()) -> list[str]:
+def _tokens(
+    text: str,
+    *,
+    skip: Collection[str] = frozenset(),
+    lemma_cache: dict[str, str | None] | None = None,
+    name_cache: dict[str, bool] | None = None,
+) -> list[str]:
     lemmas: list[str] = []
+    skip_folded = frozenset(item.casefold() for item in skip)
     for token in _TOKEN.findall(_nfc(text)):
-        lemma = _lemma(token, skip=skip)
+        lemma = _lemma(
+            token, skip=skip_folded, cache=lemma_cache, name_cache=name_cache
+        )
         if lemma is None:
             continue
         lemmas.append(lemma)
@@ -206,6 +268,8 @@ def compute_topic_findings(
     joined = _join_facts(session, scan)
     cluster_map = _cluster_topics(session, scan.corpus_id, scan.snapshot_id)
     skip_names = corpus_name_tokens(session, scan.corpus_id)
+    lemma_cache: dict[str, str | None] = {}
+    name_cache: dict[str, bool] = {}
 
     talk_tokens: dict[str, set[str]] = defaultdict(set)
     person_talks: dict[str, set[str]] = defaultdict(set)
@@ -229,7 +293,9 @@ def compute_topic_findings(
         if person in off_ids or person in excluded:
             continue
         own = own_words_of(row)
-        tokens = set(_tokens(own, skip=skip_names))
+        tokens = set(
+            _tokens(own, skip=skip_names, lemma_cache=lemma_cache, name_cache=name_cache)
+        )
         if cluster_map:
             cluster_key = cluster_map.get(row.message_id)
             if cluster_key:
@@ -268,6 +334,7 @@ def compute_topic_findings(
         )
         for person in visible
     ]
+    activity_by_id = {item.participant_id: item for item in activities}
     findings: list[dict[str, Any]] = []
     source = "clusters" if cluster_map else "tfidf"
 
@@ -317,7 +384,7 @@ def compute_topic_findings(
             seen.add(token)
             if len(chosen) == P11_MAX_TOPICS:
                 break
-        target = next(item for item in activities if item.participant_id == person)
+        target = activity_by_id[person]
         members, band = comparison_group(
             target, [item for item in activities if item.participant_id != person]
         )

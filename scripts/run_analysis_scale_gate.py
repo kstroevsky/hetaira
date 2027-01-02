@@ -683,11 +683,14 @@ def _run_worker(
     check_resume: bool = False,
 ) -> dict[str, Any]:
     object_root = database.with_suffix(".objects")
-    os.environ["PROMETHEUS_DATABASE_URL"] = f"sqlite:///{database}"
-    os.environ["PROMETHEUS_OBJECT_STORE"] = str(object_root)
-    os.environ["PROMETHEUS_SEED_DEMO"] = "false"
-    os.environ["PROMETHEUS_LINGUISTIC_ANALYSIS_BATCH_SIZE"] = str(batch_size)
-    os.environ["PROMETHEUS_CONVERSATION_GRAPH_BATCH_SIZE"] = str(batch_size)
+    worker_env = {
+        "PROMETHEUS_DATABASE_URL": f"sqlite:///{database}",
+        "PROMETHEUS_OBJECT_STORE": str(object_root),
+        "PROMETHEUS_SEED_DEMO": "false",
+        "PROMETHEUS_LINGUISTIC_ANALYSIS_BATCH_SIZE": str(batch_size),
+        "PROMETHEUS_CONVERSATION_GRAPH_BATCH_SIZE": str(batch_size),
+    }
+    previous_env = {key: os.environ.get(key) for key in worker_env}
 
     from prometheus_observatory.config import get_settings
     from prometheus_observatory.database import create_configured_engine
@@ -696,120 +699,130 @@ def _run_worker(
     from sqlalchemy import event, func, select
     from sqlalchemy.orm import sessionmaker
 
-    get_settings.cache_clear()
-    engine = create_configured_engine(f"sqlite:///{database}")
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    statements = StatementCounts()
+    engine = None
+    try:
+        os.environ.update(worker_env)
+        get_settings.cache_clear()
+        engine = create_configured_engine(f"sqlite:///{database}")
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        statements = StatementCounts()
 
-    def observe_statement(
-        _connection: Any,
-        _cursor: Any,
-        statement: str,
-        _parameters: Any,
-        _context: Any,
-        _executemany: bool,
-    ) -> None:
-        statements.observe(statement)
+        def observe_statement(
+            _connection: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _executemany: bool,
+        ) -> None:
+            statements.observe(statement)
 
-    with factory() as session:
-        snapshot = session.get(CorpusSnapshot, SNAPSHOT_ID)
-        if snapshot is None or snapshot.message_count != count:
-            raise AssertionError("worker database does not match requested frozen dataset")
-        before_bytes = _sqlite_used_bytes(session)
-        event.listen(engine, "before_cursor_execute", observe_statement)
-        started = time.monotonic()
-        durability: dict[str, Any]
-        processed = count
-        if analysis in CANCEL_RESUME_PRODUCERS:
-            completed, durability, processed = _run_cancel_resume_producer(
-                session, analysis, interrupt_after, count
-            )
-        elif analysis in SUPPORTED_PRODUCERS:
-            completed = _as_analysis_run(session, _execute_s1_producer(session, analysis))
-            durability = {
-                "interrupt_resume_supported": False,
-                "resume_mode": "not_supported_idempotent_replay_only",
-                "cancelled_after_processed": None,
-                "resumed_to_processed": processed,
-                "interrupt_resume_note": (
-                    "interrupt+resume is only supported for resumable STREAMING producers"
-                ),
-            }
-        else:
-            raise ValueError(f"unsupported analysis: {analysis}")
-        if completed.status != "completed":
-            raise AssertionError(f"analysis did not complete: {completed.status}")
-
-        output_counts = _output_counts(session, completed.id)
-        artifact_hashes = _artifact_hashes(session, completed.id)
-        resume_parity = None
-        if check_resume:
+        with factory() as session:
+            snapshot = session.get(CorpusSnapshot, SNAPSHOT_ID)
+            if snapshot is None or snapshot.message_count != count:
+                raise AssertionError("worker database does not match requested frozen dataset")
+            before_bytes = _sqlite_used_bytes(session)
+            event.listen(engine, "before_cursor_execute", observe_statement)
+            started = time.monotonic()
+            durability: dict[str, Any]
+            processed = count
             if analysis in CANCEL_RESUME_PRODUCERS:
-                from prometheus_observatory.conversation_graph import (
-                    ConversationGraphService,
+                completed, durability, processed = _run_cancel_resume_producer(
+                    session, analysis, interrupt_after, count
                 )
-                from prometheus_observatory.linguistic_analysis import (
-                    LinguisticAnalysisService,
-                )
-
-                if analysis == "linguistic-analysis":
-                    replayed = LinguisticAnalysisService(session).create(
-                        CORPUS_ID, include_local_parser=False
-                    )
-                else:
-                    replayed = ConversationGraphService(session).create(
-                        CORPUS_ID, include_encoder=False
-                    )
-                replay_counts = _output_counts(session, replayed.id)
-                replay_hashes = _artifact_hashes(session, replayed.id)
-                if (
-                    replayed.id != completed.id
-                    or replay_counts != output_counts
-                    or replay_hashes != artifact_hashes
-                ):
-                    raise AssertionError(
-                        "resume/idempotent replay changed row counts or artifact hashes"
-                    )
-                resume_parity = {
-                    "replayed_run_id": replayed.id,
-                    "row_counts_matched": True,
-                    "artifact_hashes_matched": True,
-                    "output_rows": replay_counts,
-                    "artifact_hashes": replay_hashes,
-                    "mode": "interrupt_resume",
-                    "interrupt_resume_supported": True,
+            elif analysis in SUPPORTED_PRODUCERS:
+                completed = _as_analysis_run(session, _execute_s1_producer(session, analysis))
+                durability = {
+                    "interrupt_resume_supported": False,
+                    "resume_mode": "not_supported_idempotent_replay_only",
+                    "cancelled_after_processed": None,
+                    "resumed_to_processed": processed,
+                    "interrupt_resume_note": (
+                        "interrupt+resume is only supported for resumable STREAMING producers"
+                    ),
                 }
             else:
-                resume_parity = _resume_parity(
-                    session, analysis, completed, output_counts, artifact_hashes
+                raise ValueError(f"unsupported analysis: {analysis}")
+            if completed.status != "completed":
+                raise AssertionError(f"analysis did not complete: {completed.status}")
+
+            output_counts = _output_counts(session, completed.id)
+            artifact_hashes = _artifact_hashes(session, completed.id)
+            resume_parity = None
+            if check_resume:
+                if analysis in CANCEL_RESUME_PRODUCERS:
+                    from prometheus_observatory.conversation_graph import (
+                        ConversationGraphService,
+                    )
+                    from prometheus_observatory.linguistic_analysis import (
+                        LinguisticAnalysisService,
+                    )
+
+                    if analysis == "linguistic-analysis":
+                        replayed = LinguisticAnalysisService(session).create(
+                            CORPUS_ID, include_local_parser=False
+                        )
+                    else:
+                        replayed = ConversationGraphService(session).create(
+                            CORPUS_ID, include_encoder=False
+                        )
+                    replay_counts = _output_counts(session, replayed.id)
+                    replay_hashes = _artifact_hashes(session, replayed.id)
+                    if (
+                        replayed.id != completed.id
+                        or replay_counts != output_counts
+                        or replay_hashes != artifact_hashes
+                    ):
+                        raise AssertionError(
+                            "resume/idempotent replay changed row counts or artifact hashes"
+                        )
+                    resume_parity = {
+                        "replayed_run_id": replayed.id,
+                        "row_counts_matched": True,
+                        "artifact_hashes_matched": True,
+                        "output_rows": replay_counts,
+                        "artifact_hashes": replay_hashes,
+                        "mode": "interrupt_resume",
+                        "interrupt_resume_supported": True,
+                    }
+                else:
+                    resume_parity = _resume_parity(
+                        session, analysis, completed, output_counts, artifact_hashes
+                    )
+                    resume_parity["mode"] = "not_supported_idempotent_replay_only"
+                    resume_parity["interrupt_resume_supported"] = False
+            elapsed = time.monotonic() - started
+            event.remove(engine, "before_cursor_execute", observe_statement)
+
+            result_rows = sum(output_counts.values())
+            task_rows = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(AnalysisTask)
+                    .where(AnalysisTask.run_id == completed.id)
                 )
-                resume_parity["mode"] = "not_supported_idempotent_replay_only"
-                resume_parity["interrupt_resume_supported"] = False
-        elapsed = time.monotonic() - started
-        event.remove(engine, "before_cursor_execute", observe_statement)
-
-        result_rows = sum(output_counts.values())
-        task_rows = int(
-            session.scalar(
-                select(func.count())
-                .select_from(AnalysisTask)
-                .where(AnalysisTask.run_id == completed.id)
+                or 0
             )
-            or 0
-        )
-        provenance_service = ExecutionProvenanceService(session)
-        attempts = provenance_service.attempts(completed.id)
-        after_bytes = _sqlite_used_bytes(session)
-        preflight = completed.configuration["resource_preflight"]
-        analysis_version = (
-            completed.configuration.get("analysis_version")
-            or completed.configuration.get("codebook")
-            or "unknown"
-        )
-        run_id = completed.id
-        status = completed.status
-
-    engine.dispose()
+            provenance_service = ExecutionProvenanceService(session)
+            attempts = provenance_service.attempts(completed.id)
+            after_bytes = _sqlite_used_bytes(session)
+            preflight = completed.configuration["resource_preflight"]
+            analysis_version = (
+                completed.configuration.get("analysis_version")
+                or completed.configuration.get("codebook")
+                or "unknown"
+            )
+            run_id = completed.id
+            status = completed.status
+    finally:
+        if engine is not None:
+            engine.dispose()
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        get_settings.cache_clear()
     rss_bytes = _process_max_rss_bytes()
     database_result_bytes = max(0, after_bytes - before_bytes)
     object_result_bytes = _directory_file_bytes(object_root)

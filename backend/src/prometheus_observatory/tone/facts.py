@@ -471,6 +471,9 @@ def build_tone_facts(session: Session, corpus_id: str, snapshot_id: str) -> int:
     return written
 
 
+_PLAY_CUES_IN_CHUNK = 5_000
+
+
 def play_cues(
     session: Session,
     corpus_id: str,
@@ -483,19 +486,24 @@ def play_cues(
     snapshot = session.get(CorpusSnapshot, snapshot_id)
     if snapshot is None or snapshot.corpus_id != corpus_id:
         return {}
-    rows = session.execute(
-        select(SnapshotToneFact.message_id, SnapshotToneFact.cues)
-        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotToneFact.snapshot_id)
-        .join(Message, Message.id == SnapshotToneFact.message_id)
-        .join(Conversation, Conversation.id == Message.conversation_id)
-        .where(
-            SnapshotToneFact.snapshot_id == snapshot_id,
-            SnapshotToneFact.corpus_id == corpus_id,
-            CorpusSnapshot.corpus_id == corpus_id,
-            Conversation.corpus_id == corpus_id,
-            SnapshotToneFact.message_id.in_(list(message_ids)),
+    unique_ids = list(dict.fromkeys(message_ids))
+    found: dict[str, dict[str, bool]] = {}
+    for offset in range(0, len(unique_ids), _PLAY_CUES_IN_CHUNK):
+        chunk = unique_ids[offset : offset + _PLAY_CUES_IN_CHUNK]
+        rows = session.execute(
+            select(SnapshotToneFact.message_id, SnapshotToneFact.cues)
+            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotToneFact.snapshot_id)
+            .join(Message, Message.id == SnapshotToneFact.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotToneFact.snapshot_id == snapshot_id,
+                SnapshotToneFact.corpus_id == corpus_id,
+                CorpusSnapshot.corpus_id == corpus_id,
+                Conversation.corpus_id == corpus_id,
+                SnapshotToneFact.message_id.in_(chunk),
+            )
         )
-    )
-    found = {message_id: play_cue_bits(int(mask)) for message_id, mask in rows}
+        for message_id, mask in rows:
+            found[message_id] = play_cue_bits(int(mask))
     empty = {"laugh": False, "echo": False, "play_words": False, "deadpan": False}
     return {message_id: found.get(message_id, dict(empty)) for message_id in message_ids}

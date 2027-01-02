@@ -65,29 +65,43 @@ Kernels:
 3. `hetaira_directed_triads_csr` (`indptr_len` and `indices_len` are explicit;
    mismatches return `HETAIRA_ERR_BOUNDS`)
 4. `hetaira_lsm_shuffle_exceed` (`shuffle_mean >= observed_mean`, matching `tone/lsm.py`)
-5. `hetaira_if_then_perm_exceed` (`|perm_diff| >= |obs_diff|`)
+5. `hetaira_lsm_shuffle_stats` (same LSM pass, writes every shuffle mean **and**
+   the exceed count so `tone/lsm.py` skips a second 200-shuffle Python score)
+6. `hetaira_if_then_perm_exceed` (`|perm_diff| >= |obs_diff|`)
+7. `hetaira_ipc_bootstrap_axes` (day-block IPC bootstrap for one person; draws
+   are Python PCG64 indices of shape `(B, D)`)
+8. `hetaira_sign_expected_share_batch` (FORM-04 `expected_share_e` for
+   `(sender, sign)` pairs, optional day-block bootstrap from Python draws)
 
 Untrusted pointers, lengths, UTF-8, CSR indices, and permutations return
-explicit integer error codes. Panics are caught at the FFI boundary.
+explicit integer error codes. Panics are caught at the FFI boundary. Every
+pointer argument has an explicit length; products use `checked_mul` and must
+fit in `isize::MAX`. Worker panics become `HETAIRA_ERR_INTERNAL`.
 
 ## Measured microbenchmarks
 
 Machine: Apple M1 Max, macOS, CPython 3.13.1, NumPy 2.5.3, `rustc 1.84.0`
-release `cdylib`. Times are median wall-clock seconds for the Python adapter
-(`use_native=False` vs `use_native=True`), including Python NFC on the Unicode
-path.
+release `cdylib`.
+Times are median wall-clock seconds for the Python adapter (`use_native=False`
+vs `use_native=True`), including adapter validation.
 
 | Kernel | Pure Python / NumPy | Rust `cdylib` | Speedup |
 | --- | ---: | ---: | ---: |
-| 100k messages UTF-8→cp→UTF-16 LUT + word spans | 0.578625 s | 1.635951 s | 0.35× |
-| 100k events Hawkes O(N) log-likelihood | 0.027456 s | 0.001196 s | 22.95× |
-| Directed triads, 500 nodes / 10k edges | 0.025857 s | 0.001300 s | 19.89× |
-| LSM 200 shuffles × 5,000 pairs | 1.605713 s | 0.001934 s | 830.33× |
-| If-then 20,000 day-permutations × 365 days | 0.108053 s | 0.002795 s | 38.65× |
+| 100k messages UTF-8→cp→UTF-16 LUT + word spans | 1.410405 s | 1.672029 s | 0.84× |
+| 100k events Hawkes O(N) log-likelihood | 0.027933 s | 0.001232 s | 22.67× |
+| Directed triads, 500 nodes / 10k edges | 0.024446 s | 0.001699 s | 14.39× |
+| LSM 200 shuffles × 5,000 pairs (`lsm_shuffle_stats`) | 1.626208 s | 0.035249 s | 46.13× |
+| LSM 200 shuffles × 64,000 pairs (`lsm_shuffle_stats`) | 20.336798 s | 0.410215 s | 49.58× |
+| `tone/lsm.py` 200 shuffles × 50,000 pairs | 10.658639 s | 0.509661 s | 20.91× |
+| If-then 20,000 day-permutations × 365 days | 0.434974 s | 0.217407 s | 2.00× |
+| IPC bootstrap, 200 draws, 8 people × 20 days | 0.036921 s | 0.000299 s | 123.48× |
+| FORM-04 expected share, 24 `(person, sign)` pairs | 0.012501 s | 0.000207 s | 60.39× |
 
-The Unicode scan is slower through `ctypes` on this corpus because each short
-message still pays two Python→C calls plus NFC. The numeric kernels are the
-ones that repay a native boundary: Hawkes, triads, LSM shuffles, and if-then
-permutations. Keep the Unicode kernels available for exact offset proofs and
-for callers that already batch work; do not treat a per-message `ctypes` hop as
-an automatic win.
+The Unicode scan stays slower through `ctypes` on this corpus because each short
+message still pays two Python→C calls plus NFC. The numeric kernels repay a
+native boundary: Hawkes, triads, LSM shuffles, if-then permutations, IPC
+bootstrap, and FORM-04 expected share. After `lsm_shuffle_stats`, `tone/lsm.py`
+no longer recomputes the 200 shuffle means in Python, so the 50k-pair helper is
+about 21× faster than `HETAIRA_DISABLE_NATIVE=1`. Keep the Unicode kernels
+available for exact offset proofs and for callers that already batch work; do
+not treat a per-message `ctypes` hop as an automatic win.

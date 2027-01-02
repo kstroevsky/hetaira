@@ -13,12 +13,12 @@ import bisect
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, select
+from sqlalchemy import and_, delete, insert, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -184,10 +184,53 @@ _STOP = frozenset(
 )
 _NICKNAME_SEEDS = frozenset({"бро", "рыжий", "рыжая", "босс", "шеф"})
 _MERGE_CUES = ("новый акк", "новый аккаунт", "это я", "я с другого", "сменил акк")
+_INSERT_BATCH = 1000
+_IN_CHUNK = 5000
 
 
 def _morph():
     return get_morph_analyzer()
+
+
+def _chunks(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _core_insert(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    table = model.__table__
+    for chunk in _chunks(rows, _INSERT_BATCH):
+        session.execute(insert(table), list(chunk))
+        session.flush()
+    rows.clear()
+
+
+def _morph_parses(token: str) -> tuple[tuple[str, str], ...]:
+    """Return ``(normal_form, tag_str)`` only. Never retain pymorphy ``Parse`` lists."""
+    found: list[tuple[str, str]] = []
+    for item in _morph().parse(token):
+        found.append((str(item.normal_form), str(item.tag)))
+    return tuple(found)
+
+
+def _first_parse_tag(token: str) -> str:
+    parses = _morph_parses(token)
+    return parses[0][1] if parses else ""
+
+
+def _looks_like_given_name(surface: str) -> bool:
+    text = nfc(surface)
+    key = lookup_key(text)
+    if len(text) < 3 or not text[:1].isupper() or key in _STOP or key in _PRONOUNS:
+        return False
+    for _normal, tag in _morph_parses(text):
+        if "Abbr" in tag or "Init" in tag:
+            continue
+        if ("Name" in tag or "Surn" in tag) and "sing" in tag:
+            return True
+    return False
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -293,9 +336,10 @@ def _known_gender(display: str) -> str | None:
         source_key = lookup_key(canonical)
         if source_key not in keys:
             continue
-        nomn_hits = []
+        nomn_hits: list[str] = []
         for item in _morph().parse(canonical):
             tag = item.tag
+            tag_str = str(tag)
             if "Name" not in tag or "sing" not in tag or "nomn" not in tag:
                 continue
             inflected = item.inflect({"nomn"})
@@ -303,13 +347,13 @@ def _known_gender(display: str) -> str | None:
                 continue
             if lookup_key(item.normal_form) != source_key:
                 continue
-            nomn_hits.append(item)
+            nomn_hits.append(tag_str)
         if not nomn_hits:
             continue
         chosen = nomn_hits[0]
-        if "femn" in chosen.tag:
+        if "femn" in chosen:
             return "femn"
-        if "masc" in chosen.tag:
+        if "masc" in chosen:
             return "masc"
     return None
 
@@ -453,6 +497,7 @@ def _scan_messages(session: Session, corpus_id: str, snapshot_id: str) -> list[S
             MessageRevision.message_id == Message.id,
         )
         .order_by(Message.sent_at.asc(), Message.id.asc())
+        .execution_options(yield_per=1000)
     )
     rows: list[ScanMessage] = []
     for (
@@ -508,11 +553,9 @@ def _clause_gender_number(text: str, span_end: int) -> tuple[str | None, str | N
         token = match.group(0)
         if lookup_key(token) in {"кто", "что", "ли", "какой", "какая"}:
             break
-        parses = _morph().parse(token)
-        if not parses:
+        gram = _first_parse_tag(token)
+        if not gram:
             continue
-        tag = parses[0].tag
-        gram = str(tag)
         if not any(mark in gram for mark in ("VERB", "PRTS", "ADJS", "PRTF")):
             continue
         if "plur" in gram:
@@ -587,20 +630,6 @@ def _span_in_non_own(start: int, end: int, ranges: list[tuple[int, int]]) -> boo
     return any(start >= left and end <= right for left, right in ranges)
 
 
-def _looks_like_given_name(surface: str) -> bool:
-    text = nfc(surface)
-    key = lookup_key(text)
-    if len(text) < 3 or not text[:1].isupper() or key in _STOP or key in _PRONOUNS:
-        return False
-    for item in _morph().parse(text):
-        tag = str(item.tag)
-        if "Abbr" in tag or "Init" in tag:
-            continue
-        if ("Name" in tag or "Surn" in tag) and "sing" in tag:
-            return True
-    return False
-
-
 def detect_mentions(
     text: str, latin_aliases: frozenset[str] | None = None
 ) -> list[MentionSpan]:
@@ -621,6 +650,7 @@ def detect_mentions(
 
     tokens = list(_TOKEN.finditer(text))
     lowered = [lookup_key(item.group(0)) for item in tokens]
+    name_cache: dict[str, bool] = {}
     for index, match in enumerate(tokens):
         if any(match.start() >= start and match.end() <= end for start, end in occupied):
             continue
@@ -640,13 +670,18 @@ def detect_mentions(
             kind = "public_figure"
         elif key in _NICKNAME_SEEDS:
             kind = "nickname"
-        elif (
-            candidates_for_form(surface)
-            or is_ambiguous_form(surface)
-            or _looks_like_given_name(surface)
-            or _latin_candidate(surface, latin_aliases)
-        ):
-            kind = "name"
+        else:
+            looks_like_name = name_cache.get(surface)
+            if looks_like_name is None:
+                looks_like_name = _looks_like_given_name(surface)
+                name_cache[surface] = looks_like_name
+            if (
+                candidates_for_form(surface)
+                or is_ambiguous_form(surface)
+                or looks_like_name
+                or _latin_candidate(surface, latin_aliases)
+            ):
+                kind = "name"
         if kind is None:
             continue
         # Possessive kinship ("моя мама") stays a NIL cue even at sentence start.
@@ -700,10 +735,27 @@ def _present(member: Member, when: datetime) -> bool:
     return member.first_seen <= when + PRESENCE_SLACK
 
 
-def _name_candidates(surface: str, members: dict[str, Member], when: datetime) -> list[str]:
+def _member_form_index(members: dict[str, Member]) -> dict[str, tuple[str, ...]]:
+    index: dict[str, set[str]] = defaultdict(set)
+    for pid, member in members.items():
+        for key in member.licensed:
+            index[key].add(pid)
+        for name in member.names:
+            index[lookup_key(name)].add(pid)
+    return {key: tuple(sorted(pids)) for key, pids in index.items()}
+
+
+def _name_candidates(
+    surface: str,
+    members: dict[str, Member],
+    when: datetime,
+    form_index: dict[str, tuple[str, ...]] | None = None,
+) -> list[str]:
     key = lookup_key(surface)
     hits: list[str] = []
-    for pid, member in members.items():
+    candidate_ids: Iterable[str] = members if form_index is None else form_index.get(key, ())
+    for pid in candidate_ids:
+        member = members[pid]
         if not _present(member, when):
             continue
         licensed = member.licensed
@@ -732,7 +784,14 @@ def _nil_forced(text: str, mention: MentionSpan) -> str | None:
     return None
 
 
-def _recency(member: Member, when: datetime) -> float:
+def _recency(
+    member: Member,
+    when: datetime,
+    cache: dict[tuple[str, datetime], float] | None = None,
+) -> float:
+    cache_key = (member.participant_id, when)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     times = member.message_times
     cutoff = bisect.bisect_left(times, when)
     score = 0.0
@@ -740,6 +799,8 @@ def _recency(member: Member, when: datetime) -> float:
     for moment in times[:cutoff]:
         delta = (when - moment).total_seconds()
         score += math.exp(-delta / tau)
+    if cache is not None:
+        cache[cache_key] = score
     return score
 
 
@@ -784,14 +845,32 @@ def _alias_probability(
     speaker_id: str | None,
     candidate_id: str,
     name_prior: float,
+    *,
+    member_count: int = 0,
+    comm_totals: dict[str, int] | None = None,
+    spk_totals: dict[tuple[str, str], int] | None = None,
 ) -> float:
-    key_s = (lookup_key(surface), speaker_id, candidate_id)
-    key_c = (lookup_key(surface), None, candidate_id)
+    surface_key = lookup_key(surface)
+    key_s = (surface_key, speaker_id, candidate_id)
+    key_c = (surface_key, None, candidate_id)
     if key_s in posteriors:
         return posteriors[key_s]
+    community_total = 0 if comm_totals is None else int(comm_totals.get(surface_key, 0))
     if key_c in posteriors:
-        return posteriors[key_c]
-    return name_prior
+        p_comm: float | None = posteriors[key_c]
+    elif community_total > 0:
+        prior = 1.0 / max(member_count, 1)
+        p_comm = (BETA * prior) / (community_total + BETA)
+    else:
+        p_comm = None
+    if p_comm is None:
+        return name_prior
+    speaker_total = 0
+    if speaker_id is not None and spk_totals is not None:
+        speaker_total = int(spk_totals.get((surface_key, speaker_id), 0))
+    if speaker_id is not None and speaker_total > 0:
+        return (ALPHA * p_comm) / (speaker_total + ALPHA)
+    return p_comm
 
 
 def _name_prior(
@@ -903,15 +982,26 @@ def _score_universe(
     posteriors: dict[tuple[str, str | None, str], float],
     reply_target: str | None,
     latin_fold: bool,
+    recency_cache: dict[tuple[str, datetime], float] | None = None,
+    member_count: int = 0,
+    comm_totals: dict[str, int] | None = None,
+    spk_totals: dict[tuple[str, str], int] | None = None,
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     priors = _name_prior(mention.surface_nfc, members, live_members)
-    recency_raw = {pid: _recency(members[pid], when) for pid in live_members}
+    recency_raw = {pid: _recency(members[pid], when, recency_cache) for pid in live_members}
     peak_recency = max(recency_raw.values()) if recency_raw else 0.0
     for pid in live_members:
         prior = priors.get(pid, 0.0)
         alias_p = _alias_probability(
-            posteriors, mention.surface_nfc, speaker_id, pid, prior
+            posteriors,
+            mention.surface_nfc,
+            speaker_id,
+            pid,
+            prior,
+            member_count=member_count,
+            comm_totals=comm_totals,
+            spk_totals=spk_totals,
         )
         recency = recency_raw[pid]
         recency_n = recency / peak_recency if peak_recency > 0 else 0.0
@@ -1082,24 +1172,38 @@ def run_person_resolve(
     speaker_times = _speaker_times(conversation_times)
 
     stored_posteriors: dict[tuple[str, str | None, str], float] = {}
-    for row in session.scalars(
-        select(ProfileAliasPosterior).where(
+    comm_totals: dict[str, int] = defaultdict(int)
+    spk_totals: dict[tuple[str, str], int] = defaultdict(int)
+    for surface_nfc, speaker_id, candidate_id, n_hard, probability in session.execute(
+        select(
+            ProfileAliasPosterior.surface_nfc,
+            ProfileAliasPosterior.speaker_id,
+            ProfileAliasPosterior.candidate_id,
+            ProfileAliasPosterior.n_hard,
+            ProfileAliasPosterior.probability,
+        ).where(
             ProfileAliasPosterior.corpus_id == corpus_id,
             ProfileAliasPosterior.snapshot_id == snapshot_id,
         )
     ):
-        stored_posteriors[(lookup_key(row.surface_nfc), row.speaker_id, row.candidate_id)] = float(
-            row.probability
-        )
+        surface_key = lookup_key(surface_nfc)
+        stored_posteriors[(surface_key, speaker_id, candidate_id)] = float(probability)
+        if speaker_id is None:
+            comm_totals[surface_key] += int(n_hard)
+        else:
+            spk_totals[(surface_key, speaker_id)] += int(n_hard)
 
     _clear_snapshot(session, corpus_id, snapshot_id)
 
     nil_clusters: dict[tuple[str, str | None, str], ProfileNilCluster] = {}
-    resolutions: list[ProfileMentionResolution] = []
+    resolution_rows: list[dict[str, Any]] = []
+    resolution_index: list[tuple[str, str, str | None, str, float]] = []
     hard_counts: dict[tuple[str, str | None, str], int] = defaultdict(int)
     discovery_bucket: dict[tuple[str, str | None], dict[str, Any]] = {}
     holdout_loss_before = 0.0
     holdout_n = 0
+    form_index = _member_form_index(members)
+    recency_cache: dict[tuple[str, datetime], float] = {}
     latin_aliases = frozenset(
         lookup_key(name)
         for member in members.values()
@@ -1139,34 +1243,43 @@ def run_person_resolve(
                 )
             ]
         for mention in quoted_mentions:
-            quoted = ProfileMentionResolution(
-                id=new_id(),
-                corpus_id=corpus_id,
-                snapshot_id=snapshot_id,
-                run_id=run_id,
-                message_id=row.message_id,
-                revision_id=row.revision_id,
-                span_start=mention.start,
-                span_end=mention.end,
-                surface_nfc=mention.surface_nfc[:240],
-                mention_kind=mention.kind,
-                speaker_id=row.speaker_id,
-                decision=DECISION_QUOTED,
-                target_participant_id=None,
-                nil_cluster_id=None,
-                posterior_json={},
-                entropy=0.0,
-                method=METHOD_CONTEXT,
-                is_reply_to_target=False,
-                hard_filter_trace={"non_own": True},
-                created_at=created_at,
+            quoted_id = new_id()
+            resolution_rows.append(
+                {
+                    "id": quoted_id,
+                    "corpus_id": corpus_id,
+                    "snapshot_id": snapshot_id,
+                    "run_id": run_id,
+                    "message_id": row.message_id,
+                    "revision_id": row.revision_id,
+                    "span_start": mention.start,
+                    "span_end": mention.end,
+                    "surface_nfc": mention.surface_nfc[:240],
+                    "mention_kind": mention.kind,
+                    "speaker_id": row.speaker_id,
+                    "decision": DECISION_QUOTED,
+                    "target_participant_id": None,
+                    "nil_cluster_id": None,
+                    "posterior_json": {},
+                    "entropy": 0.0,
+                    "method": METHOD_CONTEXT,
+                    "is_reply_to_target": False,
+                    "hard_filter_trace": {"non_own": True},
+                    "created_at": created_at,
+                }
             )
-            resolutions.append(quoted)
+            resolution_index.append(
+                (quoted_id, mention.surface_nfc[:240], row.speaker_id, DECISION_QUOTED, 0.0)
+            )
+            if len(resolution_rows) >= _INSERT_BATCH:
+                _core_insert(session, ProfileMentionResolution, resolution_rows)
         for mention in mentions:
             forced_nil = _nil_forced(row.text, mention)
             live: list[str] = []
             if mention.kind == "handle":
-                live = _name_candidates(mention.surface.lstrip("@"), members, row.sent_at)
+                live = _name_candidates(
+                    mention.surface.lstrip("@"), members, row.sent_at, form_index
+                )
             elif mention.kind in {"pronoun", "zero"}:
                 live = [
                     pid
@@ -1176,7 +1289,7 @@ def run_person_resolve(
             elif mention.kind == "nickname":
                 live = []
             else:
-                live = _name_candidates(mention.surface, members, row.sent_at)
+                live = _name_candidates(mention.surface, members, row.sent_at, form_index)
                 if not live:
                     # Unknown capitalised name: no member candidate.
                     live = []
@@ -1261,6 +1374,10 @@ def run_person_resolve(
                 posteriors=stored_posteriors,
                 reply_target=reply_target,
                 latin_fold=latin_fold,
+                recency_cache=recency_cache,
+                member_count=len(members),
+                comm_totals=comm_totals,
+                spk_totals=spk_totals,
             )
             # Signal 6: LOCAL_ONLY reranker stays offline; high entropy remains AMBIG.
             probs = _softmax(scores)
@@ -1291,29 +1408,38 @@ def run_person_resolve(
                 and reply_target == target_id
             )
             posterior_json = {key: round(probs.get(key, 0.0), 6) for key in sorted(probs)}
-            resolution = ProfileMentionResolution(
-                id=new_id(),
-                corpus_id=corpus_id,
-                snapshot_id=snapshot_id,
-                run_id=run_id,
-                message_id=row.message_id,
-                revision_id=row.revision_id,
-                span_start=mention.start,
-                span_end=mention.end,
-                surface_nfc=mention.surface_nfc[:240],
-                mention_kind=mention.kind,
-                speaker_id=row.speaker_id,
-                decision=decision,
-                target_participant_id=target_id,
-                nil_cluster_id=decided_nil or (nil_id if decision == DECISION_NIL else None),
-                posterior_json=posterior_json,
-                entropy=float(entropy),
-                method=method,
-                is_reply_to_target=is_reply,
-                hard_filter_trace=trace,
-                created_at=created_at,
+            resolution_id = new_id()
+            surface_nfc = mention.surface_nfc[:240]
+            resolution_rows.append(
+                {
+                    "id": resolution_id,
+                    "corpus_id": corpus_id,
+                    "snapshot_id": snapshot_id,
+                    "run_id": run_id,
+                    "message_id": row.message_id,
+                    "revision_id": row.revision_id,
+                    "span_start": mention.start,
+                    "span_end": mention.end,
+                    "surface_nfc": surface_nfc,
+                    "mention_kind": mention.kind,
+                    "speaker_id": row.speaker_id,
+                    "decision": decision,
+                    "target_participant_id": target_id,
+                    "nil_cluster_id": decided_nil
+                    or (nil_id if decision == DECISION_NIL else None),
+                    "posterior_json": posterior_json,
+                    "entropy": float(entropy),
+                    "method": method,
+                    "is_reply_to_target": is_reply,
+                    "hard_filter_trace": trace,
+                    "created_at": created_at,
+                }
             )
-            resolutions.append(resolution)
+            resolution_index.append(
+                (resolution_id, surface_nfc, row.speaker_id, decision, float(entropy))
+            )
+            if len(resolution_rows) >= _INSERT_BATCH:
+                _core_insert(session, ProfileMentionResolution, resolution_rows)
 
             if decision == DECISION_MEMBER and target_id and method in {
                 METHOD_HARD,
@@ -1352,131 +1478,189 @@ def run_person_resolve(
                 holdout_n += 1
 
     # Persist NIL clusters first so FKs in spirit stay consistent.
+    nil_rows = []
     for cluster in sorted(nil_clusters.values(), key=lambda item: item.id):
-        session.add(cluster)
+        nil_rows.append(
+            {
+                "id": cluster.id,
+                "corpus_id": cluster.corpus_id,
+                "snapshot_id": cluster.snapshot_id,
+                "nil_kind": cluster.nil_kind,
+                "label_nfc": cluster.label_nfc,
+                "speaker_id": cluster.speaker_id,
+                "evidence_message_ids": list(cluster.evidence_message_ids or []),
+                "created_at": cluster.created_at,
+            }
+        )
+    _core_insert(session, ProfileNilCluster, nil_rows)
+    _core_insert(session, ProfileMentionResolution, resolution_rows)
 
-    for resolution in resolutions:
-        session.add(resolution)
-
-    # Alias posteriors from hard counts + hierarchical prior. Soft labels do not train.
-    surfaces = sorted({lookup_key(item.surface_nfc) for item in resolutions})
+    # Sparse alias posteriors: persist only observed hard-bound triples.
+    member_ids = sorted(members)
     now = created_at
-    for surface in surfaces:
-        member_ids = sorted(members)
+    posterior_rows: list[dict[str, Any]] = []
+    hard_surfaces = sorted(
+        {
+            surface
+            for surface, _speaker, _pid in hard_counts
+            if hard_counts[(surface, _speaker, _pid)] > 0
+        }
+    )
+    for surface in hard_surfaces:
         community_total = sum(hard_counts[(surface, None, pid)] for pid in member_ids)
+        prior = 1.0 / max(len(member_ids), 1)
         for pid in member_ids:
             n_comm = hard_counts[(surface, None, pid)]
-            prior = 1.0 / max(len(member_ids), 1)
+            if n_comm <= 0:
+                continue
             p_comm = (n_comm + BETA * prior) / (community_total + BETA) if member_ids else 0.0
-            session.add(
-                ProfileAliasPosterior(
-                    id=new_id(),
-                    corpus_id=corpus_id,
-                    snapshot_id=snapshot_id,
-                    surface_nfc=surface[:240],
-                    speaker_id=None,
-                    candidate_id=pid,
-                    candidate_kind="member",
-                    n_hard=n_comm,
-                    n_human=0,
-                    probability=float(p_comm),
-                    valid_from=None,
-                    valid_to=None,
-                    updated_at=now,
-                )
+            posterior_rows.append(
+                {
+                    "id": new_id(),
+                    "corpus_id": corpus_id,
+                    "snapshot_id": snapshot_id,
+                    "surface_nfc": surface[:240],
+                    "speaker_id": None,
+                    "candidate_id": pid,
+                    "candidate_kind": "member",
+                    "n_hard": n_comm,
+                    "n_human": 0,
+                    "probability": float(p_comm),
+                    "valid_from": None,
+                    "valid_to": None,
+                    "updated_at": now,
+                }
             )
-        speakers = sorted({item.speaker_id for item in resolutions if item.speaker_id})
+            if len(posterior_rows) >= _INSERT_BATCH:
+                _core_insert(session, ProfileAliasPosterior, posterior_rows)
+        speakers = sorted(
+            {
+                speaker_id
+                for key_surface, speaker_id, _pid in hard_counts
+                if key_surface == surface
+                and speaker_id is not None
+                and hard_counts[(key_surface, speaker_id, _pid)] > 0
+            }
+        )
         for speaker_id in speakers:
             speaker_total = sum(hard_counts[(surface, speaker_id, pid)] for pid in member_ids)
             for pid in member_ids:
                 n_hard = hard_counts[(surface, speaker_id, pid)]
-                prior = 1.0 / max(len(member_ids), 1)
+                if n_hard <= 0:
+                    continue
                 p_comm = (hard_counts[(surface, None, pid)] + BETA * prior) / (
                     community_total + BETA
                 )
                 probability = (n_hard + ALPHA * p_comm) / (speaker_total + ALPHA)
-                session.add(
-                    ProfileAliasPosterior(
-                        id=new_id(),
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot_id,
-                        surface_nfc=surface[:240],
-                        speaker_id=speaker_id,
-                        candidate_id=pid,
-                        candidate_kind="member",
-                        n_hard=n_hard,
-                        n_human=0,
-                        probability=float(probability),
-                        valid_from=None,
-                        valid_to=None,
-                        updated_at=now,
-                    )
+                posterior_rows.append(
+                    {
+                        "id": new_id(),
+                        "corpus_id": corpus_id,
+                        "snapshot_id": snapshot_id,
+                        "surface_nfc": surface[:240],
+                        "speaker_id": speaker_id,
+                        "candidate_id": pid,
+                        "candidate_kind": "member",
+                        "n_hard": n_hard,
+                        "n_human": 0,
+                        "probability": float(probability),
+                        "valid_from": None,
+                        "valid_to": None,
+                        "updated_at": now,
+                    }
                 )
+                if len(posterior_rows) >= _INSERT_BATCH:
+                    _core_insert(session, ProfileAliasPosterior, posterior_rows)
+    _core_insert(session, ProfileAliasPosterior, posterior_rows)
 
     discoveries: list[ProfileAliasDiscovery] = []
+    discovery_rows: list[dict[str, Any]] = []
     for (_surface_key, proposed), bucket in sorted(
         discovery_bucket.items(), key=lambda item: (item[0][0], item[0][1] or "")
     ):
-        speakers = set(bucket["speakers"])
+        speakers_found = set(bucket["speakers"])
         day_count = len(bucket["days"])
         # Gates may later allow a bind; this run never auto-confirms.
-        _ = _discovery_ready(day_count, speakers, bool(bucket["reply"]))
-        discovery = ProfileAliasDiscovery(
-            id=new_id(),
-            corpus_id=corpus_id,
-            snapshot_id=snapshot_id,
-            surface_nfc=str(bucket["surface"])[:240],
-            proposed_participant_id=proposed,
-            miner="vocative_reply" if bucket["reply"] else "copresence",
-            evidence_message_ids=sorted(set(bucket["messages"])),
-            speaker_ids=sorted(speakers),
-            day_count=day_count,
-            status="pending",
-            created_at=created_at,
+        _ = _discovery_ready(day_count, speakers_found, bool(bucket["reply"]))
+        discovery_id = new_id()
+        discovery_rows.append(
+            {
+                "id": discovery_id,
+                "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
+                "surface_nfc": str(bucket["surface"])[:240],
+                "proposed_participant_id": proposed,
+                "miner": "vocative_reply" if bucket["reply"] else "copresence",
+                "evidence_message_ids": sorted(set(bucket["messages"])),
+                "speaker_ids": sorted(speakers_found),
+                "day_count": day_count,
+                "status": "pending",
+                "created_at": created_at,
+            }
         )
-        discoveries.append(discovery)
-        session.add(discovery)
+        discoveries.append(discovery_id)
+    _core_insert(session, ProfileAliasDiscovery, discovery_rows)
 
     # Merge hypotheses: display-name continuity or explicit declaration. Never stylometry alone.
     merge_rows = _propose_merges(session, corpus_id, snapshot_id, members, messages, created_at)
-    for item in merge_rows:
-        session.add(item)
+    merge_payload = [
+        {
+            "id": item.id,
+            "corpus_id": item.corpus_id,
+            "snapshot_id": item.snapshot_id,
+            "participant_a_id": item.participant_a_id,
+            "participant_b_id": item.participant_b_id,
+            "score": item.score,
+            "channels_json": item.channels_json,
+            "status": item.status,
+            "actor": item.actor,
+            "reason": item.reason,
+            "created_at": item.created_at,
+            "decided_at": item.decided_at,
+        }
+        for item in merge_rows
+    ]
+    _core_insert(session, IdentityMergeCandidate, merge_payload)
 
-    queue_groups: dict[tuple[str, str | None], list[ProfileMentionResolution]] = defaultdict(list)
-    for resolution in resolutions:
-        if resolution.decision == DECISION_AMBIG:
-            queue_groups[(resolution.surface_nfc, resolution.speaker_id)].append(resolution)
-    queue_items: list[ProfileDisambiguationQueue] = []
+    queue_groups: dict[tuple[str, str | None], list[tuple[str, float]]] = defaultdict(list)
+    for resolution_id, surface_nfc, speaker_id, decision, entropy in resolution_index:
+        if decision == DECISION_AMBIG:
+            queue_groups[(surface_nfc, speaker_id)].append((resolution_id, entropy))
+    queue_items: list[str] = []
+    queue_rows: list[dict[str, Any]] = []
     for (surface, speaker_id), items in sorted(
         queue_groups.items(), key=lambda pair: (pair[0][0], pair[0][1] or "")
     ):
-        mean_h = sum(item.entropy for item in items) / max(len(items), 1)
+        mean_h = sum(item[1] for item in items) / max(len(items), 1)
         leverage = len(items) * mean_h * 1.0
-        queue = ProfileDisambiguationQueue(
-            id=new_id(),
-            corpus_id=corpus_id,
-            snapshot_id=snapshot_id,
-            surface_nfc=surface[:240],
-            speaker_id=speaker_id,
-            mention_count=len(items),
-            entropy=float(mean_h),
-            leverage=float(leverage),
-            sample_resolution_ids=sorted(item.id for item in items)[:8],
-            status="open",
-            decided_target_id=None,
-            decided_kind=None,
-            actor=None,
-            decided_at=None,
+        queue_id = new_id()
+        queue_rows.append(
+            {
+                "id": queue_id,
+                "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
+                "surface_nfc": surface[:240],
+                "speaker_id": speaker_id,
+                "mention_count": len(items),
+                "entropy": float(mean_h),
+                "leverage": float(leverage),
+                "sample_resolution_ids": sorted(item[0] for item in items)[:8],
+                "status": "open",
+                "decided_target_id": None,
+                "decided_kind": None,
+                "actor": None,
+                "decided_at": None,
+            }
         )
-        queue_items.append(queue)
-        session.add(queue)
+        queue_items.append(queue_id)
+    _core_insert(session, ProfileDisambiguationQueue, queue_rows)
 
     session.flush()
     holdout_loss = holdout_loss_before / holdout_n if holdout_n else 0.0
     counts = {
-        DECISION_MEMBER: sum(1 for item in resolutions if item.decision == DECISION_MEMBER),
-        DECISION_NIL: sum(1 for item in resolutions if item.decision == DECISION_NIL),
-        DECISION_AMBIG: sum(1 for item in resolutions if item.decision == DECISION_AMBIG),
+        DECISION_MEMBER: sum(1 for item in resolution_index if item[3] == DECISION_MEMBER),
+        DECISION_NIL: sum(1 for item in resolution_index if item[3] == DECISION_NIL),
+        DECISION_AMBIG: sum(1 for item in resolution_index if item[3] == DECISION_AMBIG),
     }
     return {
         "run_id": run_id,
@@ -1523,6 +1707,13 @@ def _propose_merges(
             labels = {member.display_name, _first_token(member.display_name), *member.names}
             if any(label and lookup_key(label) in lookup_key(row.text) for label in labels):
                 declared_pairs.add(tuple(sorted((row.speaker_id, pid))))
+    vocabs: dict[str, set[str]] = defaultdict(set)
+    for row in messages:
+        if row.speaker_id is None:
+            continue
+        bucket = vocabs[row.speaker_id]
+        for tok in _TOKEN.findall(row.text):
+            bucket.add(lookup_key(tok))
     ids = sorted(members)
     proposed: list[IdentityMergeCandidate] = []
     for index, left in enumerate(ids):
@@ -1540,18 +1731,8 @@ def _propose_merges(
             if pair in declared_pairs:
                 channels.append("explicit_declaration")
             # Cheap stylometric overlap is recorded but never proposes alone.
-            vocab_a = {
-                lookup_key(tok)
-                for row in messages
-                if row.speaker_id == left
-                for tok in _TOKEN.findall(row.text)
-            }
-            vocab_b = {
-                lookup_key(tok)
-                for row in messages
-                if row.speaker_id == right
-                for tok in _TOKEN.findall(row.text)
-            }
+            vocab_a = vocabs.get(left, set())
+            vocab_b = vocabs.get(right, set())
             if vocab_a and vocab_b:
                 overlap = len(vocab_a & vocab_b) / len(vocab_a | vocab_b)
             else:
@@ -1610,7 +1791,7 @@ def mention_events(
     )
     revision_ids = sorted({row.revision_id for row in rows})
     texts: dict[str, str] = {}
-    if revision_ids:
+    for chunk in _chunks(revision_ids, _IN_CHUNK):
         pinned = session.execute(
             select(MessageRevision.id, MessageRevision.text, Message.id)
             .join(Message, Message.id == MessageRevision.message_id)
@@ -1625,7 +1806,7 @@ def mention_events(
             )
             .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
             .where(
-                MessageRevision.id.in_(revision_ids),
+                MessageRevision.id.in_(list(chunk)),
                 MessageRevision.message_id == Message.id,
                 SnapshotMessageRevision.snapshot_id == snapshot_id,
                 CorpusSnapshot.corpus_id == corpus_id,
@@ -1748,7 +1929,25 @@ def resolve_disambiguation_item(
                     ProfileAliasPosterior.candidate_id == target_id,
                 )
             ).scalar_one_or_none()
-            if posterior is not None:
+            if posterior is None:
+                session.add(
+                    ProfileAliasPosterior(
+                        id=new_id(),
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot_id,
+                        surface_nfc=lookup_key(item.surface_nfc)[:240],
+                        speaker_id=item.speaker_id,
+                        candidate_id=target_id,
+                        candidate_kind="member",
+                        n_hard=0,
+                        n_human=1,
+                        probability=0.95,
+                        valid_from=None,
+                        valid_to=None,
+                        updated_at=now,
+                    )
+                )
+            else:
                 posterior.n_human = int(posterior.n_human) + 1
                 posterior.probability = max(float(posterior.probability), 0.95)
                 posterior.updated_at = now

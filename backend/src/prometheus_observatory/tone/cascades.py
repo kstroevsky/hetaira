@@ -27,6 +27,7 @@ CASCADE_WINDOW = timedelta(minutes=10)
 TEXT_WINDOW = timedelta(minutes=5)
 CASCADE_NAMED = 3
 _BULK_INSERT_BATCH = 1000
+_SQL_IN_CHUNK = 5_000
 
 
 def _bulk_insert(session: Session, rows: list[dict[str, Any]]) -> None:
@@ -109,22 +110,43 @@ def _observation_named_counts(
     return counts
 
 
-def _edited_after(
-    session: Session, snapshot_id: str, message_id: str, after
-) -> bool:
+def _pinned_revisions(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    message_ids: list[str],
+) -> dict[str, MessageRevision]:
+    """Batch-load snapshot-pinned revisions for reacted messages."""
+    found: dict[str, MessageRevision] = {}
+    if not message_ids:
+        return found
+    ordered = list(dict.fromkeys(message_ids))
+    for start in range(0, len(ordered), _SQL_IN_CHUNK):
+        chunk = tuple(ordered[start : start + _SQL_IN_CHUNK])
+        rows = session.execute(
+            select(MessageRevision)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.revision_id == MessageRevision.id,
+            )
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot_id,
+                SnapshotMessageRevision.message_id.in_(chunk),
+                MessageRevision.message_id == Message.id,
+                Conversation.corpus_id == corpus_id,
+                CorpusSnapshot.corpus_id == corpus_id,
+            )
+        ).scalars()
+        for revision in rows:
+            found[revision.message_id] = revision
+    return found
+
+
+def _edited_after(pinned: MessageRevision | None, after) -> bool:
     """True only when the snapshot-pinned revision is an edit after the reaction."""
-    pinned = session.execute(
-        select(MessageRevision)
-        .join(
-            SnapshotMessageRevision,
-            SnapshotMessageRevision.revision_id == MessageRevision.id,
-        )
-        .where(
-            SnapshotMessageRevision.snapshot_id == snapshot_id,
-            SnapshotMessageRevision.message_id == message_id,
-            MessageRevision.message_id == message_id,
-        )
-    ).scalar_one_or_none()
     if pinned is None:
         return False
     if int(pinned.revision_number or 1) <= 1 and (pinned.revision_kind or "original") == "original":
@@ -143,6 +165,12 @@ def _records(
     rows = load_rows(session, corpus_id, snapshot_id)
     reactors = _named_reactors(session, corpus_id, snapshot_id)
     observed = _observation_named_counts(session, corpus_id, snapshot_id)
+    reacted_ids = [
+        row.message_id
+        for row in rows
+        if reactors.get(row.message_id) or int(observed.get(row.message_id, 0))
+    ]
+    pinned_of = _pinned_revisions(session, corpus_id, snapshot_id, reacted_ids)
     by_conv: dict[str, list[Any]] = defaultdict(list)
     for row in rows:
         by_conv[row.conversation_id].append(row)
@@ -175,7 +203,7 @@ def _records(
                     if nxt.sender_id is not None and nxt.sender_id == row.sender_id:
                         reaction_then_self_reply = True
             reaction_then_edit = bool(named) and _edited_after(
-                session, snapshot_id, row.message_id, first_react if stamps else None
+                pinned_of.get(row.message_id), first_react if stamps else None
             )
             records[row.message_id] = {
                 "named_reactions": named,

@@ -217,6 +217,15 @@ def _precompute_rate_cache(rows: list[dict[str, Any]]) -> dict[str, RateVector]:
     return cache
 
 
+def _rate_matrix(
+    message_ids: list[str], rate_cache: dict[str, RateVector]
+) -> np.ndarray:
+    rates = np.empty((len(message_ids), 7), dtype=np.float64)
+    for index, message_id in enumerate(message_ids):
+        rates[index] = rate_cache[message_id]
+    return rates
+
+
 def _lsm_scale_plan(
     session: Session,
     corpus_id: str,
@@ -388,10 +397,10 @@ def _native_within_day_lsm_shuffles(
     rng: np.random.Generator,
     draws: int,
 ) -> tuple[list[float], int] | None:
-    """Run the same within-day shuffle with the native exceed kernel.
+    """Run the same within-day shuffle with the native stats kernel.
 
-    Permutation order matches ``_python_within_day_lsm_shuffles``. Shuffle means
-    stay on the Python LSM scorer so FORM-20 accommodation remains bit-identical.
+    Permutation order matches ``_python_within_day_lsm_shuffles``. Means and the
+    exceed count come from one native pass, so FORM-20 skips a second Python score.
     """
     ordered_days = list(by_day.values())
     flat_pairs = [item for day_pairs in ordered_days for item in day_pairs]
@@ -404,7 +413,7 @@ def _native_within_day_lsm_shuffles(
             if key not in index_of:
                 index_of[key] = len(message_ids)
                 message_ids.append(key)
-    rates = np.asarray([rate_cache[message_id] for message_id in message_ids], dtype=np.float64)
+    rates = _rate_matrix(message_ids, rate_cache)
     parent_ids = np.asarray(
         [index_of[str(item["prev_id"])] for item in flat_pairs], dtype=np.uint32
     )
@@ -422,9 +431,8 @@ def _native_within_day_lsm_shuffles(
             order = rng.permutation(width)
             perms[shuffle, cursor : cursor + width] = cursor + order.astype(np.uint32)
             cursor += width
-    exceed: int | None
     try:
-        exceed = native_accel.lsm_shuffle_exceed(
+        exceed, means = native_accel.lsm_shuffle_stats(
             rates,
             parent_ids,
             reply_ids,
@@ -433,30 +441,28 @@ def _native_within_day_lsm_shuffles(
             observed_mean,
             EPSILON,
         )
+        return [float(value) for value in means.tolist()], int(exceed)
     except (native_accel.NativeAccelError, ValueError):
-        exceed = None
-    null_means: list[float] = []
-    for shuffle in range(draws):
-        scores: list[float] = []
-        cursor = 0
-        for day_pairs in ordered_days:
-            replies = [item["reply_id"] for item in day_pairs]
-            width = len(day_pairs)
-            mapped = perms[shuffle, cursor : cursor + width]
-            for item, dest in zip(day_pairs, mapped, strict=True):
-                scores.append(
-                    lsm_from_vectors(
-                        rate_cache[str(item["prev_id"])],
-                        rate_cache[str(replies[int(dest) - cursor])],
+        null_means: list[float] = []
+        for shuffle in range(draws):
+            scores: list[float] = []
+            cursor = 0
+            for day_pairs in ordered_days:
+                replies = [item["reply_id"] for item in day_pairs]
+                width = len(day_pairs)
+                mapped = perms[shuffle, cursor : cursor + width]
+                for item, dest in zip(day_pairs, mapped, strict=True):
+                    scores.append(
+                        lsm_from_vectors(
+                            rate_cache[str(item["prev_id"])],
+                            rate_cache[str(replies[int(dest) - cursor])],
+                        )
                     )
-                )
-            cursor += width
-        if scores:
-            null_means.append(float(sum(scores) / len(scores)))
-    python_exceed = sum(1 for item in null_means if item >= observed_mean)
-    if exceed is None or python_exceed != exceed:
+                cursor += width
+            if scores:
+                null_means.append(float(sum(scores) / len(scores)))
+        python_exceed = sum(1 for item in null_means if item >= observed_mean)
         return null_means, python_exceed
-    return null_means, int(exceed)
 
 
 def _within_day_lsm_shuffles(

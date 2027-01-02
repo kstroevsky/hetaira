@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -89,8 +89,6 @@ _DIMIN_SUFFIX = (
     "ок",
     "ек",
 )
-
-
 @dataclass(frozen=True, slots=True)
 class CultureRow:
     message_id: str
@@ -311,7 +309,7 @@ def scan_snapshot_rows(session: Session, corpus_id: str, snapshot_id: str) -> li
         )
     h0 = quietest_hour(hour_counts)
     talks = _assign_talks(raw)
-    return [
+    rows = [
         CultureRow(
             message_id=item["message_id"],
             revision_id=item["revision_id"],
@@ -331,6 +329,8 @@ def scan_snapshot_rows(session: Session, corpus_id: str, snapshot_id: str) -> li
         )
         for item in raw
     ]
+    raw.clear()
+    return rows
 
 
 def _assign_talks(raw: list[dict[str, Any]]) -> dict[str, str]:
@@ -430,21 +430,22 @@ def _variant_link(left: str, right: str) -> bool:
 def _candidate_variant_pairs(keys: list[str]) -> set[tuple[str, str]]:
     buckets: dict[str, list[str]] = defaultdict(list)
     trigram_df: dict[str, int] = defaultdict(int)
-    key_trigrams: dict[str, set[str]] = {}
+    key_grams: list[tuple[str, tuple[str, ...]]] = []
     for key in keys:
         buckets["e:" + _collapse_elong(key)].append(key)
         head, _, rest = key.partition(" ")
         buckets["d:" + _diminutive_base(head) + "|" + rest].append(key)
-        grams = _char_trigrams(key)
-        key_trigrams[key] = grams
+        grams = tuple(_char_trigrams(key))
+        key_grams.append((key, grams))
         for gram in grams:
             trigram_df[gram] += 1
     rare_cut = max(2, len(keys) // 8)
-    for key, grams in key_trigrams.items():
+    for key, grams in key_grams:
         rare = [gram for gram in grams if trigram_df[gram] <= rare_cut]
         chosen = rare or sorted(grams)[:2]
         for gram in chosen:
             buckets["t:" + gram].append(key)
+    del key_grams
     pairs: set[tuple[str, str]] = set()
     for group in buckets.values():
         uniq = sorted(set(group))
@@ -527,29 +528,57 @@ def visible_adopters(
 
 
 def compute_phrase_lineages(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    rows: Sequence[CultureRow] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = [
-        row
-        for row in scan_snapshot_rows(session, corpus_id, snapshot_id)
-        if not row.forwarded and row.own
-    ]
+    scanned = (
+        scan_snapshot_rows(session, corpus_id, snapshot_id) if rows is None else rows
+    )
+    rows = [row for row in scanned if not row.forwarded and row.own]
     if not rows:
         return []
     hidden = hidden_person_ids(session, corpus_id)
     live = live_participant_ids(session, corpus_id)
     snapshot_last = max(row.activity_day for row in rows)
-    uses: dict[str, list[tuple[CultureRow, int, int]]] = defaultdict(list)
+    interned: dict[str, str] = {}
+
+    def intern(value: str) -> str:
+        found = interned.get(value)
+        if found is None:
+            interned[value] = value
+            return value
+        return found
+
+    speaker_index: dict[str, int] = {}
+    talk_index: dict[str, int] = {}
+
+    def _bit(index_map: dict[str, int], value: str) -> int:
+        found = index_map.get(value)
+        if found is None:
+            found = len(index_map)
+            index_map[value] = found
+        return 1 << found
+
+    key_count: dict[str, int] = defaultdict(int)
+    key_speakers: dict[str, int] = defaultdict(int)
+    key_talks: dict[str, int] = defaultdict(int)
     for row in rows:
         seen: set[str] = set()
-        for key, start, end in _ngrams(row):
+        for key, _start, _end in _ngrams(row):
+            key = intern(key)
             if key in seen:
                 continue
             seen.add(key)
-            uses[key].append((row, start, end))
-    keys = sorted(uses)
+            key_count[key] += 1
+            if row.sender_id is not None:
+                key_speakers[key] |= _bit(speaker_index, row.sender_id)
+            key_talks[key] |= _bit(talk_index, row.talk_id)
+    keys = sorted(key_count)
     parent = {key: key for key in keys}
-    members_of: dict[str, set[str]] = {key: {key} for key in keys}
+    members_of: dict[str, set[str]] = {}
 
     def find(key: str) -> str:
         while parent[key] != key:
@@ -557,29 +586,65 @@ def compute_phrase_lineages(
             key = parent[key]
         return key
 
+    def cluster_members(root: str) -> set[str]:
+        found = members_of.get(root)
+        return found if found is not None else {root}
+
     for left, right in sorted(_candidate_variant_pairs(keys)):
         if not _variant_link(left, right):
             continue
         root_l, root_r = find(left), find(right)
         if root_l == root_r:
             continue
+        left_members = cluster_members(root_l)
+        right_members = cluster_members(root_r)
         if any(
             _yo_incompatible(member_l, member_r)
-            for member_l in members_of[root_l]
-            for member_r in members_of[root_r]
+            for member_l in left_members
+            for member_r in right_members
         ):
             continue
         keep, drop = (root_l, root_r) if root_l < root_r else (root_r, root_l)
         parent[drop] = keep
-        members_of[keep] |= members_of[drop]
-        del members_of[drop]
+        members_of[keep] = left_members | right_members
+        members_of.pop(drop, None)
     clusters: dict[str, list[str]] = defaultdict(list)
     for key in keys:
         clusters[find(key)].append(key)
 
-    cards: list[dict[str, Any]] = []
+    candidate_clusters: dict[str, list[str]] = {}
+    candidate_keys: set[str] = set()
     for root, members in clusters.items():
         members = sorted(members)
+        count_sum = sum(key_count[key] for key in members)
+        speakers_bits = 0
+        talks_bits = 0
+        for key in members:
+            speakers_bits |= key_speakers[key]
+            talks_bits |= key_talks[key]
+        if (
+            count_sum < _MIN_USES
+            or speakers_bits.bit_count() < _MIN_PEOPLE
+            or talks_bits.bit_count() < _MIN_TALKS
+        ):
+            continue
+        candidate_clusters[root] = members
+        candidate_keys.update(members)
+    del key_count, key_speakers, key_talks, clusters, speaker_index, talk_index
+
+    uses: dict[str, list[tuple[CultureRow, int, int]]] = defaultdict(list)
+    if candidate_keys:
+        for row in rows:
+            seen_keys: set[str] = set()
+            for key, start, end in _ngrams(row):
+                key = interned.get(key, key)
+                if key not in candidate_keys or key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                uses[key].append((row, start, end))
+
+    cards: list[dict[str, Any]] = []
+    for root, members in candidate_clusters.items():
         hits: list[tuple[CultureRow, int, int, str]] = []
         seen_msg: set[str] = set()
         for key in members:
