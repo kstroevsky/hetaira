@@ -1385,6 +1385,12 @@ class ImportService:
                         "source_sender_name": rec.sender_name,
                         "sender_external_id": rec.sender_external_id,
                         "hetaira_merge": rec.merge_provenance(),
+                        **(
+                            {"forwarded_from": rec.forwarded_from}
+                            if rec.forwarded_from
+                            and not rec.source_metadata.get("forwarded_from")
+                            else {}
+                        ),
                     },
                 )
                 message_cache[rec.external_id] = message

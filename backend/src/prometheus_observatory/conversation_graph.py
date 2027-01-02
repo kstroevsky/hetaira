@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import re
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -82,6 +82,7 @@ ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 ENCODER_FEATURE_PRODUCER_VERSION = "multilingual-e5-query-embedding-f32@0.2.0"
 CANDIDATE_POLICY_VERSION = "strict-prior-reply-candidates@0.3.0"
 CANDIDATE_FEATURE_POLICY_VERSION = "reply-candidate-features@0.2.0"
+_SQL_IN_CHUNK = 5_000
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
 SECOND_PERSON_PATTERN = re.compile(
     r"\b(?:ты|тебя|тебе|тобой|вы|вас|вам|вами|твой|твоя|твоё|твое|твои|"
@@ -1540,6 +1541,15 @@ class ConversationGraphService:
             rows = self._rows(snapshot.corpus_id, run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
+            explicit_of = self._explicit_targets_for_batch(
+                snapshot.corpus_id,
+                run.snapshot_id,
+                rows,
+            )
+            annotation_rows: list[dict[str, Any]] = []
+            response_rows: list[dict[str, Any]] = []
+            discourse_rows: list[dict[str, Any]] = []
+            derivation_rows: list[dict[str, Any]] = []
             for row in rows:
                 if active_conversation_id != row.conversation_id:
                     history.clear()
@@ -1568,12 +1578,19 @@ class ConversationGraphService:
                 while history and history[0].sent_at < horizon:
                     history.popleft()
                 candidates = [item for item in history if item.sent_at < row.sent_at]
-                explicit = self._explicit_target(
-                    snapshot.corpus_id,
-                    run.snapshot_id,
-                    row,
-                    sequence_by_message=sequence_by_message,
-                )
+                explicit = explicit_of.get(row.message_id)
+                if explicit is not None:
+                    sequence_index = sequence_by_message.get(explicit.message_id)
+                    if sequence_index is None:
+                        rebuilt = conversation_sequence_map(
+                            self.session,
+                            corpus_id=snapshot.corpus_id,
+                            snapshot_id=snapshot.id,
+                            conversation_id=explicit.conversation_id,
+                        )
+                        sequence_by_message.update(rebuilt)
+                        sequence_index = rebuilt.get(explicit.message_id)
+                    explicit = replace(explicit, sequence_index=sequence_index)
                 if not row.text.strip():
                     diagnostics["empty_source_messages"] += 1
                 if row.reply_to_external_id and explicit is None:
@@ -1625,12 +1642,32 @@ class ConversationGraphService:
                             ranked_universe,
                             ranked,
                             LEXICAL_METHOD,
+                            annotation_rows=annotation_rows,
+                            response_rows=response_rows,
+                            derivation_rows=derivation_rows,
                         )
                     )
                 if ranked:
-                    watchdog.add_result_bytes(self._persist_discourse(run, row, ranked))
+                    watchdog.add_result_bytes(
+                        self._persist_discourse(
+                            run,
+                            row,
+                            ranked,
+                            annotation_rows=annotation_rows,
+                            discourse_rows=discourse_rows,
+                            derivation_rows=derivation_rows,
+                        )
+                    )
                 if row.text.strip():
                     pending_history.append(row)
+            if annotation_rows:
+                bulk_insert_chunks(self.session, Annotation, annotation_rows)
+            if response_rows:
+                bulk_insert_chunks(self.session, ResponseRelation, response_rows)
+            if discourse_rows:
+                bulk_insert_chunks(self.session, DiscourseRelation, discourse_rows)
+            if derivation_rows:
+                bulk_insert_chunks(self.session, DerivationEdge, derivation_rows)
             cursor = SnapshotCursor.from_values(
                 conversation_id=rows[-1].conversation_id,
                 resolved_timestamp=rows[-1].sent_at,
@@ -1673,7 +1710,9 @@ class ConversationGraphService:
             for task in (candidate_task, lexical_task, discourse_task):
                 task.progress = progress
             run.progress = progress * 0.8
-            watchdog.add_result_bytes(_json_result_bytes(candidate_task.checkpoint))
+            # Checkpoint bytes are resume state, not analysis results. Counting the
+            # full serialized checkpoint on every batch double-counts and can trip
+            # result_bytes even when persisted annotations stay within budget.
             budget = watchdog.check()
             candidate_task.checkpoint = {
                 **candidate_task.checkpoint,
@@ -2090,104 +2129,122 @@ class ConversationGraphService:
         candidate_universe: list[RankedCandidate],
         ranked: list[RankedCandidate],
         method: str,
+        *,
+        annotation_rows: list[dict[str, Any]],
+        response_rows: list[dict[str, Any]],
+        derivation_rows: list[dict[str, Any]],
     ) -> int:
-        annotation = Annotation(
-            id=new_id(),
-            snapshot_id=run.snapshot_id,
-            run_id=run.id,
-            object_type="message_pair_ranking",
-            object_id=source.message_id,
-            kind="responds_to_candidates",
-            value={
-                "relation_type": "RESPONDS_TO",
-                "method": method,
-                "source_message_id": source.message_id,
-                "source_revision_id": source.revision_id,
-                "score_semantics": "uncalibrated_similarity",
-                "candidate_policy_version": CANDIDATE_POLICY_VERSION,
-                "feature_policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
-                "feature_role": "challenger_features_only",
-                "candidate_universe_size": len(candidate_universe),
-                "ranked_result_limit": int(run.configuration["result_limit"]),
-                "accepted_edge": False,
-            },
-            evidence=[self._row_evidence(source)]
-            + [self._row_evidence(candidate.row) for candidate in candidate_universe],
-            status="provisional",
-            raw_confidence=None,
-            calibrated_confidence=None,
-            alternatives=[
-                {
-                    "value": {
-                        "target_message_id": candidate.row.message_id,
-                        "target_revision_id": candidate.row.revision_id,
-                        "raw_score": candidate.score,
-                        "rank": rank,
-                        "source_native": candidate.source_native,
-                        "candidate_origin": (
-                            "source_native_out_of_window"
-                            if candidate.source_native
-                            and candidate.row.sent_at
-                            < source.sent_at
-                            - timedelta(hours=int(run.configuration["gap_hours"]))
-                            else "bounded_history"
-                        ),
-                        "candidate_features": candidate.features,
-                        "proposal_eligible": self._proposal_eligibility(
-                            source.reply_to_external_id,
-                            candidate.row.external_id,
-                            rank,
-                            candidate.score,
-                        )[0],
-                        "eligibility_reasons": self._proposal_eligibility(
-                            source.reply_to_external_id,
-                            candidate.row.external_id,
-                            rank,
-                            candidate.score,
-                        )[1],
-                        "target_evidence": self._row_evidence(candidate.row),
-                    }
+        created_at = datetime.now(UTC)
+        annotation_id = new_id()
+        value = {
+            "relation_type": "RESPONDS_TO",
+            "method": method,
+            "source_message_id": source.message_id,
+            "source_revision_id": source.revision_id,
+            "score_semantics": "uncalibrated_similarity",
+            "candidate_policy_version": CANDIDATE_POLICY_VERSION,
+            "feature_policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
+            "feature_role": "challenger_features_only",
+            "candidate_universe_size": len(candidate_universe),
+            "ranked_result_limit": int(run.configuration["result_limit"]),
+            "accepted_edge": False,
+        }
+        evidence = [self._row_evidence(source)] + [
+            self._row_evidence(candidate.row) for candidate in candidate_universe
+        ]
+        alternatives = [
+            {
+                "value": {
+                    "target_message_id": candidate.row.message_id,
+                    "target_revision_id": candidate.row.revision_id,
+                    "raw_score": candidate.score,
+                    "rank": rank,
+                    "source_native": candidate.source_native,
+                    "candidate_origin": (
+                        "source_native_out_of_window"
+                        if candidate.source_native
+                        and candidate.row.sent_at
+                        < source.sent_at - timedelta(hours=int(run.configuration["gap_hours"]))
+                        else "bounded_history"
+                    ),
+                    "candidate_features": candidate.features,
+                    "proposal_eligible": self._proposal_eligibility(
+                        source.reply_to_external_id,
+                        candidate.row.external_id,
+                        rank,
+                        candidate.score,
+                    )[0],
+                    "eligibility_reasons": self._proposal_eligibility(
+                        source.reply_to_external_id,
+                        candidate.row.external_id,
+                        rank,
+                        candidate.score,
+                    )[1],
+                    "target_evidence": self._row_evidence(candidate.row),
                 }
-                for rank, candidate in enumerate(candidate_universe, start=1)
-            ],
-            provenance=self._provenance(run, method),
+            }
+            for rank, candidate in enumerate(candidate_universe, start=1)
+        ]
+        annotation_rows.append(
+            {
+                "id": annotation_id,
+                "snapshot_id": run.snapshot_id,
+                "run_id": run.id,
+                "object_type": "message_pair_ranking",
+                "object_id": source.message_id,
+                "kind": "responds_to_candidates",
+                "value": value,
+                "evidence": evidence,
+                "status": "provisional",
+                "raw_confidence": None,
+                "calibrated_confidence": None,
+                "alternatives": alternatives,
+                "provenance": self._provenance(run, method),
+                "superseded_by": None,
+                "payload_chunk_id": None,
+                "payload_row_index": None,
+                "created_at": created_at,
+            }
         )
-        self.session.add(annotation)
         rank_by_target = {
             candidate.row.message_id: rank
             for rank, candidate in enumerate(candidate_universe, start=1)
         }
-        self.session.add_all(
-            ResponseRelation(
-                id=new_id(),
-                snapshot_id=run.snapshot_id,
-                run_id=run.id,
-                source_message_id=source.message_id,
-                target_message_id=candidate.row.message_id,
-                source_revision_id=source.revision_id,
-                target_revision_id=candidate.row.revision_id,
-                relation_type="RESPONDS_TO",
-                annotation_id=annotation.id,
-                confidence=candidate.score,
-                explicit=False,
-                scoring_method=method,
-                rank=rank_by_target[candidate.row.message_id],
-                status="provisional",
-            )
+        response_rows.extend(
+            {
+                "id": new_id(),
+                "snapshot_id": run.snapshot_id,
+                "run_id": run.id,
+                "source_message_id": source.message_id,
+                "target_message_id": candidate.row.message_id,
+                "source_revision_id": source.revision_id,
+                "target_revision_id": candidate.row.revision_id,
+                "relation_type": "RESPONDS_TO",
+                "annotation_id": annotation_id,
+                "confidence": candidate.score,
+                "explicit": False,
+                "scoring_method": method,
+                "rank": rank_by_target[candidate.row.message_id],
+                "status": "provisional",
+                "created_at": created_at,
+            }
             for candidate in ranked
         )
-        self._derive(
-            source,
-            annotation.id,
-            run.id,
-            "PROPOSES_RESPONSE_CANDIDATES",
-            targets=[candidate.row for candidate in candidate_universe],
+        derivation_rows.extend(
+            self._derive_rows(
+                source,
+                annotation_id,
+                run.id,
+                "PROPOSES_RESPONSE_CANDIDATES",
+                targets=[candidate.row for candidate in candidate_universe],
+                created_at=created_at,
+            )
         )
         return _json_result_bytes(
             {
-                "value": annotation.value,
-                "evidence": annotation.evidence,
-                "alternatives": annotation.alternatives,
+                "value": value,
+                "evidence": evidence,
+                "alternatives": alternatives,
             }
         )
 
@@ -2196,8 +2253,13 @@ class ConversationGraphService:
         run: AnalysisRun,
         source: MessageRow,
         ranked: list[RankedCandidate],
+        *,
+        annotation_rows: list[dict[str, Any]],
+        discourse_rows: list[dict[str, Any]],
+        derivation_rows: list[dict[str, Any]],
     ) -> int:
         persisted_bytes = 0
+        created_at = datetime.now(UTC)
         for rank, candidate in enumerate(ranked, start=1):
             eligible, eligibility_reasons = self._proposal_eligibility(
                 source.reply_to_external_id,
@@ -2209,58 +2271,70 @@ class ConversationGraphService:
                 continue
             for proposal in self._discourse_proposals(source, candidate.row, candidate.score):
                 relation_type = proposal["relation_type"]
-                annotation = Annotation(
-                    id=new_id(),
-                    snapshot_id=run.snapshot_id,
-                    run_id=run.id,
-                    object_type="message_pair",
-                    object_id=source.message_id,
-                    kind="discourse_relation",
-                    value={
-                        "relation_type": relation_type,
+                annotation_id = new_id()
+                value = {
+                    "relation_type": relation_type,
+                    "source_message_id": source.message_id,
+                    "target_message_id": candidate.row.message_id,
+                    "method": ANALYSIS_VERSION,
+                    "accepted_edge": False,
+                    "eligibility_reasons": eligibility_reasons,
+                    "structural_basis": proposal["structural_basis"],
+                    "context_evidence": [
+                        self._row_evidence(source),
+                        self._row_evidence(candidate.row),
+                    ],
+                }
+                annotation_rows.append(
+                    {
+                        "id": annotation_id,
+                        "snapshot_id": run.snapshot_id,
+                        "run_id": run.id,
+                        "object_type": "message_pair",
+                        "object_id": source.message_id,
+                        "kind": "discourse_relation",
+                        "value": value,
+                        "evidence": proposal["evidence"],
+                        "status": "provisional",
+                        "raw_confidence": None,
+                        "calibrated_confidence": None,
+                        "alternatives": [],
+                        "provenance": self._provenance(run, ANALYSIS_VERSION),
+                        "superseded_by": None,
+                        "payload_chunk_id": None,
+                        "payload_row_index": None,
+                        "created_at": created_at,
+                    }
+                )
+                discourse_rows.append(
+                    {
+                        "id": new_id(),
+                        "snapshot_id": run.snapshot_id,
+                        "run_id": run.id,
                         "source_message_id": source.message_id,
                         "target_message_id": candidate.row.message_id,
-                        "method": ANALYSIS_VERSION,
-                        "accepted_edge": False,
-                        "eligibility_reasons": eligibility_reasons,
-                        "structural_basis": proposal["structural_basis"],
-                        "context_evidence": [
-                            self._row_evidence(source),
-                            self._row_evidence(candidate.row),
-                        ],
-                    },
-                    evidence=proposal["evidence"],
-                    status="provisional",
-                    raw_confidence=None,
-                    calibrated_confidence=None,
-                    alternatives=[],
-                    provenance=self._provenance(run, ANALYSIS_VERSION),
+                        "source_revision_id": source.revision_id,
+                        "target_revision_id": candidate.row.revision_id,
+                        "relation_type": relation_type,
+                        "annotation_id": annotation_id,
+                        "scoring_method": ANALYSIS_VERSION,
+                        "raw_score": candidate.score,
+                        "status": "provisional",
+                        "created_at": created_at,
+                    }
                 )
-                self.session.add(annotation)
-                relation = DiscourseRelation(
-                    id=new_id(),
-                    snapshot_id=run.snapshot_id,
-                    run_id=run.id,
-                    source_message_id=source.message_id,
-                    target_message_id=candidate.row.message_id,
-                    source_revision_id=source.revision_id,
-                    target_revision_id=candidate.row.revision_id,
-                    relation_type=relation_type,
-                    annotation_id=annotation.id,
-                    scoring_method=ANALYSIS_VERSION,
-                    raw_score=candidate.score,
-                    status="provisional",
-                )
-                self.session.add(relation)
-                self._derive(
-                    source,
-                    annotation.id,
-                    run.id,
-                    "PROPOSES_DISCOURSE_RELATION",
-                    targets=[candidate.row],
+                derivation_rows.extend(
+                    self._derive_rows(
+                        source,
+                        annotation_id,
+                        run.id,
+                        "PROPOSES_DISCOURSE_RELATION",
+                        targets=[candidate.row],
+                        created_at=created_at,
+                    )
                 )
                 persisted_bytes += _json_result_bytes(
-                    {"value": annotation.value, "evidence": annotation.evidence}
+                    {"value": value, "evidence": proposal["evidence"]}
                 )
         return persisted_bytes
 
@@ -2846,17 +2920,8 @@ class ConversationGraphService:
             .limit(1)
         )
 
-    def _explicit_target(
-        self,
-        corpus_id: str,
-        snapshot_id: str,
-        source: MessageRow,
-        *,
-        sequence_by_message: dict[str, int] | None = None,
-    ) -> MessageRow | None:
-        if not source.reply_to_external_id:
-            return None
-        row = self.session.execute(
+    def _explicit_target_statement(self, corpus_id: str, snapshot_id: str):
+        return (
             select(
                 Message.id,
                 Message.conversation_id,
@@ -2887,12 +2952,10 @@ class ConversationGraphService:
             .where(
                 SnapshotMessageRevision.snapshot_id == snapshot_id,
                 Conversation.corpus_id == corpus_id,
-                Message.conversation_id == source.conversation_id,
-                Message.external_id == source.reply_to_external_id,
             )
-        ).one_or_none()
-        if row is None:
-            return None
+        )
+
+    def _message_row_from_explicit(self, row: Any) -> MessageRow:
         (
             message_id,
             conversation_id,
@@ -2904,19 +2967,6 @@ class ConversationGraphService:
             text_hash,
             participant_id,
         ) = row
-        sequence_index = None
-        if sequence_by_message is not None:
-            sequence_index = sequence_by_message.get(message_id)
-        if sequence_index is None:
-            rebuilt = conversation_sequence_map(
-                self.session,
-                corpus_id=corpus_id,
-                snapshot_id=snapshot_id,
-                conversation_id=conversation_id,
-            )
-            if sequence_by_message is not None:
-                sequence_by_message.update(rebuilt)
-            sequence_index = rebuilt.get(message_id)
         sent_at = utc(resolved_timestamp) or resolved_timestamp
         return MessageRow(
             message_id=message_id,
@@ -2928,8 +2978,75 @@ class ConversationGraphService:
             sent_at=sent_at,
             text=normalize_text(revision_text),
             text_hash=text_hash,
-            sequence_index=sequence_index,
         )
+
+    def _explicit_targets_for_batch(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        rows: list[MessageRow],
+    ) -> dict[str, MessageRow]:
+        wanted: dict[str, set[str]] = defaultdict(set)
+        sources: list[MessageRow] = []
+        for row in rows:
+            if row.reply_to_external_id:
+                wanted[row.conversation_id].add(row.reply_to_external_id)
+                sources.append(row)
+        if not sources:
+            return {}
+        found: dict[tuple[str, str], MessageRow] = {}
+        for conversation_id, external_ids in wanted.items():
+            ordered = sorted(external_ids)
+            for start in range(0, len(ordered), _SQL_IN_CHUNK):
+                chunk = tuple(ordered[start : start + _SQL_IN_CHUNK])
+                for db_row in self.session.execute(
+                    self._explicit_target_statement(corpus_id, snapshot_id).where(
+                        Message.conversation_id == conversation_id,
+                        Message.external_id.in_(chunk),
+                    )
+                ):
+                    target = self._message_row_from_explicit(db_row)
+                    found[(target.conversation_id, target.external_id)] = target
+        return {
+            source.message_id: found[(source.conversation_id, source.reply_to_external_id)]
+            for source in sources
+            if source.reply_to_external_id
+            and (source.conversation_id, source.reply_to_external_id) in found
+        }
+
+    def _explicit_target(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        source: MessageRow,
+        *,
+        sequence_by_message: dict[str, int] | None = None,
+    ) -> MessageRow | None:
+        if not source.reply_to_external_id:
+            return None
+        row = self.session.execute(
+            self._explicit_target_statement(corpus_id, snapshot_id).where(
+                Message.conversation_id == source.conversation_id,
+                Message.external_id == source.reply_to_external_id,
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        target = self._message_row_from_explicit(row)
+        sequence_index = None
+        if sequence_by_message is not None:
+            sequence_index = sequence_by_message.get(target.message_id)
+        if sequence_index is None:
+            rebuilt = conversation_sequence_map(
+                self.session,
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                conversation_id=target.conversation_id,
+            )
+            if sequence_by_message is not None:
+                sequence_by_message.update(rebuilt)
+            sequence_index = rebuilt.get(target.message_id)
+        return replace(target, sequence_index=sequence_index)
 
     def _explicit_edges(
         self, snapshot_id: str, message_id: str | None, offset: int, limit: int
@@ -3229,6 +3346,34 @@ class ConversationGraphService:
             "created_at": datetime.now(UTC).isoformat(),
         }
 
+    def _derive_rows(
+        self,
+        source: MessageRow,
+        annotation_id: str,
+        run_id: str,
+        relation: str,
+        *,
+        targets: list[MessageRow] | None = None,
+        created_at: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        stamp = created_at or datetime.now(UTC)
+        rows = [(source, relation)] + [
+            (target, "USES_CANDIDATE_TARGET") for target in targets or []
+        ]
+        return [
+            {
+                "id": new_id(),
+                "source_type": "message_revision",
+                "source_id": row.revision_id,
+                "target_type": "annotation",
+                "target_id": annotation_id,
+                "relation": edge_relation,
+                "run_id": run_id,
+                "created_at": stamp,
+            }
+            for row, edge_relation in rows
+        ]
+
     def _derive(
         self,
         source: MessageRow,
@@ -3238,18 +3383,9 @@ class ConversationGraphService:
         *,
         targets: list[MessageRow] | None = None,
     ) -> None:
-        rows = [(source, relation)] + [
-            (target, "USES_CANDIDATE_TARGET") for target in targets or []
-        ]
         self.session.add_all(
-            DerivationEdge(
-                id=new_id(),
-                source_type="message_revision",
-                source_id=row.revision_id,
-                target_type="annotation",
-                target_id=annotation_id,
-                relation=edge_relation,
-                run_id=run_id,
+            DerivationEdge(**row)
+            for row in self._derive_rows(
+                source, annotation_id, run_id, relation, targets=targets
             )
-            for row, edge_relation in rows
         )

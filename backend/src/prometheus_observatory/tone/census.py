@@ -193,8 +193,8 @@ def lottery_sample(
     *,
     seed: str,
     target_size: int,
-    cue_version: str,
-    codebook_version: str,
+    cue_version: str = CUE_VERSION,
+    codebook_version: str = CODEBOOK_VERSION,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not snapshot_tone_facts_ready(session, corpus_id, snapshot_id):
         raise ValueError("census lottery requires populated snapshot_tone_facts for this snapshot")

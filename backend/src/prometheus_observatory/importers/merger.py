@@ -260,9 +260,16 @@ class MergedMessageRecord:
             )
         if self.forwarded_from:
             payload["forwarded_from"] = self.forwarded_from
+        media_fields = _canonical_media_fields(self.source_metadata, self.media)
+        if media_fields.get("media_type"):
+            payload["media_type"] = media_fields["media_type"]
+        if media_fields.get("sticker_emoji"):
+            payload["sticker_emoji"] = media_fields["sticker_emoji"]
         if self.latest_edited_at is not None:
             payload["edited"] = _iso(self.latest_edited_at)
-        if self.attachments:
+        if media_fields.get("file"):
+            payload["file"] = media_fields["file"]
+        elif self.attachments:
             first_included = next(
                 (a for a in self.attachments if not a.path.startswith("telegram-html://")),
                 None,
@@ -319,6 +326,40 @@ def _ensure_utc(dt: datetime) -> datetime:
 def _marks_of(metadata: dict[str, Any]) -> dict[str, Any]:
     """The marks of quotes, links and code, with the text they belong to."""
     return {key: metadata[key] for key in ("spans", "spans_of") if metadata.get(key)}
+
+
+def _source_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    source = (metadata or {}).get("source")
+    return source if isinstance(source, dict) else {}
+
+
+def _canonical_media_fields(
+    metadata: dict[str, Any] | None,
+    media: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Lift Telegram media_type / sticker_emoji / file onto the stored message payload."""
+    meta = metadata or {}
+    source = _source_mapping(meta)
+    media_type = meta.get("media_type") or source.get("media_type")
+    sticker_emoji = meta.get("sticker_emoji") or source.get("sticker_emoji")
+    file_path = meta.get("file") or source.get("file") or source.get("photo")
+    if not media_type or not sticker_emoji or not file_path:
+        for entry in media or meta.get("media") or []:
+            if not isinstance(entry, dict):
+                continue
+            media_type = media_type or entry.get("media_type")
+            sticker_emoji = sticker_emoji or entry.get("sticker_emoji")
+            file_path = file_path or entry.get("path")
+            if media_type and sticker_emoji and file_path:
+                break
+    fields: dict[str, Any] = {}
+    if isinstance(media_type, str) and media_type:
+        fields["media_type"] = media_type
+    if isinstance(sticker_emoji, str) and sticker_emoji:
+        fields["sticker_emoji"] = sticker_emoji
+    if isinstance(file_path, str) and file_path:
+        fields["file"] = file_path
+    return fields
 
 
 def _iso(dt: datetime) -> str:
@@ -1250,6 +1291,8 @@ class ExportMergeService:
                 absent_earlier.append(i)
 
         # 1. Reconstruct chronological text revision chain (preserving A -> B -> A and tombstones).
+        # HTML compact_text drops blank lines and per-line padding; JSON normalize_text keeps
+        # internal whitespace. Distinct parser texts therefore become distinct revisions.
         revisions: list[MergedTextRevision] = []
         for idx, msg in observations:
             digest = text_hash(msg.text)
@@ -1554,6 +1597,14 @@ class ExportMergeService:
             ),
             {},
         )
+        media_fields = next(
+            (
+                fields
+                for _, msg in reversed(observations)
+                if (fields := _canonical_media_fields(msg.metadata, media_entries))
+            ),
+            {},
+        )
         links: list[str] = []
         for _, msg in observations:
             for link in msg.metadata.get("links") or []:
@@ -1637,6 +1688,7 @@ class ExportMergeService:
                 "forwarded_from": forwarded_from,
                 "links": links,
                 "media": media_entries,
+                **media_fields,
                 **marks,
             },
             reactors=reactors,
@@ -1758,6 +1810,7 @@ def load_merged_telegram_json(path: Path) -> MergeResult:
         links = list(meta.get("links", []))
         media = list(meta.get("media", []))
         forwarded = item.get("forwarded_from")
+        media_fields = _canonical_media_fields({**meta, **item}, media)
         sent_at = _parse_iso(item.get("date")) or _EPOCH_MIN
         reply_raw = item.get("reply_to_message_id")
         records.append(
@@ -1814,6 +1867,7 @@ def load_merged_telegram_json(path: Path) -> MergeResult:
                     "forwarded_from": forwarded,
                     "links": links,
                     "media": media,
+                    **media_fields,
                     **_marks_of(meta),
                 },
                 reactors=read_reactors(meta.get("reactors")),
