@@ -114,6 +114,11 @@ class SignSnapshotAggregates:
     person_sign_after: dict[str, dict[str, dict[str, int]]]
     grouped_by_person: dict[str, dict[tuple[str, str], tuple[SignUseRecord, ...]]]
     person_rows: dict[str, tuple[SignUseRecord, ...]]
+    form04_sign_caps: dict[str, dict[str, tuple[float, tuple[float, ...]]]]
+    form04_all_caps: dict[str, tuple[float, tuple[float, ...]]]
+    form04_person_base: dict[str, tuple[float, ...]]
+    expected_share_cache: dict[tuple[str, str], dict[str, float]]
+    kappa_by_sign: dict[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +172,7 @@ def _build_sign_aggregates(rows: tuple[SignUseRecord, ...]) -> SignSnapshotAggre
         person_sign_after[row.sign_key][sender_id][row.after_class] += 1
         grouped_by_person[sender_id][(row.sign_key, row.sign_kind)].append(row)
         person_rows[sender_id].append(row)
-    return SignSnapshotAggregates(
+    aggregates = SignSnapshotAggregates(
         first_message_rows_by_person={
             person: tuple(items) for person, items in first_message_rows_by_person.items()
         },
@@ -187,12 +192,74 @@ def _build_sign_aggregates(rows: tuple[SignUseRecord, ...]) -> SignSnapshotAggre
             for person, groups in grouped_by_person.items()
         },
         person_rows={person: tuple(items) for person, items in person_rows.items()},
+        form04_sign_caps={},
+        form04_all_caps={},
+        form04_person_base={},
+        expected_share_cache={},
+        kappa_by_sign={},
     )
+    _fill_form04_stats(aggregates)
+    return aggregates
+
+
+def _cap_stats(
+    facts: tuple[SignUseRecord, ...], cap: int, keys: list[str]
+) -> tuple[float, tuple[float, ...]] | None:
+    length = len(facts)
+    if length <= 0:
+        return None
+    prefix = facts[:cap] if length > cap else facts
+    weight = min(1.0, cap / length)
+    share = _normalize(_outcome_table(prefix), keys)
+    return weight, tuple(share[key] for key in keys)
+
+
+def _fill_form04_stats(aggregates: SignSnapshotAggregates) -> None:
+    keys = list(OUTCOME_KEYS)
+    for sign_key, people in aggregates.sign_uses_by_sign_person.items():
+        caps: dict[str, tuple[float, tuple[float, ...]]] = {}
+        for person, items in people.items():
+            stats = _cap_stats(items, 50, keys)
+            if stats is not None:
+                caps[person] = stats
+        aggregates.form04_sign_caps[sign_key] = caps
+    for person, items in aggregates.first_message_rows_by_person.items():
+        stats = _cap_stats(items, 500, keys)
+        if stats is not None:
+            aggregates.form04_all_caps[person] = stats
+        base = _normalize(_outcome_table(items), keys)
+        aggregates.form04_person_base[person] = tuple(base[key] for key in keys)
+
+
+def _pooled_excluding(
+    person_stats: dict[str, tuple[float, tuple[float, ...]]],
+    person_order: tuple[str, ...],
+    exclude: str,
+    keys: list[str],
+) -> dict[str, float]:
+    pooled = [0.0] * len(keys)
+    weight_sum = 0.0
+    for person in person_order:
+        if person == exclude:
+            continue
+        stats = person_stats.get(person)
+        if stats is None:
+            continue
+        weight, share = stats
+        for index, value in enumerate(share):
+            pooled[index] += weight * value
+        weight_sum += weight
+    if weight_sum <= 0:
+        return {key: 0.0 for key in keys}
+    return {key: pooled[index] / weight_sum for index, key in enumerate(keys)}
 
 
 def _aggregates_for(index: SignSnapshotIndex) -> SignSnapshotAggregates:
     if index.aggregates is not None:
-        return index.aggregates
+        aggregates = index.aggregates
+        if aggregates.person_order and not aggregates.form04_all_caps:
+            _fill_form04_stats(aggregates)
+        return aggregates
     return _build_sign_aggregates(index.rows)
 
 
@@ -323,7 +390,9 @@ def _person_uses(
     return rows
 
 
-def _outcome_table(facts: list[SnapshotToneFact] | list[SignUseRecord]) -> dict[str, int]:
+def _outcome_table(
+    facts: list[SnapshotToneFact] | list[SignUseRecord] | tuple[SignUseRecord, ...],
+) -> dict[str, int]:
     counts: dict[str, int] = defaultdict(int)
     for fact in facts:
         counts[fact.after_class] += 1
@@ -354,45 +423,36 @@ def expected_share_e(
     bound = _bound_sign_index(session, corpus_id, snapshot_id, index)
     keys = list(OUTCOME_KEYS)
     aggregates = _aggregates_for(bound)
-    others_sign: dict[str, list[SignUseRecord]] = {}
-    others_all: dict[str, list[SignUseRecord]] = {}
-    person_all = list(aggregates.first_message_rows_by_person.get(participant_id, ()))
-    sign_people = aggregates.sign_uses_by_sign_person.get(sign_key, {})
-    for sender_id in aggregates.person_order:
-        if sender_id == participant_id:
-            continue
-        others_all[sender_id] = list(
-            aggregates.first_message_rows_by_person.get(sender_id, ())
-        )
-        uses = sign_people.get(sender_id)
-        if uses:
-            others_sign[sender_id] = list(uses)
-
-    def capped_share(groups: dict[str, list[SignUseRecord]], cap: int) -> dict[str, float]:
-        pooled: dict[str, float] = defaultdict(float)
-        weight_sum = 0.0
-        for _person, facts in groups.items():
-            if not facts:
-                continue
-            weight = min(1.0, cap / len(facts))
-            share = _normalize(_outcome_table(facts[:cap] if len(facts) > cap else facts), keys)
-            for key in keys:
-                pooled[key] += weight * share[key]
-            weight_sum += weight
-        if weight_sum <= 0:
-            return {key: 0.0 for key in keys}
-        return {key: pooled[key] / weight_sum for key in keys}
-
-    m_k = capped_share(others_sign, 50)
-    o_k = capped_share(others_all, 500)
-    b_k = _normalize(_outcome_table(person_all), keys)
+    cache_key = (participant_id, sign_key)
+    cached = aggregates.expected_share_cache.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+    m_k = _pooled_excluding(
+        aggregates.form04_sign_caps.get(sign_key, {}),
+        aggregates.person_order,
+        participant_id,
+        keys,
+    )
+    o_k = _pooled_excluding(
+        aggregates.form04_all_caps,
+        aggregates.person_order,
+        participant_id,
+        keys,
+    )
+    base = aggregates.form04_person_base.get(participant_id)
+    if base is None:
+        b_k = {key: 0.0 for key in keys}
+    else:
+        b_k = {key: base[offset] for offset, key in enumerate(keys)}
     raw = {}
     for key in keys:
         denom = o_k[key] if o_k[key] > 0 else 1e-9
         raw[key] = (m_k[key] / denom) * b_k[key]
     total = sum(raw.values())
     if total > 0:
-        return {key: raw[key] / total for key in keys}
+        result = {key: raw[key] / total for key in keys}
+        aggregates.expected_share_cache[cache_key] = result
+        return dict(result)
     chat_sign = dict(aggregates.chat_sign_counts.get(sign_key, {}))
     chat_all = dict(aggregates.chat_all_counts)
     for candidate in (
@@ -403,8 +463,12 @@ def expected_share_e(
     ):
         if _nonzero_share(candidate, keys):
             mass = sum(candidate.get(key, 0.0) for key in keys)
-            return {key: candidate.get(key, 0.0) / mass for key in keys}
-    return {key: 1.0 / len(keys) for key in keys}
+            result = {key: candidate.get(key, 0.0) / mass for key in keys}
+            aggregates.expected_share_cache[cache_key] = result
+            return dict(result)
+    result = {key: 1.0 / len(keys) for key in keys}
+    aggregates.expected_share_cache[cache_key] = result
+    return dict(result)
 
 
 def _dirichlet_multinomial_loglik(counts: list[int], alpha: list[float]) -> float:
@@ -463,13 +527,10 @@ def form04_otherwise(
     rng = np.random.default_rng(material)
     samples = rng.dirichlet(alpha, size=draws)
     expected_vec = np.array([float(expected.get(key, 0.0)) for key in keys], dtype=float)
-    best_key = None
-    best_prob = 0.0
-    for index, key in enumerate(keys):
-        probability = float(np.mean(samples[:, index] - expected_vec[index] >= FORM04_DELTA))
-        if probability > best_prob:
-            best_prob = probability
-            best_key = key
+    probabilities = np.mean(samples - expected_vec >= FORM04_DELTA, axis=0)
+    best_index = int(np.argmax(probabilities))
+    best_prob = float(probabilities[best_index])
+    best_key = keys[best_index] if best_prob > 0.0 else None
     return {
         "passes": best_prob >= threshold,
         "outcome": best_key,
@@ -750,16 +811,24 @@ def person_expression(
         expected = expected_share_e(
             session, corpus_id, snapshot_id, participant_id, sign_key, index=bound
         )
+        kappa = aggregates.kappa_by_sign.get(sign_key)
+        if kappa is None:
+            raw_counts = aggregates.person_sign_after.get(sign_key, {})
+            person_counts: dict[str, dict[str, int]] = {
+                person: dict(counts) for person, counts in raw_counts.items()
+            }
+            expected_by_person = {
+                person: expected_share_e(
+                    session, corpus_id, snapshot_id, person, sign_key, index=bound
+                )
+                for person in person_counts
+            }
+            kappa = choose_kappa(person_counts, expected_by_person)
+            aggregates.kappa_by_sign[sign_key] = kappa
         raw_counts = aggregates.person_sign_after.get(sign_key, {})
-        person_counts: dict[str, dict[str, int]] = {
+        person_counts = {
             person: dict(counts) for person, counts in raw_counts.items()
         }
-        expected_by_person: dict[str, dict[str, float]] = {}
-        for person in person_counts:
-            expected_by_person[person] = expected_share_e(
-                session, corpus_id, snapshot_id, person, sign_key, index=bound
-            )
-        kappa = choose_kappa(person_counts, expected_by_person)
         counts = dict(person_counts.get(participant_id) or _outcome_table(rows))
         gate = form04_otherwise(
             counts,

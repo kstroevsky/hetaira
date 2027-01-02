@@ -6,12 +6,14 @@ and is never itself a chill. Person ranking is not provided.
 
 from __future__ import annotations
 
+import math
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
@@ -32,6 +34,8 @@ RECENT_WINDOW = timedelta(hours=24)
 NIGHT_HOURS = frozenset(range(0, 6))
 COX_ITERS = 25
 COX_RIDGE = 1e-4
+_BULK_INSERT_BATCH = 1000
+_IN_CHUNK = 5000
 
 
 def _snapshot_ok(session: Session, corpus_id: str, snapshot_id: str) -> bool:
@@ -114,6 +118,68 @@ def _sender_recent(conv_rows: list[Any], sender_id: str | None, moment: datetime
     )
 
 
+def _window_audience(conv_rows: list[Any]) -> list[int]:
+    """Distinct resolved senders in ``[t-30m, t)`` for each conversation row."""
+    n = len(conv_rows)
+    result = [0] * n
+    counts: dict[str, int] = {}
+    distinct = 0
+    left = 0
+    add_ptr = 0
+    for index, row in enumerate(conv_rows):
+        moment = row.sent_at
+        start = moment - AUDIENCE_WINDOW
+        while add_ptr < n and conv_rows[add_ptr].sent_at < moment:
+            sender_id = conv_rows[add_ptr].sender_id
+            if sender_id is not None:
+                previous = counts.get(sender_id, 0)
+                counts[sender_id] = previous + 1
+                if previous == 0:
+                    distinct += 1
+            add_ptr += 1
+        while left < add_ptr and conv_rows[left].sent_at < start:
+            sender_id = conv_rows[left].sender_id
+            if sender_id is not None:
+                remaining = counts[sender_id] - 1
+                if remaining:
+                    counts[sender_id] = remaining
+                else:
+                    del counts[sender_id]
+                    distinct -= 1
+            left += 1
+        result[index] = distinct
+    return result
+
+
+def _window_sender_recent(conv_rows: list[Any]) -> list[int]:
+    """Count of the same resolved sender in ``[t-24h, t)`` for each row."""
+    n = len(conv_rows)
+    result = [0] * n
+    counts: dict[str, int] = {}
+    left = 0
+    add_ptr = 0
+    for index, row in enumerate(conv_rows):
+        moment = row.sent_at
+        start = moment - RECENT_WINDOW
+        while add_ptr < n and conv_rows[add_ptr].sent_at < moment:
+            sender_id = conv_rows[add_ptr].sender_id
+            if sender_id is not None:
+                counts[sender_id] = counts.get(sender_id, 0) + 1
+            add_ptr += 1
+        while left < add_ptr and conv_rows[left].sent_at < start:
+            sender_id = conv_rows[left].sender_id
+            if sender_id is not None:
+                remaining = counts[sender_id] - 1
+                if remaining:
+                    counts[sender_id] = remaining
+                else:
+                    del counts[sender_id]
+            left += 1
+        sender_id = row.sender_id
+        result[index] = 0 if sender_id is None else counts.get(sender_id, 0)
+    return result
+
+
 def kaplan_meier(observations: list[tuple[float, bool]]) -> list[tuple[float, float]]:
     """Return ``(time, survival)`` steps. ``event=True`` means a reply was observed."""
     if not observations:
@@ -166,13 +232,12 @@ def nelson_aalen(observations: list[tuple[float, bool]]) -> list[tuple[float, fl
 
 
 def survival_at(curve: list[tuple[float, float]], time: float) -> float:
-    survival = 1.0
-    for stamp, value in curve:
-        if stamp <= time:
-            survival = value
-        else:
-            break
-    return survival
+    if not curve:
+        return 1.0
+    index = bisect_right(curve, time, key=lambda item: item[0]) - 1
+    if index < 0:
+        return 1.0
+    return curve[index][1]
 
 
 def _covariates(item: dict[str, Any]) -> np.ndarray:
@@ -194,6 +259,52 @@ def _covariates(item: dict[str, Any]) -> np.ndarray:
     )
 
 
+def _time_blocks(times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    n = len(times)
+    if n == 0:
+        empty = np.array([], dtype=int)
+        return empty, empty
+    starts = np.flatnonzero(np.concatenate(([True], times[1:] != times[:-1])))
+    ends = np.concatenate((starts[1:], np.array([n])))
+    return starts, ends
+
+
+def _suffix_risk_moments(
+    eta: np.ndarray,
+    covariates: np.ndarray,
+    block_starts: np.ndarray,
+    block_ends: np.ndarray,
+) -> list[tuple[float, float, np.ndarray, np.ndarray]]:
+    """Running-max suffix moments with ``m = max(eta[index:])`` at each block."""
+    p = covariates.shape[1]
+    moments: list[tuple[float, float, np.ndarray, np.ndarray] | None] = [
+        None
+    ] * len(block_starts)
+    running_max = float("-inf")
+    s0 = 0.0
+    s1 = np.zeros(p, dtype=float)
+    s2 = np.zeros((p, p), dtype=float)
+    for block in range(len(block_starts) - 1, -1, -1):
+        start = int(block_starts[block])
+        end = int(block_ends[block])
+        eta_block = eta[start:end]
+        x_block = covariates[start:end]
+        block_max = float(np.max(eta_block))
+        next_max = block_max if math.isinf(running_max) else max(running_max, block_max)
+        if not math.isinf(running_max) and next_max > running_max:
+            scale = math.exp(running_max - next_max)
+            s0 *= scale
+            s1 *= scale
+            s2 *= scale
+        weights = np.exp(eta_block - next_max)
+        s0 += float(weights.sum())
+        s1 = s1 + weights @ x_block
+        s2 = s2 + (x_block * weights[:, None]).T @ x_block
+        running_max = next_max
+        moments[block] = (running_max, s0, s1.copy(), s2.copy())
+    return [item for item in moments if item is not None]
+
+
 def fit_cox(
     times: np.ndarray, events: np.ndarray, covariates: np.ndarray
 ) -> np.ndarray | None:
@@ -206,41 +317,30 @@ def fit_cox(
     times = times[order]
     events = events[order]
     covariates = covariates[order]
+    block_starts, block_ends = _time_blocks(times)
     for _ in range(COX_ITERS):
+        eta = covariates @ beta
+        moments = _suffix_risk_moments(eta, covariates, block_starts, block_ends)
         gradient = np.zeros(p, dtype=float)
         hessian = np.zeros((p, p), dtype=float)
-        index = 0
-        while index < n:
-            time = times[index]
-            end = index
-            while end < n and times[end] == time:
-                end += 1
-            risk = slice(index, n)
-            fail = [pos for pos in range(index, end) if events[pos]]
+        for block, (start, end) in enumerate(zip(block_starts, block_ends, strict=True)):
+            fail = [pos for pos in range(int(start), int(end)) if events[pos]]
             deaths = len(fail)
-            if deaths:
-                x_risk = covariates[risk]
-                eta = x_risk @ beta
-                weights = np.exp(eta - eta.max())
-                weight_sum = float(weights.sum())
-                x_fail = covariates[fail]
-                eta_fail = x_fail @ beta
-                fail_w = np.exp(eta_fail - eta.max())
-                fail_sum = float(fail_w.sum())
-                mean = (weights[:, None] * x_risk).sum(axis=0) / max(weight_sum, 1e-12)
-                second = (weights[:, None, None] * x_risk[:, :, None] * x_risk[:, None, :]).sum(
-                    axis=0
-                ) / max(weight_sum, 1e-12)
-                # Efron: average the risk set after removing a fraction of tied failures.
-                for step in range(deaths):
-                    frac = step / deaths
-                    adj_sum = max(weight_sum - frac * fail_sum, 1e-12)
-                    risk_sum_x = (weights[:, None] * x_risk).sum(axis=0)
-                    fail_sum_x = (fail_w[:, None] * x_fail).sum(axis=0)
-                    adj_mean = (risk_sum_x - frac * fail_sum_x) / adj_sum
-                    gradient += x_fail.mean(axis=0) - adj_mean
-                    hessian -= second - np.outer(mean, mean)
-            index = end
+            if not deaths:
+                continue
+            scale, weight_sum, risk_sum_x, second_sum = moments[block]
+            mean = risk_sum_x / max(weight_sum, 1e-12)
+            second = second_sum / max(weight_sum, 1e-12)
+            x_fail = covariates[fail]
+            fail_w = np.exp(eta[fail] - scale)
+            fail_sum = float(fail_w.sum())
+            fail_sum_x = (fail_w[:, None] * x_fail).sum(axis=0)
+            for step in range(deaths):
+                frac = step / deaths
+                adj_sum = max(weight_sum - frac * fail_sum, 1e-12)
+                adj_mean = (risk_sum_x - frac * fail_sum_x) / adj_sum
+                gradient += x_fail.mean(axis=0) - adj_mean
+                hessian -= second - np.outer(mean, mean)
         hessian -= COX_RIDGE * np.eye(p)
         try:
             step = np.linalg.solve(hessian, gradient)
@@ -262,35 +362,37 @@ def breslow_baseline(
     events = events[order]
     covariates = covariates[order]
     eta = covariates @ beta
-    weights = np.exp(eta - np.max(eta))
-    curve: list[tuple[float, float]] = [(0.0, 0.0)]
-    hazard = 0.0
-    index = 0
     n = len(times)
-    while index < n:
-        time = float(times[index])
-        end = index
+    curve: list[tuple[float, float]] = [(0.0, 0.0)]
+    if n == 0:
+        return curve
+    block_starts, block_ends = _time_blocks(times)
+    moments = _suffix_risk_moments(eta, covariates, block_starts, block_ends)
+    global_max = float(np.max(eta))
+    hazard = 0.0
+    for block, start in enumerate(block_starts):
+        end = int(block_ends[block])
+        time = float(times[int(start)])
         deaths = 0
-        while end < n and times[end] == times[index]:
-            if events[end]:
+        for pos in range(int(start), end):
+            if events[pos]:
                 deaths += 1
-            end += 1
-        risk_sum = float(weights[index:].sum())
+        scale, weight_sum, _risk_sum_x, _second_sum = moments[block]
+        # Keep the base global-max Breslow scale, restored from the suffix max.
+        risk_sum = weight_sum * math.exp(scale - global_max)
         if deaths and risk_sum > 0:
             hazard += deaths / risk_sum
         curve.append((time, hazard))
-        index = end
     return curve
 
 
 def hazard_at(curve: list[tuple[float, float]], time: float) -> float:
-    value = 0.0
-    for stamp, hazard in curve:
-        if stamp <= time:
-            value = hazard
-        else:
-            break
-    return value
+    if not curve:
+        return 0.0
+    index = bisect_right(curve, time, key=lambda item: item[0]) - 1
+    if index < 0:
+        return 0.0
+    return curve[index][1]
 
 
 def _gap_and_censor(
@@ -306,6 +408,40 @@ def _gap_and_censor(
         end = snapshot_end
     gap = int((_as_utc(end) - _as_utc(current.sent_at)).total_seconds())
     return max(gap, 0), True
+
+
+def _talk_gaps(
+    talk_rows: list[Any], snapshot_end: datetime
+) -> list[tuple[int | None, bool]]:
+    n = len(talk_rows)
+    next_reply = [n] * n
+    next_resolved = n
+    for index in range(n - 1, -1, -1):
+        sender_id = talk_rows[index].sender_id
+        if next_resolved == n:
+            next_reply[index] = n
+        else:
+            other = talk_rows[next_resolved].sender_id
+            if sender_id is None or other != sender_id:
+                next_reply[index] = next_resolved
+            else:
+                next_reply[index] = next_reply[next_resolved]
+        if sender_id is not None:
+            next_resolved = index
+    end = talk_rows[-1].sent_at if talk_rows else snapshot_end
+    if snapshot_end > end:
+        end = snapshot_end
+    gaps: list[tuple[int | None, bool]] = []
+    for index, current in enumerate(talk_rows):
+        reply_at = next_reply[index]
+        if reply_at < n:
+            later = talk_rows[reply_at]
+            gap = int((_as_utc(later.sent_at) - _as_utc(current.sent_at)).total_seconds())
+            gaps.append((max(gap, 0), False))
+        else:
+            gap = int((_as_utc(end) - _as_utc(current.sent_at)).total_seconds())
+            gaps.append((max(gap, 0), True))
+    return gaps
 
 
 def _build_records(
@@ -324,18 +460,26 @@ def _build_records(
     by_conv: dict[str, list[Any]] = defaultdict(list)
     for row in rows:
         by_conv[row.conversation_id].append(row)
+    audience_by_id: dict[str, int] = {}
+    recent_by_id: dict[str, int] = {}
     for conv_id, conv_rows in by_conv.items():
-        by_conv[conv_id] = sorted(conv_rows, key=lambda item: (item.sent_at, item.message_id))
+        ordered_conv = sorted(conv_rows, key=lambda item: (item.sent_at, item.message_id))
+        by_conv[conv_id] = ordered_conv
+        audiences = _window_audience(ordered_conv)
+        recents = _window_sender_recent(ordered_conv)
+        for row, audience, recent in zip(ordered_conv, audiences, recents, strict=True):
+            audience_by_id[row.message_id] = audience
+            recent_by_id[row.message_id] = recent
     pending: list[dict[str, Any]] = []
     strata: dict[tuple[int, bool], list[tuple[float, bool]]] = defaultdict(list)
     for talk_rows in talks.values():
         ordered = sorted(talk_rows, key=lambda item: (item.sent_at, item.message_id))
-        conv_rows = by_conv[ordered[0].conversation_id] if ordered else []
+        gaps = _talk_gaps(ordered, snapshot_end)
         for index, row in enumerate(ordered):
-            gap, censored = _gap_and_censor(ordered, index, snapshot_end)
+            gap, censored = gaps[index]
             bin_id = hour_bin(row.sent_at)
             weekend = _weekend(row.sent_at)
-            audience = _audience(conv_rows, row.sent_at)
+            audience = audience_by_id[row.message_id]
             pending.append(
                 {
                     "row": row,
@@ -346,7 +490,7 @@ def _build_records(
                     "audience": audience,
                     "hour": row.sent_at.hour,
                     "cues": detect_cues(row.own),
-                    "sender_recent": _sender_recent(conv_rows, row.sender_id, row.sent_at),
+                    "sender_recent": recent_by_id[row.message_id],
                     "talk_len": index + 1,
                     "question": is_question(row.own, forwarded=row.forwarded),
                 }
@@ -412,22 +556,25 @@ def snapshot_reply_opportunities(session: Session, corpus_id: str, snapshot_id: 
             SnapshotReplyOpportunity.corpus_id == corpus_id,
         )
     )
-    for message_id, payload in records.items():
-        session.add(
-            SnapshotReplyOpportunity(
-                snapshot_id=snapshot_id,
-                message_id=message_id,
-                corpus_id=corpus_id,
-                revision_id=payload["revision_id"],
-                gap_seconds=payload["gap_seconds"],
-                censored=payload["censored"],
-                hour_bin=payload["hour_bin"],
-                audience=payload["audience"],
-                hazard_h=payload["hazard_h"],
-                chill_candidate=payload["chill_candidate"],
-                state=payload["state"],
-            )
-        )
+    insert_rows = [
+        {
+            "snapshot_id": snapshot_id,
+            "message_id": message_id,
+            "corpus_id": corpus_id,
+            "revision_id": payload["revision_id"],
+            "gap_seconds": payload["gap_seconds"],
+            "censored": payload["censored"],
+            "hour_bin": payload["hour_bin"],
+            "audience": payload["audience"],
+            "hazard_h": payload["hazard_h"],
+            "chill_candidate": payload["chill_candidate"],
+            "state": payload["state"],
+        }
+        for message_id, payload in records.items()
+    ]
+    table = SnapshotReplyOpportunity.__table__
+    for start in range(0, len(insert_rows), _BULK_INSERT_BATCH):
+        session.execute(insert(table).values(insert_rows[start : start + _BULK_INSERT_BATCH]))
     session.flush()
     return len(records)
 
@@ -438,16 +585,18 @@ def reply_opportunities(
     if not _snapshot_ok(session, corpus_id, snapshot_id):
         return {}
     wanted = [item for item in message_ids if isinstance(item, str)]
-    stored = {
-        row.message_id: row
+    stored: dict[str, SnapshotReplyOpportunity] = {}
+    lookup_ids = wanted or [""]
+    for start in range(0, len(lookup_ids), _IN_CHUNK):
+        chunk = lookup_ids[start : start + _IN_CHUNK]
         for row in session.scalars(
             select(SnapshotReplyOpportunity).where(
                 SnapshotReplyOpportunity.snapshot_id == snapshot_id,
                 SnapshotReplyOpportunity.corpus_id == corpus_id,
-                SnapshotReplyOpportunity.message_id.in_(wanted or [""]),
+                SnapshotReplyOpportunity.message_id.in_(chunk),
             )
-        )
-    }
+        ):
+            stored[row.message_id] = row
     if len(stored) < len(set(wanted)):
         records = _build_records(session, corpus_id, snapshot_id)
     else:
