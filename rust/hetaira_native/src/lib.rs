@@ -1185,21 +1185,87 @@ pub extern "C" fn hetaira_if_then_perm_exceed(
     })
 }
 
+fn pairwise_sum_f64(values: &[f64]) -> f64 {
+    let n = values.len();
+    if n < 8 {
+        let mut acc = 0.0;
+        for &v in values {
+            acc += v;
+        }
+        return acc;
+    }
+    if n <= 128 {
+        let mut r = [
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
+        ];
+        let limit = n - (n % 8);
+        let mut i = 8;
+        while i < limit {
+            for k in 0..8 {
+                r[k] += values[i + k];
+            }
+            i += 8;
+        }
+        let mut acc = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        while i < n {
+            acc += values[i];
+            i += 1;
+        }
+        return acc;
+    }
+    let mid = n / 2;
+    pairwise_sum_f64(&values[..mid]) + pairwise_sum_f64(&values[mid..])
+}
+
+fn pairwise_sum_sq_dev_f64(values: &[f64], mean: f64) -> f64 {
+    let n = values.len();
+    if n < 8 {
+        let mut acc = 0.0;
+        for &v in values {
+            let d = v - mean;
+            acc += d * d;
+        }
+        return acc;
+    }
+    if n <= 128 {
+        let mut r = [0.0f64; 8];
+        for k in 0..8 {
+            let d = values[k] - mean;
+            r[k] = d * d;
+        }
+        let limit = n - (n % 8);
+        let mut i = 8;
+        while i < limit {
+            for k in 0..8 {
+                let d = values[i + k] - mean;
+                r[k] += d * d;
+            }
+            i += 8;
+        }
+        let mut acc = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        while i < n {
+            let d = values[i] - mean;
+            acc += d * d;
+            i += 1;
+        }
+        return acc;
+    }
+    let mid = n / 2;
+    pairwise_sum_sq_dev_f64(&values[..mid], mean) + pairwise_sum_sq_dev_f64(&values[mid..], mean)
+}
+
 fn ipc_z_scalar(value: f64, sample: &[f64]) -> f64 {
     if sample.len() < IPC_POP_MIN {
         return 0.0;
     }
+    let first = sample[0];
+    if sample.iter().all(|&item| item == first) {
+        return 0.0;
+    }
     let n = sample.len() as f64;
-    let mean = sample.iter().copied().sum::<f64>() / n;
+    let mean = pairwise_sum_f64(sample) / n;
     let var = if sample.len() > 1 {
-        sample
-            .iter()
-            .map(|item| {
-                let delta = *item - mean;
-                delta * delta
-            })
-            .sum::<f64>()
-            / (n - 1.0)
+        pairwise_sum_sq_dev_f64(sample, mean) / (n - 1.0)
     } else {
         0.0
     };
@@ -1208,25 +1274,6 @@ fn ipc_z_scalar(value: f64, sample: &[f64]) -> f64 {
     } else {
         (value - mean) / var.sqrt()
     }
-}
-
-fn ipc_parent_present(
-    parent_speaker: i32,
-    parent_day: i32,
-    resampled: usize,
-    presence: &[bool],
-    day_index: &std::collections::HashMap<i32, usize>,
-) -> bool {
-    if parent_speaker < 0 {
-        return false;
-    }
-    if parent_speaker as usize == resampled {
-        if let Some(&ix) = day_index.get(&parent_day) {
-            return presence[ix];
-        }
-        return false;
-    }
-    true
 }
 
 struct IpcTables<'a> {
@@ -1255,233 +1302,334 @@ struct IpcTables<'a> {
     population: &'a [u32],
 }
 
-fn ipc_answers_help_on_draw(
-    tables: &IpcTables<'_>,
-    person: usize,
-    presence: &[bool],
-    multiplicity: &[u32],
-    day_index: &std::collections::HashMap<i32, usize>,
-) -> i64 {
-    if person == tables.target {
-        let mut total = 0i64;
-        for row in 0..tables.help_speaker.len() {
-            if tables.help_speaker[row] as usize != person {
-                continue;
+struct IpcPlan {
+    n_people: usize,
+    n_target_days: usize,
+    target: usize,
+    base_additive_rates: Vec<[f64; IPC_ADDITIVE_FLAGS]>,
+    base_denom: Vec<f64>,
+    other_base_help: Vec<i64>,
+    const_addr: Vec<u64>,
+    const_ign: Vec<u64>,
+    target_day_slots: Vec<(usize, u64, [f64; IPC_ADDITIVE_FLAGS])>,
+    target_help_rows: Vec<(usize, Option<usize>)>,
+    other_help_by_target: Vec<(usize, usize)>,
+    target_ignore_events: Vec<(usize, usize, usize)>,
+    target_ignore_reply_ixs: Vec<usize>,
+    other_ignore_by_target: Vec<(usize, usize, bool)>,
+    population: Vec<usize>,
+}
+
+struct IpcScratch {
+    presence: Vec<bool>,
+    multiplicity: Vec<u32>,
+    help_counts: Vec<i64>,
+    addr: Vec<u64>,
+    ign: Vec<u64>,
+    sample: Vec<f64>,
+}
+
+impl IpcScratch {
+    fn new(plan: &IpcPlan) -> Self {
+        Self {
+            presence: vec![false; plan.n_target_days],
+            multiplicity: vec![0u32; plan.n_target_days],
+            help_counts: vec![0i64; plan.n_people],
+            addr: vec![0u64; plan.n_people],
+            ign: vec![0u64; plan.n_people],
+            sample: Vec::with_capacity(plan.population.len()),
+        }
+    }
+}
+
+impl IpcPlan {
+    fn new(tables: &IpcTables<'_>) -> Self {
+        let n_people = tables.n_people;
+        let target = tables.target;
+        let mut day_index = std::collections::HashMap::with_capacity(tables.n_target_days);
+        for (index, &day) in tables.day_ids.iter().enumerate() {
+            day_index.insert(day, index);
+        }
+
+        let mut base_denom = Vec::with_capacity(n_people);
+        let mut base_additive_rates = Vec::with_capacity(n_people);
+        for person in 0..n_people {
+            let n = u64::from(tables.person_n_total[person]);
+            let denom = if n == 0 { 1.0 } else { n as f64 };
+            base_denom.push(denom);
+            let mut rates = [0.0f64; IPC_ADDITIVE_FLAGS];
+            for flag in 0..IPC_ADDITIVE_FLAGS {
+                rates[flag] =
+                    f64::from(tables.person_flags_total[person * IPC_ADDITIVE_FLAGS + flag])
+                        / denom;
             }
+            base_additive_rates.push(rates);
+        }
+
+        let mut target_day_slots = Vec::new();
+        let start = tables.person_day_offsets[target] as usize;
+        let end = tables.person_day_offsets[target + 1] as usize;
+        for slot in start..end {
+            if let Some(&day_ix) = day_index.get(&tables.person_days[slot]) {
+                let mut flags = [0.0f64; IPC_ADDITIVE_FLAGS];
+                for flag in 0..IPC_ADDITIVE_FLAGS {
+                    flags[flag] =
+                        f64::from(tables.person_flags[slot * IPC_ADDITIVE_FLAGS + flag]);
+                }
+                target_day_slots.push((day_ix, u64::from(tables.person_n[slot]), flags));
+            }
+        }
+
+        let mut other_base_help: Vec<i64> = tables
+            .person_answers_help
+            .iter()
+            .map(|&v| i64::from(v))
+            .collect();
+        let mut target_help_rows = Vec::new();
+        let mut other_help_by_target = Vec::new();
+        for row in 0..tables.help_speaker.len() {
             if tables.help_parent_is_help[row] == 0 {
                 continue;
             }
-            let weight = day_index
-                .get(&tables.help_child_day[row])
-                .map(|&ix| multiplicity[ix])
-                .unwrap_or(0);
-            if weight == 0 {
-                continue;
+            let speaker = tables.help_speaker[row] as usize;
+            let parent_speaker = tables.help_parent_speaker[row];
+            if speaker == target {
+                let Some(&child_ix) = day_index.get(&tables.help_child_day[row]) else {
+                    continue;
+                };
+                if parent_speaker < 0 {
+                    continue;
+                }
+                if parent_speaker as usize == target {
+                    if let Some(&parent_ix) = day_index.get(&tables.help_parent_day[row]) {
+                        target_help_rows.push((child_ix, Some(parent_ix)));
+                    }
+                } else {
+                    target_help_rows.push((child_ix, None));
+                }
+            } else if parent_speaker == target as i32 {
+                if let Some(&parent_ix) = day_index.get(&tables.help_parent_day[row]) {
+                    other_help_by_target.push((speaker, parent_ix));
+                } else {
+                    other_base_help[speaker] -= 1;
+                }
             }
-            if ipc_parent_present(
-                tables.help_parent_speaker[row],
-                tables.help_parent_day[row],
-                tables.target,
-                presence,
-                day_index,
-            ) {
-                total += i64::from(weight);
+        }
+
+        let mut const_addr = vec![0u64; n_people];
+        let mut const_ign = vec![0u64; n_people];
+        let mut target_ignore_events = Vec::new();
+        let mut target_ignore_reply_ixs = Vec::new();
+        let mut other_ignore_by_target = Vec::new();
+        for event in 0..tables.ignore_addressee.len() {
+            let addressee = tables.ignore_addressee[event] as usize;
+            let reply_start = tables.ignore_reply_offsets[event] as usize;
+            let reply_end = tables.ignore_reply_offsets[event + 1] as usize;
+            if addressee == target {
+                let Some(&parent_ix) = day_index.get(&tables.ignore_parent_day[event]) else {
+                    continue;
+                };
+                let r_start = target_ignore_reply_ixs.len();
+                for &rday in &tables.ignore_reply_days[reply_start..reply_end] {
+                    if let Some(&rix) = day_index.get(&rday) {
+                        target_ignore_reply_ixs.push(rix);
+                    }
+                }
+                let r_end = target_ignore_reply_ixs.len();
+                target_ignore_events.push((parent_ix, r_start, r_end));
+            } else {
+                let answered = reply_start < reply_end;
+                if tables.ignore_addresser[event] as usize == target {
+                    if let Some(&addr_ix) = day_index.get(&tables.ignore_addresser_day[event]) {
+                        other_ignore_by_target.push((addressee, addr_ix, answered));
+                    }
+                } else {
+                    const_addr[addressee] += 1;
+                    if !answered {
+                        const_ign[addressee] += 1;
+                    }
+                }
             }
         }
-        return total;
-    }
-    let mut total = i64::from(tables.person_answers_help[person]);
-    for row in 0..tables.help_speaker.len() {
-        if tables.help_speaker[row] as usize != person {
-            continue;
-        }
-        if tables.help_parent_speaker[row] != tables.target as i32 {
-            continue;
-        }
-        if tables.help_parent_is_help[row] == 0 {
-            continue;
-        }
-        if !ipc_parent_present(
-            tables.help_parent_speaker[row],
-            tables.help_parent_day[row],
-            tables.target,
-            presence,
-            day_index,
-        ) {
-            total -= 1;
+
+        let population = tables.population.iter().map(|&pid| pid as usize).collect();
+
+        Self {
+            n_people,
+            n_target_days: tables.n_target_days,
+            target,
+            base_additive_rates,
+            base_denom,
+            other_base_help,
+            const_addr,
+            const_ign,
+            target_day_slots,
+            target_help_rows,
+            other_help_by_target,
+            target_ignore_events,
+            target_ignore_reply_ixs,
+            other_ignore_by_target,
+            population,
         }
     }
-    total
 }
 
-fn ipc_ignore_rate_on_draw(
-    tables: &IpcTables<'_>,
-    person: usize,
-    presence: &[bool],
-    multiplicity: &[u32],
-    day_index: &std::collections::HashMap<i32, usize>,
-) -> Option<f64> {
-    let mut addressed = 0u64;
-    let mut ignored = 0u64;
-    for event in 0..tables.ignore_addressee.len() {
-        if tables.ignore_addressee[event] as usize != person {
+fn ipc_one_draw(
+    plan: &IpcPlan,
+    draw_row: &[u32],
+    scratch: &mut IpcScratch,
+) -> Result<(f64, f64), i32> {
+    scratch.presence.fill(false);
+    scratch.multiplicity.fill(0);
+    for &picked in draw_row {
+        let ix = picked as usize;
+        if ix >= plan.n_target_days {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+        scratch.presence[ix] = true;
+        scratch.multiplicity[ix] = scratch.multiplicity[ix]
+            .checked_add(1)
+            .ok_or(HETAIRA_ERR_BOUNDS)?;
+    }
+
+    let mut count = 0u64;
+    let mut target_totals = [0.0f64; 9];
+    for &(day_ix, day_n, ref day_flags) in &plan.target_day_slots {
+        let weight = scratch.multiplicity[day_ix];
+        if weight == 0 {
             continue;
         }
-        let reply_start = tables.ignore_reply_offsets[event] as usize;
-        let reply_end = tables.ignore_reply_offsets[event + 1] as usize;
-        let reply_days = &tables.ignore_reply_days[reply_start..reply_end];
-        let (weight, answered) = if person == tables.target {
-            let parent_present = day_index
-                .get(&tables.ignore_parent_day[event])
-                .map(|&ix| presence[ix])
-                .unwrap_or(false);
-            if !parent_present {
-                continue;
-            }
-            let answered = reply_days.iter().any(|day| {
-                day_index
-                    .get(day)
-                    .map(|&ix| presence[ix])
-                    .unwrap_or(false)
-            });
-            (1u64, answered)
-        } else {
-            let weight = if tables.ignore_addresser[event] as usize == tables.target {
-                day_index
-                    .get(&tables.ignore_addresser_day[event])
-                    .map(|&ix| u64::from(multiplicity[ix]))
-                    .unwrap_or(0)
-            } else {
-                1
-            };
-            if weight == 0 {
-                continue;
-            }
-            (weight, !reply_days.is_empty())
-        };
-        addressed += weight;
-        if !answered {
-            ignored += weight;
+        let w_u64 = u64::from(weight);
+        let w_f64 = f64::from(weight);
+        count += day_n * w_u64;
+        for flag in 0..IPC_ADDITIVE_FLAGS {
+            target_totals[flag] += day_flags[flag] * w_f64;
         }
     }
-    if addressed == 0 {
+    let mut target_help = 0i64;
+    for &(child_ix, parent_ix_opt) in &plan.target_help_rows {
+        let weight = scratch.multiplicity[child_ix];
+        if weight == 0 {
+            continue;
+        }
+        if let Some(parent_ix) = parent_ix_opt {
+            if !scratch.presence[parent_ix] {
+                continue;
+            }
+        }
+        target_help += i64::from(weight);
+    }
+    target_totals[8] = target_help as f64;
+    let target_denom = if count == 0 { 1.0 } else { count as f64 };
+    for item in target_totals.iter_mut() {
+        *item /= target_denom;
+    }
+
+    let mut target_addr = 0u64;
+    let mut target_ign = 0u64;
+    for &(parent_ix, r_start, r_end) in &plan.target_ignore_events {
+        if !scratch.presence[parent_ix] {
+            continue;
+        }
+        let answered = plan.target_ignore_reply_ixs[r_start..r_end]
+            .iter()
+            .any(|&rix| scratch.presence[rix]);
+        target_addr += 1;
+        if !answered {
+            target_ign += 1;
+        }
+    }
+    let target_ignore = if target_addr == 0 {
         None
     } else {
-        Some(ignored as f64 / addressed as f64)
-    }
-}
+        Some(target_ign as f64 / target_addr as f64)
+    };
 
-fn ipc_rates_on_draw(
-    tables: &IpcTables<'_>,
-    person: usize,
-    presence: &[bool],
-    multiplicity: &[u32],
-    day_index: &std::collections::HashMap<i32, usize>,
-) -> ([f64; 9], Option<f64>) {
-    let mut totals = [0.0f64; 9];
-    let n;
-    if person == tables.target {
-        let mut count = 0u64;
-        let start = tables.person_day_offsets[person] as usize;
-        let end = tables.person_day_offsets[person + 1] as usize;
-        for slot in start..end {
-            let day = tables.person_days[slot];
-            let weight = day_index
-                .get(&day)
-                .map(|&ix| multiplicity[ix])
-                .unwrap_or(0);
-            if weight == 0 {
-                continue;
-            }
-            count += u64::from(tables.person_n[slot]) * u64::from(weight);
-            for flag in 0..IPC_ADDITIVE_FLAGS {
-                totals[flag] +=
-                    f64::from(tables.person_flags[slot * IPC_ADDITIVE_FLAGS + flag]) * f64::from(weight);
-            }
+    scratch.help_counts.copy_from_slice(&plan.other_base_help);
+    for &(speaker, parent_ix) in &plan.other_help_by_target {
+        if !scratch.presence[parent_ix] {
+            scratch.help_counts[speaker] -= 1;
         }
-        n = count;
-        totals[8] = ipc_answers_help_on_draw(tables, person, presence, multiplicity, day_index) as f64;
-    } else {
-        n = u64::from(tables.person_n_total[person]);
-        for flag in 0..IPC_ADDITIVE_FLAGS {
-            totals[flag] = f64::from(tables.person_flags_total[person * IPC_ADDITIVE_FLAGS + flag]);
-        }
-        totals[8] = ipc_answers_help_on_draw(tables, person, presence, multiplicity, day_index) as f64;
     }
-    let denom = if n == 0 { 1.0 } else { n as f64 };
-    for item in totals.iter_mut() {
-        *item /= denom;
-    }
-    let ignore = ipc_ignore_rate_on_draw(tables, person, presence, multiplicity, day_index);
-    (totals, ignore)
-}
 
-fn ipc_axes_for_target(
-    tables: &IpcTables<'_>,
-    rates: &[([f64; 9], Option<f64>)],
-) -> Result<(f64, f64), i32> {
+    scratch.addr.copy_from_slice(&plan.const_addr);
+    scratch.ign.copy_from_slice(&plan.const_ign);
+    for &(addressee, addr_ix, answered) in &plan.other_ignore_by_target {
+        let weight = u64::from(scratch.multiplicity[addr_ix]);
+        if weight == 0 {
+            continue;
+        }
+        scratch.addr[addressee] += weight;
+        if !answered {
+            scratch.ign[addressee] += weight;
+        }
+    }
+
+    let target = plan.target;
     let mut agency = 0.0;
     let mut communion = 0.0;
-    let target_rates = rates[tables.target].0;
     for (flag, sign) in [(0usize, 1.0), (1, 1.0), (2, 1.0), (3, -1.0), (4, -1.0)] {
-        let mut sample = Vec::with_capacity(tables.population.len());
-        for &pid in tables.population {
-            sample.push(rates[pid as usize].0[flag]);
+        scratch.sample.clear();
+        for &pid in &plan.population {
+            scratch.sample.push(if pid == target {
+                target_totals[flag]
+            } else {
+                plan.base_additive_rates[pid][flag]
+            });
         }
-        agency += sign * ipc_z_scalar(target_rates[flag], &sample);
+        agency += sign * ipc_z_scalar(target_totals[flag], &scratch.sample);
     }
-    for (flag, sign) in [(5usize, 1.0), (6, 1.0), (8, 1.0), (7, -1.0)] {
-        let mut sample = Vec::with_capacity(tables.population.len());
-        for &pid in tables.population {
-            sample.push(rates[pid as usize].0[flag]);
+    for flag in [5usize, 6] {
+        scratch.sample.clear();
+        for &pid in &plan.population {
+            scratch.sample.push(if pid == target {
+                target_totals[flag]
+            } else {
+                plan.base_additive_rates[pid][flag]
+            });
         }
-        communion += sign * ipc_z_scalar(target_rates[flag], &sample);
+        communion += ipc_z_scalar(target_totals[flag], &scratch.sample);
     }
-    if let Some(value) = rates[tables.target].1 {
-        let mut sample = Vec::new();
-        for &pid in tables.population {
-            if let Some(rate) = rates[pid as usize].1 {
-                sample.push(rate);
+    scratch.sample.clear();
+    for &pid in &plan.population {
+        scratch.sample.push(if pid == target {
+            target_totals[8]
+        } else {
+            scratch.help_counts[pid] as f64 / plan.base_denom[pid]
+        });
+    }
+    communion += ipc_z_scalar(target_totals[8], &scratch.sample);
+    if let Some(value) = target_ignore {
+        scratch.sample.clear();
+        for &pid in &plan.population {
+            let rate = if pid == target {
+                target_ignore
+            } else if scratch.addr[pid] == 0 {
+                None
+            } else {
+                Some(scratch.ign[pid] as f64 / scratch.addr[pid] as f64)
+            };
+            if let Some(r) = rate {
+                scratch.sample.push(r);
             }
         }
-        if !sample.is_empty() {
-            communion -= ipc_z_scalar(value, &sample);
+        if !scratch.sample.is_empty() {
+            communion -= ipc_z_scalar(value, &scratch.sample);
         }
     }
+    scratch.sample.clear();
+    for &pid in &plan.population {
+        scratch.sample.push(if pid == target {
+            target_totals[7]
+        } else {
+            plan.base_additive_rates[pid][7]
+        });
+    }
+    communion -= ipc_z_scalar(target_totals[7], &scratch.sample);
     if !(agency.is_finite() && communion.is_finite()) {
         return Err(HETAIRA_ERR_PARAM);
     }
     Ok((agency, communion))
-}
-
-fn ipc_one_draw(tables: &IpcTables<'_>, draw_row: &[u32]) -> Result<(f64, f64), i32> {
-    let mut presence = vec![false; tables.n_target_days];
-    let mut multiplicity = vec![0u32; tables.n_target_days];
-    let mut day_index = std::collections::HashMap::with_capacity(tables.n_target_days);
-    for (index, &day) in tables.day_ids.iter().enumerate() {
-        day_index.insert(day, index);
-    }
-    for &picked in draw_row {
-        let ix = picked as usize;
-        if ix >= tables.n_target_days {
-            return Err(HETAIRA_ERR_INDEX);
-        }
-        presence[ix] = true;
-        multiplicity[ix] = multiplicity[ix]
-            .checked_add(1)
-            .ok_or(HETAIRA_ERR_BOUNDS)?;
-    }
-    let mut rates = Vec::with_capacity(tables.n_people);
-    for person in 0..tables.n_people {
-        rates.push(ipc_rates_on_draw(
-            tables,
-            person,
-            &presence,
-            &multiplicity,
-            &day_index,
-        ));
-    }
-    ipc_axes_for_target(tables, &rates)
 }
 
 fn validate_ipc_tables(tables: &IpcTables<'_>, draws: &[u32], n_draws: usize) -> Result<(), i32> {
@@ -1781,10 +1929,12 @@ pub extern "C" fn hetaira_ipc_bootstrap_axes(
         if let Err(code) = validate_ipc_tables(&tables, draws, n_draws) {
             return code;
         }
+        let plan = IpcPlan::new(&tables);
         if n_draws < IPC_PARALLEL_DRAWS {
+            let mut scratch = IpcScratch::new(&plan);
             for draw in 0..n_draws {
                 let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
-                match ipc_one_draw(&tables, row) {
+                match ipc_one_draw(&plan, row, &mut scratch) {
                     Ok((agency, communion)) => {
                         out_agency[draw] = agency;
                         out_communion[draw] = communion;
@@ -1796,9 +1946,10 @@ pub extern "C" fn hetaira_ipc_bootstrap_axes(
         }
         let threads = worker_count(n_draws);
         if threads <= 1 {
+            let mut scratch = IpcScratch::new(&plan);
             for draw in 0..n_draws {
                 let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
-                match ipc_one_draw(&tables, row) {
+                match ipc_one_draw(&plan, row, &mut scratch) {
                     Ok((agency, communion)) => {
                         out_agency[draw] = agency;
                         out_communion[draw] = communion;
@@ -1824,11 +1975,12 @@ pub extern "C" fn hetaira_ipc_bootstrap_axes(
                 let (communion_head, communion_tail) = communion_rest.split_at_mut(width);
                 agency_rest = agency_tail;
                 communion_rest = communion_tail;
-                let tables_ref = &tables;
+                let plan_ref = &plan;
                 handles.push(scope.spawn(move || {
+                    let mut scratch = IpcScratch::new(plan_ref);
                     for draw in start..end {
                         let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
-                        let (agency, communion) = ipc_one_draw(tables_ref, row)?;
+                        let (agency, communion) = ipc_one_draw(plan_ref, row, &mut scratch)?;
                         agency_head[draw - start] = agency;
                         communion_head[draw - start] = communion;
                     }
@@ -2721,5 +2873,7 @@ mod tests {
         let z = ipc_z_scalar(0.8, &sample);
         assert!(z > 0.0);
         assert_eq!(ipc_z_scalar(0.8, &sample[..7]), 0.0);
+        assert_eq!(ipc_z_scalar(0.2, &[0.2; 8]), 0.0);
+        assert_eq!(ipc_z_scalar(0.3, &[0.3; 11]), 0.0);
     }
 }

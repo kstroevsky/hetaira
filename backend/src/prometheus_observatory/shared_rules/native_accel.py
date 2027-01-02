@@ -1062,7 +1062,9 @@ def _ipc_z_scalar(value: float, sample: list[float]) -> float:
     if len(sample) < _IPC_POP_MIN:
         return 0.0
     arr = np.asarray(sample, dtype=float)
-    var = float(np.var(arr, ddof=1)) if arr.size > 1 else 0.0
+    if arr.size <= 1 or float(arr.min()) == float(arr.max()):
+        return 0.0
+    var = float(np.var(arr, ddof=1))
     if var <= 0.0:
         return 0.0
     mean = float(np.mean(arr))
@@ -1287,9 +1289,9 @@ def _python_ipc_bootstrap_person_draws(
         for flag, sign in ((0, 1.0), (1, 1.0), (2, 1.0), (3, -1.0), (4, -1.0)):
             sample = [packed[int(pid)][0][flag] for pid in population.tolist()]
             agency_value += sign * _ipc_z_scalar(target_rates[flag], sample)
-        for flag, sign in ((5, 1.0), (6, 1.0), (8, 1.0), (7, -1.0)):
+        for flag in (5, 6, 8):
             sample = [packed[int(pid)][0][flag] for pid in population.tolist()]
-            communion_value += sign * _ipc_z_scalar(target_rates[flag], sample)
+            communion_value += _ipc_z_scalar(target_rates[flag], sample)
         if target_ignore is not None:
             sample = [
                 float(packed[int(pid)][1])
@@ -1298,6 +1300,8 @@ def _python_ipc_bootstrap_person_draws(
             ]
             if sample:
                 communion_value -= _ipc_z_scalar(float(target_ignore), sample)
+        sample = [packed[int(pid)][0][7] for pid in population.tolist()]
+        communion_value -= _ipc_z_scalar(target_rates[7], sample)
         agency[draw] = agency_value
         communion[draw] = communion_value
     return agency, communion

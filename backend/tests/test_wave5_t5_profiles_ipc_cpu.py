@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
+import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -539,3 +540,63 @@ def test_ipc_person_rows_speed_on_medium_fixture() -> None:
     assert len(rows) == 24
     assert len(pairs) == 24 * 23
     assert elapsed < 6.0, f"IPC medium fixture took {elapsed:.3f}s"
+
+
+def test_ipc_person_rows_native_rust_matches_python_and_accelerates(monkeypatch) -> None:
+    from prometheus_observatory.shared_rules import native_accel
+
+    if not native_accel.native_available():
+        pytest.skip("optional native accelerator is not built")
+
+    people = tuple(f"p{i}" for i in range(18))
+    turns: list[CodedTurn] = []
+    index = 0
+    last: dict[str, str] = {}
+    for day in range(28):
+        for slot, pid in enumerate(people):
+            # Include missing parents, self-replies, cross-person help, and ignore events.
+            if index % 11 == 0:
+                reply = "missing-ext-id"
+            elif index % 7 == 0:
+                reply = last.get(pid)
+            else:
+                reply = last.get(people[(slot + 1) % len(people)])
+            acts = ("help_question",) if index % 8 == 0 else ()
+            turn = _turn(index, pid, day, reply_to=reply, acts=acts)
+            turns.append(turn)
+            last[pid] = str(index)
+            index += 1
+    coding = _coding(turns, people)
+
+    t0 = time.perf_counter()
+    native_rows = compute_ipc_person_rows(coding, run_id="w5-native-parity")
+    native_elapsed = time.perf_counter() - t0
+
+    monkeypatch.setattr(native_accel, "native_available", lambda: False)
+    t1 = time.perf_counter()
+    python_rows = compute_ipc_person_rows(coding, run_id="w5-native-parity")
+    python_elapsed = time.perf_counter() - t1
+
+    assert len(native_rows) == len(python_rows) == 18
+    for nat, py in zip(native_rows, python_rows, strict=True):
+        assert nat["participant_id"] == py["participant_id"]
+        assert nat["state"] == py["state"]
+        assert nat["octant"] == py["octant"]
+        assert nat["wedge_octants"] == py["wedge_octants"]
+        for key in (
+            "agency",
+            "communion",
+            "agency_low",
+            "agency_high",
+            "communion_low",
+            "communion_high",
+            "theta",
+            "theta_low",
+            "theta_high",
+        ):
+            assert math.isclose(float(nat[key]), float(py[key]), abs_tol=1e-12), (
+                f"mismatch on {nat['participant_id']}.{key}: {nat[key]} vs {py[key]}"
+            )
+    assert native_elapsed < python_elapsed, (
+        f"expected native Rust IPC ({native_elapsed:.3f}s) < Python ({python_elapsed:.3f}s)"
+    )

@@ -12,6 +12,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from ...models import PsychIpcPair, PsychIpcPerson, new_id, now_utc
+from ...shared_rules import native_accel
 from ..gate import BOOTSTRAP_90, seed_bytes
 from .observables import CodedTurn, SnapshotCoding
 
@@ -197,7 +198,9 @@ def _z_scalar(value: float, series: dict[str, float], population: list[str]) -> 
     if len(sample) < IPC_POP_MIN:
         return 0.0
     arr = np.asarray(sample, dtype=float)
-    var = float(np.var(arr, ddof=1)) if arr.size > 1 else 0.0
+    if arr.size <= 1 or float(arr.min()) == float(arr.max()):
+        return 0.0
+    var = float(np.var(arr, ddof=1))
     if var <= 0.0:
         return 0.0
     mean = float(np.mean(arr))
@@ -597,7 +600,9 @@ def _z_rows(
         if row.size < IPC_POP_MIN:
             continue
         arr = np.asarray(row, dtype=float)
-        var = float(np.var(arr, ddof=1)) if arr.size > 1 else 0.0
+        if arr.size <= 1 or float(arr.min()) == float(arr.max()):
+            continue
+        var = float(np.var(arr, ddof=1))
         if var <= 0.0:
             continue
         mean = float(np.mean(arr))
@@ -756,6 +761,125 @@ def _vectorized_draw_axes(
     return agency, communion, theta
 
 
+@dataclass(frozen=True)
+class _IpcNativeTables:
+    index_of: dict[str, int]
+    person_day_offsets: np.ndarray
+    person_days: np.ndarray
+    person_n: np.ndarray
+    person_flags: np.ndarray
+    person_n_total: np.ndarray
+    person_flags_total: np.ndarray
+    person_answers_help: np.ndarray
+    help_speaker: np.ndarray
+    help_child_day: np.ndarray
+    help_parent_speaker: np.ndarray
+    help_parent_day: np.ndarray
+    help_parent_is_help: np.ndarray
+    ignore_addressee: np.ndarray
+    ignore_addresser: np.ndarray
+    ignore_parent_day: np.ndarray
+    ignore_addresser_day: np.ndarray
+    ignore_reply_offsets: np.ndarray
+    ignore_reply_days: np.ndarray
+
+
+def _pack_ipc_native_tables(stats: _IpcBootstrapStats) -> _IpcNativeTables | None:
+    people = stats.people
+    n_people = len(people)
+    if n_people == 0:
+        return None
+    index_of = {pid: idx for idx, pid in enumerate(people)}
+    offsets = [0]
+    p_days: list[int] = []
+    p_n: list[int] = []
+    p_flags: list[int] = []
+    n_total = np.zeros(n_people, dtype=np.uint32)
+    flags_total = np.zeros((n_people, len(_ADDITIVE_FLAG_KEYS)), dtype=np.uint32)
+    answers_total = np.zeros(n_people, dtype=np.uint32)
+
+    for idx, pid in enumerate(people):
+        n_total[idx] = int(stats.n_by_person.get(pid, 0))
+        answers_total[idx] = int(stats.answers_help_by_person.get(pid, 0))
+        p_tot_flags = stats.flags_by_person.get(pid, {})
+        for f_i, key in enumerate(_ADDITIVE_FLAG_KEYS):
+            flags_total[idx, f_i] = int(p_tot_flags.get(key, 0))
+        day_n = stats.n_by_person_day.get(pid, {})
+        day_flags = stats.flags_by_person_day.get(pid, {})
+        for day in sorted(day_n):
+            p_days.append(int(day))
+            p_n.append(int(day_n[day]))
+            d_flags = day_flags.get(day, {})
+            for key in _ADDITIVE_FLAG_KEYS:
+                p_flags.append(int(d_flags.get(key, 0)))
+        offsets.append(len(p_days))
+
+    help_speaker: list[int] = []
+    help_child_day: list[int] = []
+    help_parent_speaker: list[int] = []
+    help_parent_day: list[int] = []
+    help_parent_is_help: list[int] = []
+    for pid in people:
+        s_idx = index_of[pid]
+        for row in stats.help_rows_by_speaker.get(pid, []):
+            if not row.parent_is_help:
+                continue
+            if row.parent_speaker is None:
+                ps_idx = -1
+                p_day = 0
+            else:
+                if row.parent_speaker not in index_of or row.parent_day is None:
+                    return None
+                ps_idx = index_of[row.parent_speaker]
+                p_day = int(row.parent_day)
+            help_speaker.append(s_idx)
+            help_child_day.append(int(row.child_day))
+            help_parent_speaker.append(ps_idx)
+            help_parent_day.append(p_day)
+            help_parent_is_help.append(1)
+
+    ignore_addressee: list[int] = []
+    ignore_addresser: list[int] = []
+    ignore_parent_day: list[int] = []
+    ignore_addresser_day: list[int] = []
+    ignore_reply_offsets = [0]
+    ignore_reply_days: list[int] = []
+    for pid in people:
+        addr_idx = index_of[pid]
+        for event in stats.ignore_by_addressee.get(pid, []):
+            if event.addresser not in index_of:
+                return None
+            ignore_addressee.append(addr_idx)
+            ignore_addresser.append(index_of[event.addresser])
+            ignore_parent_day.append(int(event.parent_day))
+            ignore_addresser_day.append(int(event.addresser_day))
+            for rday in sorted(event.reply_days):
+                ignore_reply_days.append(int(rday))
+            ignore_reply_offsets.append(len(ignore_reply_days))
+
+    return _IpcNativeTables(
+        index_of=index_of,
+        person_day_offsets=np.asarray(offsets, dtype=np.uint32),
+        person_days=np.asarray(p_days, dtype=np.int32),
+        person_n=np.asarray(p_n, dtype=np.uint32),
+        person_flags=np.asarray(p_flags, dtype=np.uint32),
+        person_n_total=n_total,
+        person_flags_total=np.ascontiguousarray(flags_total.reshape(-1), dtype=np.uint32),
+        person_answers_help=answers_total,
+        help_speaker=np.asarray(help_speaker, dtype=np.uint32),
+        help_child_day=np.asarray(help_child_day, dtype=np.int32),
+        help_parent_speaker=np.asarray(help_parent_speaker, dtype=np.int32),
+        help_parent_day=np.asarray(help_parent_day, dtype=np.int32),
+        help_parent_is_help=np.asarray(help_parent_is_help, dtype=np.uint8),
+        ignore_addressee=np.asarray(ignore_addressee, dtype=np.uint32),
+        ignore_addresser=np.asarray(ignore_addresser, dtype=np.uint32),
+        ignore_parent_day=np.asarray(ignore_parent_day, dtype=np.int32),
+        ignore_addresser_day=np.asarray(ignore_addresser_day, dtype=np.int32),
+        ignore_reply_offsets=np.asarray(ignore_reply_offsets, dtype=np.uint32),
+        ignore_reply_days=np.asarray(ignore_reply_days, dtype=np.int32),
+    )
+
+
 def _bootstrap_axes(
     coding: SnapshotCoding,
     person_id: str,
@@ -763,6 +887,7 @@ def _bootstrap_axes(
     run_id: str,
     stats: _IpcBootstrapStats | None = None,
     raw: dict[str, dict[str, float | None]] | None = None,
+    native_tables: _IpcNativeTables | None = None,
 ) -> tuple[float, float, float, float, float, float, float, float, float]:
     turns = coding.by_person.get(person_id, [])
     days = sorted({turn.day for turn in turns})
@@ -775,9 +900,51 @@ def _bootstrap_axes(
         np.random.PCG64(int.from_bytes(seed_bytes(run_id, person_id, "ipc")[:8], "big"))
     )
     draw_stats = stats if stats is not None else _ipc_bootstrap_stats(coding)
-    samples_a, samples_c, samples_t = _vectorized_draw_axes(
-        draw_stats, person_id, population, days, rng
-    )
+    packed = native_tables
+    if packed is None and native_accel.native_available():
+        packed = _pack_ipc_native_tables(draw_stats)
+    if (
+        packed is not None
+        and native_accel.native_available()
+        and person_id in packed.index_of
+    ):
+        draws = rng.integers(0, len(days), size=(BOOTSTRAP_90, len(days))).astype(
+            np.uint32, copy=False
+        )
+        pop_indices = np.asarray(
+            [packed.index_of[pid] for pid in population if pid in packed.index_of],
+            dtype=np.uint32,
+        )
+        samples_a, samples_c = native_accel.ipc_bootstrap_person_draws(
+            day_ids=np.asarray(days, dtype=np.int32),
+            draws=draws,
+            target_person=packed.index_of[person_id],
+            person_day_offsets=packed.person_day_offsets,
+            person_days=packed.person_days,
+            person_n=packed.person_n,
+            person_flags=packed.person_flags,
+            person_n_total=packed.person_n_total,
+            person_flags_total=packed.person_flags_total,
+            person_answers_help=packed.person_answers_help,
+            help_speaker=packed.help_speaker,
+            help_child_day=packed.help_child_day,
+            help_parent_speaker=packed.help_parent_speaker,
+            help_parent_day=packed.help_parent_day,
+            help_parent_is_help=packed.help_parent_is_help,
+            ignore_addressee=packed.ignore_addressee,
+            ignore_addresser=packed.ignore_addresser,
+            ignore_parent_day=packed.ignore_parent_day,
+            ignore_addresser_day=packed.ignore_addresser_day,
+            ignore_reply_offsets=packed.ignore_reply_offsets,
+            ignore_reply_days=packed.ignore_reply_days,
+            population=pop_indices,
+            use_native=True,
+        )
+        samples_t = np.arctan2(samples_c, samples_a)
+    else:
+        samples_a, samples_c, samples_t = _vectorized_draw_axes(
+            draw_stats, person_id, population, days, rng
+        )
     a_low = float(np.quantile(samples_a, 0.05, method="linear"))
     a_high = float(np.quantile(samples_a, 0.95, method="linear"))
     c_low = float(np.quantile(samples_c, 0.05, method="linear"))
@@ -791,6 +958,9 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
     population = ipc_population(raw)
     little_pop = len(population) < IPC_POP_MIN
     stats = _ipc_bootstrap_stats(coding)
+    native_tables = (
+        _pack_ipc_native_tables(stats) if native_accel.native_available() else None
+    )
     speakers = {turn.participant_id for turn in coding.turns}
     rows: list[dict[str, Any]] = []
     for person_id in sorted(coding.by_person):
@@ -803,6 +973,7 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
             run_id,
             stats=stats,
             raw=raw,
+            native_tables=native_tables,
         )
         wedge = wedge_octants(t_low, t_high)
         octant = octant_of(theta) if len(wedge) <= 2 else None
