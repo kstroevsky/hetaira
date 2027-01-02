@@ -462,3 +462,43 @@ def test_conversation_graph_result_bytes_cap_and_bounded_checkpoint(
     with pytest.raises(StreamingBudgetExceeded) as exceeded:
         ConversationGraphService(db_session).execute(pending.id)
     assert exceeded.value.reason == "result_bytes"
+
+
+def test_play_cues_chunks_large_message_id_lists(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prometheus_observatory.tone import facts as tone_facts
+    from prometheus_observatory.tone.facts import play_cues
+
+    archive = build_tone_archive(db_session)
+    build_tone_facts(db_session, archive.corpus.id, archive.snapshot.id)
+    db_session.commit()
+    ids = list(
+        db_session.scalars(
+            select(SnapshotMessageRevision.message_id).where(
+                SnapshotMessageRevision.snapshot_id == archive.snapshot.id
+            )
+        )
+    )
+    assert len(ids) >= 6
+    expected = play_cues(db_session, archive.corpus.id, archive.snapshot.id, ids)
+    monkeypatch.setattr(tone_facts, "_PLAY_CUES_IN_CHUNK", 3)
+
+    in_queries = 0
+
+    def _count(_conn, _cursor, statement, parameters, _context, _executemany) -> None:
+        nonlocal in_queries
+        if "snapshot_tone_facts" in statement and "IN (" in statement.upper():
+            in_queries += 1
+            if isinstance(parameters, (tuple, list)):
+                assert len(parameters) <= 10
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", _count)
+    try:
+        chunked = play_cues(db_session, archive.corpus.id, archive.snapshot.id, ids)
+    finally:
+        event.remove(bind, "before_cursor_execute", _count)
+
+    assert chunked == expected
+    assert in_queries == (len(ids) + 2) // 3
