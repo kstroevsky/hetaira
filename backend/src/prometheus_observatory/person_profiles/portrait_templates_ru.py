@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -208,14 +209,34 @@ def _require_person(
         raise StoriesScopeError("participant_not_found")
 
 
+_IN_CHUNK = 5000
+
+
+@dataclass(slots=True)
+class _PortraitLookup:
+    corpus_id: str
+    snapshot_id: str
+    revisions: dict[tuple[str, str], MessageRevision] = field(default_factory=dict)
+    peer_findings: list[tuple[str, dict[str, Any] | None, str, str]] | None = None
+
+
+def _chunked(ids: list[str], size: int = _IN_CHUNK) -> list[list[str]]:
+    return [ids[index : index + size] for index in range(0, len(ids), size)]
+
+
 def _pinned_revision(
     session: Session,
     corpus_id: str,
     snapshot_id: str,
     message_id: str,
     revision_id: str,
+    lookup: _PortraitLookup | None = None,
 ) -> MessageRevision | None:
-    return session.execute(
+    if lookup is not None:
+        cached = lookup.revisions.get((message_id, revision_id))
+        if cached is not None or (message_id, revision_id) in lookup.revisions:
+            return cached
+    revision = session.execute(
         select(MessageRevision)
         .join(Message, Message.id == MessageRevision.message_id)
         .join(Conversation, Conversation.id == Message.conversation_id)
@@ -231,6 +252,75 @@ def _pinned_revision(
             SnapshotMessageRevision.snapshot_id == snapshot_id,
         )
     ).scalar_one_or_none()
+    if lookup is not None:
+        lookup.revisions[(message_id, revision_id)] = revision
+    return revision
+
+
+def _prefetch_revisions(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    pairs: list[tuple[str, str]],
+    lookup: _PortraitLookup,
+) -> None:
+    missing = [
+        (message_id, revision_id)
+        for message_id, revision_id in pairs
+        if (message_id, revision_id) not in lookup.revisions
+    ]
+    if not missing:
+        return
+    revision_ids = sorted({revision_id for _message_id, revision_id in missing})
+    found: dict[tuple[str, str], MessageRevision] = {}
+    for chunk in _chunked(revision_ids):
+        rows = session.execute(
+            select(MessageRevision)
+            .join(Message, Message.id == MessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                SnapshotMessageRevision,
+                (SnapshotMessageRevision.revision_id == MessageRevision.id)
+                & (SnapshotMessageRevision.message_id == Message.id),
+            )
+            .where(
+                MessageRevision.id.in_(chunk),
+                Conversation.corpus_id == corpus_id,
+                SnapshotMessageRevision.snapshot_id == snapshot_id,
+            )
+        ).scalars()
+        for revision in rows:
+            found[(revision.message_id, revision.id)] = revision
+    for message_id, revision_id in missing:
+        lookup.revisions[(message_id, revision_id)] = found.get((message_id, revision_id))
+
+
+def _load_peer_findings(
+    session: Session, corpus_id: str, snapshot_id: str, lookup: _PortraitLookup
+) -> list[tuple[str, dict[str, Any] | None, str, str]]:
+    if lookup.peer_findings is None:
+        rows = session.execute(
+            select(
+                PersonFinding.participant_id,
+                PersonFinding.payload,
+                PersonFinding.kind,
+                PersonFinding.subject_key,
+            ).where(
+                PersonFinding.corpus_id == corpus_id,
+                PersonFinding.snapshot_id == snapshot_id,
+                PersonFinding.state == "shown",
+            )
+        ).all()
+        lookup.peer_findings = [
+            (
+                str(pid),
+                payload if isinstance(payload, dict) else None,
+                str(kind),
+                str(subject_key or ""),
+            )
+            for pid, payload, kind, subject_key in rows
+        ]
+    return lookup.peer_findings
 
 
 def citation_valid(
@@ -238,6 +328,7 @@ def citation_valid(
     corpus_id: str,
     snapshot_id: str,
     citation: dict[str, Any],
+    lookup: _PortraitLookup | None = None,
 ) -> bool:
     message_id = citation.get("message_id")
     revision_id = citation.get("revision_id")
@@ -247,7 +338,9 @@ def citation_valid(
         return False
     if not isinstance(start, int) or not isinstance(end, int):
         return False
-    revision = _pinned_revision(session, corpus_id, snapshot_id, message_id, revision_id)
+    revision = _pinned_revision(
+        session, corpus_id, snapshot_id, message_id, revision_id, lookup=lookup
+    )
     if revision is None:
         return False
     text = _nfc(revision.text or "")
@@ -259,6 +352,7 @@ def _clean_evidence(
     corpus_id: str,
     snapshot_id: str,
     evidence: list[dict[str, Any]] | None,
+    lookup: _PortraitLookup | None = None,
 ) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
     for item in evidence or []:
@@ -279,6 +373,7 @@ def _clean_evidence(
                     snapshot_id,
                     citation["message_id"],
                     citation["revision_id"],
+                    lookup=lookup,
                 )
             if revision is None:
                 continue
@@ -287,7 +382,7 @@ def _clean_evidence(
             citation["span_end"] = max(1, min(len(text), 1 if text else 0))
             if citation["span_end"] <= citation["span_start"] and text:
                 citation["span_end"] = len(text)
-        if citation_valid(session, corpus_id, snapshot_id, citation):
+        if citation_valid(session, corpus_id, snapshot_id, citation, lookup=lookup):
             cleaned.append(citation)
     return cleaned
 
@@ -340,6 +435,7 @@ def collect_findings(
     *,
     f5: dict[str, Any] | None = None,
     scan: F5SnapshotScan | ArchiveScan | None = None,
+    lookup: _PortraitLookup | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     if f5 is not None:
@@ -415,17 +511,55 @@ def collect_findings(
             }
         )
 
-    attrs = session.execute(
-        select(ProfileCommunityAttribute).where(
-            ProfileCommunityAttribute.corpus_id == corpus_id,
-            ProfileCommunityAttribute.snapshot_id == snapshot_id,
-            ProfileCommunityAttribute.participant_id == participant_id,
-            ProfileCommunityAttribute.state == "shown",
-        )
-    ).scalars()
+    attrs = list(
+        session.execute(
+            select(ProfileCommunityAttribute).where(
+                ProfileCommunityAttribute.corpus_id == corpus_id,
+                ProfileCommunityAttribute.snapshot_id == snapshot_id,
+                ProfileCommunityAttribute.participant_id == participant_id,
+                ProfileCommunityAttribute.state == "shown",
+            )
+        ).scalars()
+    )
+    densities = list(
+        session.execute(
+            select(PsychDensityParam).where(
+                PsychDensityParam.corpus_id == corpus_id,
+                PsychDensityParam.snapshot_id == snapshot_id,
+                PsychDensityParam.participant_id == participant_id,
+                PsychDensityParam.state == "shown",
+            )
+        ).scalars()
+    )
+    person_rows = list(
+        session.execute(
+            select(PersonFinding).where(
+                PersonFinding.corpus_id == corpus_id,
+                PersonFinding.snapshot_id == snapshot_id,
+                PersonFinding.participant_id == participant_id,
+                PersonFinding.state == "shown",
+            )
+        ).scalars()
+    )
+    if lookup is not None:
+        pairs: list[tuple[str, str]] = []
+        for blob in (
+            [attr.evidence for attr in attrs]
+            + [row.evidence for row in densities]
+            + [row.evidence for row in person_rows]
+            + [item.get("evidence") for item in findings]
+        ):
+            for item in blob or []:
+                if not isinstance(item, dict):
+                    continue
+                message_id = item.get("message_id")
+                revision_id = item.get("revision_id")
+                if isinstance(message_id, str) and isinstance(revision_id, str):
+                    pairs.append((message_id, revision_id))
+        _prefetch_revisions(session, corpus_id, snapshot_id, pairs, lookup)
     for attr in attrs:
         evidence = attr.evidence if isinstance(attr.evidence, list) else []
-        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence)
+        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence, lookup=lookup)
         if not cleaned:
             continue
         findings.append(
@@ -438,19 +572,11 @@ def collect_findings(
             }
         )
 
-    densities = session.execute(
-        select(PsychDensityParam).where(
-            PsychDensityParam.corpus_id == corpus_id,
-            PsychDensityParam.snapshot_id == snapshot_id,
-            PsychDensityParam.participant_id == participant_id,
-            PsychDensityParam.state == "shown",
-        )
-    ).scalars()
     for row in densities:
         if row.mu_eb is None and row.mu_raw is None:
             continue
         evidence = row.evidence if isinstance(row.evidence, list) else []
-        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence)
+        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence, lookup=lookup)
         if not cleaned:
             continue
         findings.append(
@@ -467,17 +593,9 @@ def collect_findings(
             }
         )
 
-    person_rows = session.execute(
-        select(PersonFinding).where(
-            PersonFinding.corpus_id == corpus_id,
-            PersonFinding.snapshot_id == snapshot_id,
-            PersonFinding.participant_id == participant_id,
-            PersonFinding.state == "shown",
-        )
-    ).scalars()
     for row in person_rows:
         evidence = row.evidence if isinstance(row.evidence, list) else []
-        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence)
+        cleaned = _clean_evidence(session, corpus_id, snapshot_id, evidence, lookup=lookup)
         if not cleaned:
             continue
         payload = dict(row.payload) if isinstance(row.payload, dict) else {}
@@ -535,6 +653,7 @@ def _peer_finding_values(
     corpus_id: str,
     snapshot_id: str,
     finding: dict[str, Any],
+    lookup: _PortraitLookup | None = None,
 ) -> list[float]:
     kind = str(finding.get("kind") or "")
     payload = finding.get("payload") if isinstance(finding.get("payload"), dict) else {}
@@ -547,19 +666,28 @@ def _peer_finding_values(
         or finding.get("id")
         or kind
     )
-    rows = session.execute(
-        select(
-            PersonFinding.participant_id,
-            PersonFinding.payload,
-            PersonFinding.kind,
-            PersonFinding.subject_key,
-        ).where(
-            PersonFinding.corpus_id == corpus_id,
-            PersonFinding.snapshot_id == snapshot_id,
-            PersonFinding.kind == kind,
-            PersonFinding.state == "shown",
-        )
-    ).all()
+    if lookup is not None:
+        rows = [
+            (pid, row_payload, row_kind, subject_key)
+            for pid, row_payload, row_kind, subject_key in _load_peer_findings(
+                session, corpus_id, snapshot_id, lookup
+            )
+            if row_kind == kind
+        ]
+    else:
+        rows = session.execute(
+            select(
+                PersonFinding.participant_id,
+                PersonFinding.payload,
+                PersonFinding.kind,
+                PersonFinding.subject_key,
+            ).where(
+                PersonFinding.corpus_id == corpus_id,
+                PersonFinding.snapshot_id == snapshot_id,
+                PersonFinding.kind == kind,
+                PersonFinding.state == "shown",
+            )
+        ).all()
     values: list[float] = []
     for _pid, row_payload, _kind, subject_key in rows:
         blob = row_payload if isinstance(row_payload, dict) else {}
@@ -582,8 +710,9 @@ def finding_barnum_score(
     corpus_id: str,
     snapshot_id: str,
     finding: dict[str, Any],
+    lookup: _PortraitLookup | None = None,
 ) -> dict[str, Any]:
-    peers = _peer_finding_values(session, corpus_id, snapshot_id, finding)
+    peers = _peer_finding_values(session, corpus_id, snapshot_id, finding, lookup=lookup)
     if len(peers) < 2:
         return {
             "score": None,
@@ -622,6 +751,7 @@ def synthesize_template_portrait(
     findings: list[dict[str, Any]],
     *,
     stats: dict[str, Any] | None = None,
+    lookup: _PortraitLookup | None = None,
 ) -> list[dict[str, Any]]:
     sentences: list[dict[str, Any]] = []
     suppressed_barnum_count = 0
@@ -639,12 +769,14 @@ def synthesize_template_portrait(
         template_id = str(finding.get("template_id") or KIND_TEMPLATE.get(kind) or "")
         if template_id not in TEMPLATES:
             continue
-        barnum = finding_barnum_score(session, corpus_id, snapshot_id, finding)
+        barnum = finding_barnum_score(
+            session, corpus_id, snapshot_id, finding, lookup=lookup
+        )
         if barnum.get("suppress"):
             suppressed_barnum_count += 1
             continue
         evidence = _clean_evidence(
-            session, corpus_id, snapshot_id, finding.get("evidence") or []
+            session, corpus_id, snapshot_id, finding.get("evidence") or [], lookup=lookup
         )
         if not evidence:
             continue
@@ -868,9 +1000,27 @@ def synthesize_narrative_portrait(
             "suppressed_barnum_count": 0,
         }
 
+    lookup = _PortraitLookup(corpus_id=corpus_id, snapshot_id=snapshot_id)
     resolved_findings = findings if findings is not None else collect_findings(
-        session, corpus_id, snapshot_id, participant_id, f5=f5, scan=scan
+        session,
+        corpus_id,
+        snapshot_id,
+        participant_id,
+        f5=f5,
+        scan=scan,
+        lookup=lookup,
     )
+    citation_pairs: list[tuple[str, str]] = []
+    for finding in resolved_findings:
+        for item in finding.get("evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            message_id = item.get("message_id")
+            revision_id = item.get("revision_id")
+            if isinstance(message_id, str) and isinstance(revision_id, str):
+                citation_pairs.append((message_id, revision_id))
+    _prefetch_revisions(session, corpus_id, snapshot_id, citation_pairs, lookup)
+    _load_peer_findings(session, corpus_id, snapshot_id, lookup)
     barnum_stats: dict[str, Any] = {"suppressed_barnum_count": 0}
     template_sentences = synthesize_template_portrait(
         session,
@@ -879,6 +1029,7 @@ def synthesize_narrative_portrait(
         participant_id,
         resolved_findings,
         stats=barnum_stats,
+        lookup=lookup,
     )
     mode = "templates"
     sentences = template_sentences
@@ -936,7 +1087,7 @@ def synthesize_narrative_portrait(
             mode = "templates"
             break
         for citation in sentence["evidence"]:
-            if not citation_valid(session, corpus_id, snapshot_id, citation):
+            if not citation_valid(session, corpus_id, snapshot_id, citation, lookup=lookup):
                 sentences = template_sentences
                 mode = "templates"
                 break

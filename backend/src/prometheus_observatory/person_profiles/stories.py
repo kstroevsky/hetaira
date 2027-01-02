@@ -36,7 +36,7 @@ from ..models import (
     SnapshotMessageRevision,
 )
 from ..person_rules.days import day_floor
-from ..shared_rules.morphology import get_morph_analyzer
+from ..shared_rules.morphology import get_morph_analyzer, lemma_pos, nfc_casefold
 from ..shared_rules.own_words import own_text
 from ._common import canonical_map
 from .gate import KIND_QUESTION, KIND_REPLY
@@ -223,11 +223,30 @@ def _reply_targets(
     return {mid: sender for mid, sender in targets.items() if mid in pinned}
 
 
-def _known_lemma(token: str) -> bool:
+def _morph_parse(token: str, cache: dict[str, Any] | None = None) -> Any:
+    if cache is not None:
+        cached = cache.get(token)
+        if cached is not None:
+            return cached
     parsed = get_morph_analyzer().parse(token)
-    if not parsed:
-        return False
-    return bool(parsed[0].is_known)
+    if cache is not None:
+        cache[token] = parsed
+    return parsed
+
+
+def _known_lemma(
+    token: str,
+    *,
+    cache: dict[str, bool] | None = None,
+    parse_cache: dict[str, Any] | None = None,
+) -> bool:
+    if cache is not None and token in cache:
+        return cache[token]
+    parsed = _morph_parse(token, parse_cache)
+    known = bool(parsed and parsed[0].is_known)
+    if cache is not None:
+        cache[token] = known
+    return known
 
 
 def _story_turns(
@@ -258,12 +277,19 @@ def _story_turns(
     return turns
 
 
-def _first_person_past_verbs(text: str) -> int:
+def _first_person_past_verbs(
+    text: str, parse_cache: dict[str, Any] | None = None
+) -> int:
     tokens = _WORD.findall(_nfc(text))
     count = 0
     for index, token in enumerate(tokens):
-        parsed = get_morph_analyzer().parse(token.casefold())[0]
-        if parsed.tag.POS != "VERB" or "past" not in parsed.tag:
+        folded = token.casefold()
+        _lemma, pos = lemma_pos(nfc_casefold(folded))
+        if pos != "VERB":
+            continue
+        parsed_rows = _morph_parse(folded, parse_cache)
+        parsed = parsed_rows[0] if parsed_rows else None
+        if parsed is None or parsed.tag.POS != "VERB" or "past" not in parsed.tag:
             continue
         start = max(0, index - _FIRST_PERSON_WINDOW)
         window = tokens[start : index + _FIRST_PERSON_WINDOW + 1]
@@ -272,7 +298,10 @@ def _first_person_past_verbs(text: str) -> int:
     return count
 
 
-def _turn_is_story(turn: list[tuple[PersonMessageFact, ScanRow]]) -> bool:
+def _turn_is_story(
+    turn: list[tuple[PersonMessageFact, ScanRow]],
+    parse_cache: dict[str, Any] | None = None,
+) -> bool:
     if any(row.is_forwarded for _fact, row in turn):
         return False
     own = " ".join(own_words_of(row) for _fact, row in turn)
@@ -280,7 +309,7 @@ def _turn_is_story(turn: list[tuple[PersonMessageFact, ScanRow]]) -> bool:
     words = _WORD.findall(text)
     if len(words) < STORY_MIN_WORDS:
         return False
-    return _first_person_past_verbs(text) >= STORY_MIN_PAST
+    return _first_person_past_verbs(text, parse_cache) >= STORY_MIN_PAST
 
 
 def _story_dates_and_links(turn: list[tuple[PersonMessageFact, ScanRow]]) -> dict[str, Any]:
@@ -427,6 +456,8 @@ class F5SnapshotScan:
     month_activity: dict[str, dict[str, list[int]]]
     archive_end: Any
     talk_sizes: dict[str, int]
+    parent_id_by_message: dict[str, str | None]
+    own_rows_by_person: dict[str, list[tuple[PersonMessageFact, ScanRow]]]
 
 
 def load_f5_scan(
@@ -474,23 +505,26 @@ def load_f5_scan(
         for fact, row, _sender in resolved
         if fact.kinds & KIND_QUESTION
     }
+    by_ext = {(row.conversation_id, row.external_id): row for _fact, row, _sender in resolved}
+    parent_id_by_message: dict[str, str | None] = {}
     answer_rows: list[tuple[PersonMessageFact, ScanRow, str]] = []
+    own_rows_by_person: dict[str, list[tuple[PersonMessageFact, ScanRow]]] = defaultdict(list)
     for fact, row, sender in resolved:
+        own_rows_by_person[sender].append((fact, row))
         parent_id = None
         if row.reply_to_external_id:
-            for _other_fact, other_row, _other_sender in resolved:
-                if (
-                    other_row.conversation_id == row.conversation_id
-                    and other_row.external_id == row.reply_to_external_id
-                ):
-                    parent_id = other_row.message_id
-                    break
+            parent = by_ext.get((row.conversation_id, row.reply_to_external_id))
+            if parent is not None:
+                parent_id = parent.message_id
+        parent_id_by_message[row.message_id] = parent_id
         if parent_id in question_ids and fact.kinds & KIND_REPLY:
             answers_by_question[parent_id].add(sender)
             answer_rows.append((fact, row, sender))
 
     first_use: dict[str, tuple[int, str, ScanRow, PersonMessageFact]] = {}
     later_users: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    known_lemma_cache: dict[str, bool] = {}
+    morph_parse_cache: dict[str, Any] = {}
     forwarded_tokens: set[str] = set()
     first_seen: dict[str, Any] = {}
     last_seen: dict[str, Any] = {}
@@ -516,7 +550,9 @@ def load_f5_scan(
             forwarded_tokens.update(long_tokens)
             continue
         for token in long_tokens:
-            if _known_lemma(token):
+            if _known_lemma(
+                token, cache=known_lemma_cache, parse_cache=morph_parse_cache
+            ):
                 continue
             if token not in first_use:
                 first_use[token] = (fact.day, sender, row, fact)
@@ -548,6 +584,8 @@ def load_f5_scan(
         month_activity=month_activity,
         archive_end=archive_end,
         talk_sizes=dict(talk_sizes),
+        parent_id_by_message=parent_id_by_message,
+        own_rows_by_person=dict(own_rows_by_person),
     )
 
 
@@ -592,7 +630,7 @@ def compute_f5_profile(
     targets = loaded.targets
     resolved = loaded.resolved
 
-    own_rows = [(fact, row) for fact, row, sender in resolved if sender == canonical]
+    own_rows = list(loaded.own_rows_by_person.get(canonical, ()))
     own_days = {fact.day for fact, _row in own_rows}
 
     # --- P-13 pairs ---
@@ -638,14 +676,7 @@ def compute_f5_profile(
     for fact, row, sender in answer_rows:
         if sender != canonical:
             continue
-        parent_id = None
-        for _other_fact, other_row, _s in resolved:
-            if (
-                other_row.conversation_id == row.conversation_id
-                and other_row.external_id == row.reply_to_external_id
-            ):
-                parent_id = other_row.message_id
-                break
+        parent_id = loaded.parent_id_by_message.get(row.message_id)
         if parent_id and answers_by_question.get(parent_id) == {canonical}:
             unique_answers.append(
                 {
@@ -796,8 +827,9 @@ def compute_f5_profile(
 
     # --- P-18 stories ---
     stories: list[dict[str, Any]] = []
+    story_parse_cache: dict[str, Any] = {}
     for turn in _story_turns(own_rows):
-        if not _turn_is_story(turn):
+        if not _turn_is_story(turn, story_parse_cache):
             continue
         meta = _story_dates_and_links(turn)
         stories.append(

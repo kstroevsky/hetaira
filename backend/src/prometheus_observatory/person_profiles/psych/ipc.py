@@ -132,11 +132,63 @@ def _rates_from_turns(
     return rates
 
 
+def _all_ignore_rates(
+    coding: SnapshotCoding,
+    *,
+    replies: dict[str, list[CodedTurn]] | None = None,
+    by_external: dict[tuple[str, str], CodedTurn] | None = None,
+) -> dict[str, float | None]:
+    reply_index = replies if replies is not None else _replies_to(coding)
+    parents = (
+        by_external
+        if by_external is not None
+        else {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
+    )
+    addressed = {pid: 0 for pid in coding.by_person}
+    ignored = {pid: 0 for pid in coding.by_person}
+    for turn in coding.turns:
+        parent = None
+        if turn.reply_to_external_id:
+            parent = parents.get((turn.conversation_id, turn.reply_to_external_id))
+        if parent is None:
+            continue
+        addressee = parent.participant_id
+        if turn.participant_id == addressee or addressee not in addressed:
+            continue
+        addressed[addressee] += 1
+        answered = any(
+            reply.participant_id == addressee for reply in reply_index.get(turn.message_id, [])
+        )
+        if not answered:
+            ignored[addressee] += 1
+    return {
+        pid: None if addressed[pid] == 0 else ignored[pid] / addressed[pid]
+        for pid in addressed
+    }
+
+
 def _person_raw(coding: SnapshotCoding) -> dict[str, dict[str, float | None]]:
     replies = _replies_to(coding)
+    by_external = {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
+    ignore = _all_ignore_rates(coding, replies=replies, by_external=by_external)
     raw: dict[str, dict[str, float | None]] = {}
     for person_id, turns in coding.by_person.items():
-        raw[person_id] = _rates_from_turns(coding, person_id, turns, replies=replies)
+        totals = {key: 0.0 for key in AGENCY_POS + AGENCY_NEG + COMMUNION_POS + COMMUNION_NEG}
+        n = max(len(turns), 1)
+        for turn in turns:
+            parent = None
+            if turn.reply_to_external_id:
+                parent = by_external.get((turn.conversation_id, turn.reply_to_external_id))
+            flags = _turn_flags(turn, parent)
+            for key, value in flags.items():
+                totals[key] += value
+        rates: dict[str, float | None] = {
+            key: totals[key] / n for key in totals if key != "ignores_direct_address"
+        }
+        rates["ignores_direct_address"] = ignore.get(person_id)
+        rates["days"] = float(len({turn.day for turn in turns}))
+        rates["messages"] = float(len(turns))
+        raw[person_id] = rates
     return raw
 
 
@@ -511,37 +563,221 @@ def _raw_on_draw(
     }
 
 
+def _day_draw_matrices(
+    rng: np.random.Generator, n_days: int, n_draws: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """PCG64 day-index draws with the same stream as ``B`` successive ``size=D`` calls."""
+    draws = rng.integers(0, n_days, size=(n_draws, n_days))
+    flat = draws + (np.arange(n_draws, dtype=np.int64)[:, None] * n_days)
+    counts = np.bincount(flat.ravel(), minlength=n_draws * n_days).reshape(n_draws, n_days)
+    return counts.astype(np.int32, copy=False), counts > 0
+
+
+def _z_rows(
+    sample: np.ndarray,
+    target: np.ndarray,
+    *,
+    valid: np.ndarray | None = None,
+) -> np.ndarray:
+    """Population z-scores for each bootstrap row. ``sample`` is ``(B, P_pop)``.
+
+    Each row uses the same 1-D ``np.mean`` / ``np.var(..., ddof=1)`` path as
+    ``_z_scalar``. Axis-wise 2-D variance can leave a tiny positive residue on
+    constant rows and must not be used.
+    """
+    n_draws = sample.shape[0]
+    out = np.zeros(n_draws, dtype=float)
+    if sample.size == 0:
+        return out
+    for draw in range(n_draws):
+        value = float(target[draw])
+        if not math.isfinite(value):
+            continue
+        row = sample[draw] if valid is None else sample[draw, valid[draw]]
+        if row.size < IPC_POP_MIN:
+            continue
+        arr = np.asarray(row, dtype=float)
+        var = float(np.var(arr, ddof=1)) if arr.size > 1 else 0.0
+        if var <= 0.0:
+            continue
+        mean = float(np.mean(arr))
+        out[draw] = (value - mean) / math.sqrt(var)
+    return out
+
+
+def _vectorized_draw_axes(
+    stats: _IpcBootstrapStats,
+    person_id: str,
+    population: list[str],
+    days: list[int],
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    people = list(stats.people)
+    index_of = {pid: i for i, pid in enumerate(people)}
+    n_people = len(people)
+    n_days = len(days)
+    n_draws = BOOTSTRAP_90
+    day_index = {day: i for i, day in enumerate(days)}
+    counts, presence = _day_draw_matrices(rng, n_days, n_draws)
+    p_idx = index_of[person_id]
+    n_keys = len(_ADDITIVE_FLAG_KEYS)
+
+    n_mat = np.zeros((n_draws, n_people), dtype=float)
+    flag_mat = np.zeros((n_draws, n_people, n_keys), dtype=float)
+    help_mat = np.zeros((n_draws, n_people), dtype=float)
+    ignore_mat = np.full((n_draws, n_people), np.nan, dtype=float)
+
+    n_day = np.zeros(n_days, dtype=float)
+    flag_day = np.zeros((n_days, n_keys), dtype=float)
+    person_day_n = stats.n_by_person_day.get(person_id, {})
+    person_day_flags = stats.flags_by_person_day.get(person_id, {})
+    for day, idx in day_index.items():
+        n_day[idx] = float(person_day_n.get(day, 0))
+        flags = person_day_flags.get(day)
+        if flags is None:
+            continue
+        for key_i, key in enumerate(_ADDITIVE_FLAG_KEYS):
+            flag_day[idx, key_i] = float(flags.get(key, 0))
+    n_mat[:, p_idx] = counts @ n_day
+    flag_mat[:, p_idx, :] = counts @ flag_day
+
+    help_p = np.zeros(n_draws, dtype=float)
+    for row in stats.help_rows_by_speaker.get(person_id, []):
+        if not row.parent_is_help:
+            continue
+        child_idx = day_index.get(row.child_day)
+        if child_idx is None:
+            continue
+        weight = counts[:, child_idx].astype(float)
+        if row.parent_speaker is None:
+            continue
+        if row.parent_speaker == person_id:
+            parent_idx = day_index.get(row.parent_day) if row.parent_day is not None else None
+            if parent_idx is None:
+                continue
+            help_p += weight * presence[:, parent_idx]
+        else:
+            help_p += weight
+    help_mat[:, p_idx] = help_p
+
+    addressed = np.zeros(n_draws, dtype=float)
+    ignored = np.zeros(n_draws, dtype=float)
+    for event in stats.ignore_by_addressee.get(person_id, []):
+        parent_idx = day_index.get(event.parent_day)
+        if parent_idx is None:
+            continue
+        active = presence[:, parent_idx]
+        answered = np.zeros(n_draws, dtype=bool)
+        for reply_day in event.reply_days:
+            reply_idx = day_index.get(reply_day)
+            if reply_idx is not None:
+                answered |= presence[:, reply_idx]
+        addressed += active
+        ignored += active & ~answered
+    ignore_mat[:, p_idx] = np.where(addressed > 0.0, ignored / np.maximum(addressed, 1.0), np.nan)
+
+    parent_rows = stats.help_rows_by_parent.get(person_id, [])
+    for q_idx, other_id in enumerate(people):
+        if other_id == person_id:
+            continue
+        n_mat[:, q_idx] = float(stats.n_by_person.get(other_id, 0))
+        flags = stats.flags_by_person.get(other_id, {})
+        for key_i, key in enumerate(_ADDITIVE_FLAG_KEYS):
+            flag_mat[:, q_idx, key_i] = float(flags.get(key, 0))
+        help_q = float(stats.answers_help_by_person.get(other_id, 0))
+        lost = np.zeros(n_draws, dtype=float)
+        for row in parent_rows:
+            if row.speaker != other_id or not row.parent_is_help:
+                continue
+            parent_idx = (
+                day_index.get(row.parent_day) if row.parent_day is not None else None
+            )
+            present = (
+                presence[:, parent_idx]
+                if parent_idx is not None
+                else np.zeros(n_draws, dtype=bool)
+            )
+            lost += ~present
+        help_mat[:, q_idx] = help_q - lost
+
+        const_addr = 0.0
+        const_ign = 0.0
+        var_events: list[tuple[int, bool]] = []
+        for event in stats.ignore_by_addressee.get(other_id, []):
+            answered = bool(event.reply_days)
+            if event.addresser == person_id:
+                addr_idx = day_index.get(event.addresser_day)
+                if addr_idx is not None:
+                    var_events.append((addr_idx, answered))
+                continue
+            const_addr += 1.0
+            if not answered:
+                const_ign += 1.0
+        addr_q = np.full(n_draws, const_addr, dtype=float)
+        ign_q = np.full(n_draws, const_ign, dtype=float)
+        for addr_idx, answered in var_events:
+            weight = counts[:, addr_idx].astype(float)
+            addr_q += weight
+            if not answered:
+                ign_q += weight
+        ignore_mat[:, q_idx] = np.where(addr_q > 0.0, ign_q / np.maximum(addr_q, 1.0), np.nan)
+
+    denom = np.maximum(n_mat, 1.0)
+    additive_rates = flag_mat / denom[:, :, None]
+    help_rates = help_mat / denom
+
+    pop_indices = [index_of[pid] for pid in population if pid in index_of]
+    agency = np.zeros(n_draws, dtype=float)
+    communion = np.zeros(n_draws, dtype=float)
+    key_index = {key: i for i, key in enumerate(_ADDITIVE_FLAG_KEYS)}
+    for key in AGENCY_POS:
+        series = additive_rates[:, :, key_index[key]]
+        agency += _z_rows(series[:, pop_indices], series[:, p_idx])
+    for key in AGENCY_NEG:
+        series = additive_rates[:, :, key_index[key]]
+        agency -= _z_rows(series[:, pop_indices], series[:, p_idx])
+    for key in COMMUNION_POS:
+        series = (
+            help_rates if key == "answers_help" else additive_rates[:, :, key_index[key]]
+        )
+        communion += _z_rows(series[:, pop_indices], series[:, p_idx])
+    for key in COMMUNION_NEG:
+        if key == "ignores_direct_address":
+            sample = ignore_mat[:, pop_indices]
+            communion -= _z_rows(
+                sample,
+                ignore_mat[:, p_idx],
+                valid=~np.isnan(sample),
+            )
+            continue
+        series = additive_rates[:, :, key_index[key]]
+        communion -= _z_rows(series[:, pop_indices], series[:, p_idx])
+    theta = np.arctan2(communion, agency)
+    return agency, communion, theta
+
+
 def _bootstrap_axes(
     coding: SnapshotCoding,
     person_id: str,
     population: list[str],
     run_id: str,
     stats: _IpcBootstrapStats | None = None,
+    raw: dict[str, dict[str, float | None]] | None = None,
 ) -> tuple[float, float, float, float, float, float, float, float, float]:
     turns = coding.by_person.get(person_id, [])
     days = sorted({turn.day for turn in turns})
-    raw = _person_raw(coding)
-    agency, communion = _axes(raw, person_id, population)
+    point_raw = raw if raw is not None else _person_raw(coding)
+    agency, communion = _axes(point_raw, person_id, population)
     theta = math.atan2(communion, agency)
     if len(days) < 2:
         return agency, agency, agency, communion, communion, communion, theta, theta, theta
     rng = np.random.Generator(
         np.random.PCG64(int.from_bytes(seed_bytes(run_id, person_id, "ipc")[:8], "big"))
     )
-    samples_a = np.empty(BOOTSTRAP_90, dtype=float)
-    samples_c = np.empty(BOOTSTRAP_90, dtype=float)
-    samples_t = np.empty(BOOTSTRAP_90, dtype=float)
     draw_stats = stats if stats is not None else _ipc_bootstrap_stats(coding)
-    for draw in range(BOOTSTRAP_90):
-        picked = [days[int(i)] for i in rng.integers(0, len(days), size=len(days))]
-        multiplicity: dict[int, int] = {}
-        for day in picked:
-            multiplicity[day] = multiplicity.get(day, 0) + 1
-        fake_raw = _raw_on_draw(draw_stats, person_id, set(multiplicity), multiplicity)
-        a, c = _axes(fake_raw, person_id, population)
-        samples_a[draw] = a
-        samples_c[draw] = c
-        samples_t[draw] = math.atan2(c, a)
+    samples_a, samples_c, samples_t = _vectorized_draw_axes(
+        draw_stats, person_id, population, days, rng
+    )
     a_low = float(np.quantile(samples_a, 0.05, method="linear"))
     a_high = float(np.quantile(samples_a, 0.95, method="linear"))
     c_low = float(np.quantile(samples_c, 0.05, method="linear"))
@@ -555,16 +791,18 @@ def compute_ipc_person_rows(coding: SnapshotCoding, *, run_id: str) -> list[dict
     population = ipc_population(raw)
     little_pop = len(population) < IPC_POP_MIN
     stats = _ipc_bootstrap_stats(coding)
+    speakers = {turn.participant_id for turn in coding.turns}
     rows: list[dict[str, Any]] = []
     for person_id in sorted(coding.by_person):
         days = int(raw[person_id]["days"] or 0)
-        partners = {
-            turn.participant_id
-            for turn in coding.turns
-            if turn.participant_id != person_id
-        }
+        partners = speakers - {person_id}
         agency, a_low, a_high, communion, c_low, c_high, theta, t_low, t_high = _bootstrap_axes(
-            coding, person_id, population if not little_pop else [], run_id, stats=stats
+            coding,
+            person_id,
+            population if not little_pop else [],
+            run_id,
+            stats=stats,
+            raw=raw,
         )
         wedge = wedge_octants(t_low, t_high)
         octant = octant_of(theta) if len(wedge) <= 2 else None
@@ -633,28 +871,99 @@ def _pair_axes(
     return _axes_from_rates(rates, raw, population)
 
 
+@dataclass(slots=True)
+class _PairIndex:
+    by_external: dict[tuple[str, str], CodedTurn]
+    replies: dict[str, list[CodedTurn]]
+    turns: dict[tuple[str, str], list[CodedTurn]]
+    days: dict[tuple[str, str], set[int]]
+    ignore: dict[tuple[str, str], float | None]
+
+
+def _build_pair_index(coding: SnapshotCoding) -> _PairIndex:
+    by_external = {(turn.conversation_id, turn.external_id): turn for turn in coding.turns}
+    replies = _replies_to(coding)
+    turns: dict[tuple[str, str], list[CodedTurn]] = defaultdict(list)
+    days: dict[tuple[str, str], set[int]] = defaultdict(set)
+    addressed: dict[tuple[str, str], int] = defaultdict(int)
+    ignored: dict[tuple[str, str], int] = defaultdict(int)
+    for turn in coding.turns:
+        parent = None
+        if turn.reply_to_external_id:
+            parent = by_external.get((turn.conversation_id, turn.reply_to_external_id))
+        if parent is None:
+            continue
+        speaker = turn.participant_id
+        partner = parent.participant_id
+        if speaker in coding.by_person:
+            turns[(speaker, partner)].append(turn)
+            days[(speaker, partner)].add(turn.day)
+        if speaker == partner:
+            continue
+        if partner not in coding.by_person:
+            continue
+        addressed[(partner, speaker)] += 1
+        answered = any(
+            reply.participant_id == partner for reply in replies.get(turn.message_id, [])
+        )
+        if not answered:
+            ignored[(partner, speaker)] += 1
+    ignore: dict[tuple[str, str], float | None] = {}
+    for key, count in addressed.items():
+        ignore[key] = None if count == 0 else ignored[key] / count
+    return _PairIndex(
+        by_external=by_external,
+        replies=replies,
+        turns=dict(turns),
+        days=dict(days),
+        ignore=ignore,
+    )
+
+
+def _rates_from_pair_turns(
+    person_id: str,
+    partner_id: str,
+    turns: list[CodedTurn],
+    index: _PairIndex,
+) -> dict[str, float | None]:
+    totals = {key: 0.0 for key in AGENCY_POS + AGENCY_NEG + COMMUNION_POS + COMMUNION_NEG}
+    n = max(len(turns), 1)
+    for turn in turns:
+        parent = None
+        if turn.reply_to_external_id:
+            parent = index.by_external.get((turn.conversation_id, turn.reply_to_external_id))
+        flags = _turn_flags(turn, parent)
+        for key, value in flags.items():
+            totals[key] += value
+    rates: dict[str, float | None] = {
+        key: totals[key] / n for key in totals if key != "ignores_direct_address"
+    }
+    rates["ignores_direct_address"] = index.ignore.get((person_id, partner_id))
+    rates["days"] = float(len({turn.day for turn in turns}))
+    rates["messages"] = float(len(turns))
+    return rates
+
+
 def compute_ipc_pair_rows(coding: SnapshotCoding) -> list[dict[str, Any]]:
     people = sorted(coding.by_person)
     raw = _person_raw(coding)
     population = ipc_population(raw)
-    replies = _replies_to(coding)
+    index = _build_pair_index(coding)
     rows: list[dict[str, Any]] = []
     cache: dict[tuple[str, str], tuple[float, float, int]] = {}
     for person_id in people:
         for partner_id in people:
             if person_id == partner_id:
                 continue
-            days = _pair_days(coding, person_id, partner_id) | _pair_days(
-                coding, partner_id, person_id
+            days = index.days.get((person_id, partner_id), set()) | index.days.get(
+                (partner_id, person_id), set()
             )
-            agency, communion = _pair_axes(
-                coding,
-                person_id,
-                partner_id,
-                raw=raw,
-                population=population,
-                replies=replies,
-            )
+            pair_turns = index.turns.get((person_id, partner_id), [])
+            if not pair_turns:
+                agency, communion = 0.0, 0.0
+            else:
+                rates = _rates_from_pair_turns(person_id, partner_id, pair_turns, index)
+                agency, communion = _axes_from_rates(rates, raw, population)
             cache[(person_id, partner_id)] = (agency, communion, len(days))
     for person_id in people:
         for partner_id in people:
