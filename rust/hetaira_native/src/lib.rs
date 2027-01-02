@@ -34,6 +34,15 @@ const LSM_CLASSES: usize = 7;
 const TRIAD_PARALLEL_NODES: usize = 256;
 const SHUFFLE_PARALLEL_DRAWS: usize = 8;
 const PERM_PARALLEL_DRAWS: usize = 64;
+const IPC_ADDITIVE_FLAGS: usize = 8;
+const IPC_POP_MIN: usize = 8;
+const SIGN_OUTCOMES: usize = 6;
+const SIGN_CAP_OTHERS_SIGN: usize = 50;
+const SIGN_CAP_OTHERS_ALL: usize = 500;
+const SIGN_DENOM_GUARD: f64 = 1e-9;
+const IPC_PARALLEL_DRAWS: usize = 8;
+const SIGN_PARALLEL_PAIRS: usize = 4;
+const SIGN_PARALLEL_DRAWS: usize = 2;
 
 fn ffi_guard<F>(f: F) -> i32
 where
@@ -815,6 +824,185 @@ pub extern "C" fn hetaira_lsm_shuffle_exceed(
     })
 }
 
+fn lsm_stats_range(
+    rates: &[f64],
+    parent_ids: &[u32],
+    reply_ids: &[u32],
+    perms: &[u32],
+    n_pairs: usize,
+    start: usize,
+    end: usize,
+    observed_mean: f64,
+    epsilon: f64,
+    out_means: &mut [f64],
+) -> u64 {
+    let mut exceed = 0u64;
+    for shuffle in start..end {
+        let row = &perms[shuffle * n_pairs..(shuffle + 1) * n_pairs];
+        let shuffle_mean = lsm_shuffle_mean(rates, parent_ids, reply_ids, row, epsilon);
+        out_means[shuffle - start] = shuffle_mean;
+        if shuffle_mean >= observed_mean {
+            exceed += 1;
+        }
+    }
+    exceed
+}
+
+/// One multi-core pass: write every shuffle mean and the exceed count.
+#[no_mangle]
+pub extern "C" fn hetaira_lsm_shuffle_stats(
+    rates: *const f64,
+    n_messages: usize,
+    parent_ids: *const u32,
+    reply_ids: *const u32,
+    day_offsets: *const u32,
+    n_days: usize,
+    n_pairs: usize,
+    perms: *const u32,
+    n_shuffles: usize,
+    observed_mean: f64,
+    epsilon: f64,
+    out_means: *mut f64,
+    out_means_len: usize,
+    out_exceed: *mut u64,
+) -> i32 {
+    ffi_guard(|| {
+        if out_exceed.is_null() {
+            return HETAIRA_ERR_NULL;
+        }
+        if out_means_len != n_shuffles {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let rates_len = match checked_mul(n_messages, LSM_CLASSES) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let offsets_len = match checked_add(n_days, 1) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let perms_len = match checked_mul(n_shuffles, n_pairs) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let rates = match unsafe { slice_from(rates, rates_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let parent_ids = match unsafe { slice_from(parent_ids, n_pairs) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let reply_ids = match unsafe { slice_from(reply_ids, n_pairs) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let day_offsets = match unsafe { slice_from(day_offsets, offsets_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let perms = match unsafe { slice_from(perms, perms_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let out_means = match unsafe { slice_from_mut(out_means, out_means_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        if let Err(code) = validate_lsm_inputs(
+            rates,
+            n_messages,
+            parent_ids,
+            reply_ids,
+            day_offsets,
+            n_days,
+            n_pairs,
+            perms,
+            n_shuffles,
+            observed_mean,
+            epsilon,
+        ) {
+            return code;
+        }
+        let exceed = if n_shuffles < SHUFFLE_PARALLEL_DRAWS {
+            lsm_stats_range(
+                rates,
+                parent_ids,
+                reply_ids,
+                perms,
+                n_pairs,
+                0,
+                n_shuffles,
+                observed_mean,
+                epsilon,
+                out_means,
+            )
+        } else {
+            let threads = worker_count(n_shuffles);
+            if threads <= 1 {
+                lsm_stats_range(
+                    rates,
+                    parent_ids,
+                    reply_ids,
+                    perms,
+                    n_pairs,
+                    0,
+                    n_shuffles,
+                    observed_mean,
+                    epsilon,
+                    out_means,
+                )
+            } else {
+                let chunk = n_shuffles.div_ceil(threads);
+                let joined = thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(threads);
+                    let mut remaining = &mut out_means[..];
+                    for thread_index in 0..threads {
+                        let start = thread_index * chunk;
+                        if start >= n_shuffles {
+                            break;
+                        }
+                        let end = (start + chunk).min(n_shuffles);
+                        let width = end - start;
+                        let (head, tail) = remaining.split_at_mut(width);
+                        remaining = tail;
+                        handles.push(scope.spawn(move || {
+                            lsm_stats_range(
+                                rates,
+                                parent_ids,
+                                reply_ids,
+                                perms,
+                                n_pairs,
+                                start,
+                                end,
+                                observed_mean,
+                                epsilon,
+                                head,
+                            )
+                        }));
+                    }
+                    let mut total = 0u64;
+                    for handle in handles {
+                        match handle.join() {
+                            Ok(count) => total += count,
+                            Err(_) => return Err(HETAIRA_ERR_INTERNAL),
+                        }
+                    }
+                    Ok(total)
+                });
+                match joined {
+                    Ok(count) => count,
+                    Err(code) => return code,
+                }
+            }
+        };
+        unsafe {
+            *out_exceed = exceed;
+        }
+        HETAIRA_OK
+    })
+}
+
 fn weighted_mean(values: &[f64], weights: &[f64], indices: &[u32]) -> Result<f64, i32> {
     let mut weighted = 0.0;
     let mut weight_sum = 0.0;
@@ -994,6 +1182,1250 @@ pub extern "C" fn hetaira_if_then_perm_exceed(
             }
         }
         HETAIRA_OK
+    })
+}
+
+fn ipc_z_scalar(value: f64, sample: &[f64]) -> f64 {
+    if sample.len() < IPC_POP_MIN {
+        return 0.0;
+    }
+    let n = sample.len() as f64;
+    let mean = sample.iter().copied().sum::<f64>() / n;
+    let var = if sample.len() > 1 {
+        sample
+            .iter()
+            .map(|item| {
+                let delta = *item - mean;
+                delta * delta
+            })
+            .sum::<f64>()
+            / (n - 1.0)
+    } else {
+        0.0
+    };
+    if var <= 0.0 {
+        0.0
+    } else {
+        (value - mean) / var.sqrt()
+    }
+}
+
+fn ipc_parent_present(
+    parent_speaker: i32,
+    parent_day: i32,
+    resampled: usize,
+    presence: &[bool],
+    day_index: &std::collections::HashMap<i32, usize>,
+) -> bool {
+    if parent_speaker < 0 {
+        return false;
+    }
+    if parent_speaker as usize == resampled {
+        if let Some(&ix) = day_index.get(&parent_day) {
+            return presence[ix];
+        }
+        return false;
+    }
+    true
+}
+
+struct IpcTables<'a> {
+    n_people: usize,
+    n_target_days: usize,
+    target: usize,
+    day_ids: &'a [i32],
+    person_day_offsets: &'a [u32],
+    person_days: &'a [i32],
+    person_n: &'a [u32],
+    person_flags: &'a [u32],
+    person_n_total: &'a [u32],
+    person_flags_total: &'a [u32],
+    person_answers_help: &'a [u32],
+    help_speaker: &'a [u32],
+    help_child_day: &'a [i32],
+    help_parent_speaker: &'a [i32],
+    help_parent_day: &'a [i32],
+    help_parent_is_help: &'a [u8],
+    ignore_addressee: &'a [u32],
+    ignore_addresser: &'a [u32],
+    ignore_parent_day: &'a [i32],
+    ignore_addresser_day: &'a [i32],
+    ignore_reply_offsets: &'a [u32],
+    ignore_reply_days: &'a [i32],
+    population: &'a [u32],
+}
+
+fn ipc_answers_help_on_draw(
+    tables: &IpcTables<'_>,
+    person: usize,
+    presence: &[bool],
+    multiplicity: &[u32],
+    day_index: &std::collections::HashMap<i32, usize>,
+) -> i64 {
+    if person == tables.target {
+        let mut total = 0i64;
+        for row in 0..tables.help_speaker.len() {
+            if tables.help_speaker[row] as usize != person {
+                continue;
+            }
+            if tables.help_parent_is_help[row] == 0 {
+                continue;
+            }
+            let weight = day_index
+                .get(&tables.help_child_day[row])
+                .map(|&ix| multiplicity[ix])
+                .unwrap_or(0);
+            if weight == 0 {
+                continue;
+            }
+            if ipc_parent_present(
+                tables.help_parent_speaker[row],
+                tables.help_parent_day[row],
+                tables.target,
+                presence,
+                day_index,
+            ) {
+                total += i64::from(weight);
+            }
+        }
+        return total;
+    }
+    let mut total = i64::from(tables.person_answers_help[person]);
+    for row in 0..tables.help_speaker.len() {
+        if tables.help_speaker[row] as usize != person {
+            continue;
+        }
+        if tables.help_parent_speaker[row] != tables.target as i32 {
+            continue;
+        }
+        if tables.help_parent_is_help[row] == 0 {
+            continue;
+        }
+        if !ipc_parent_present(
+            tables.help_parent_speaker[row],
+            tables.help_parent_day[row],
+            tables.target,
+            presence,
+            day_index,
+        ) {
+            total -= 1;
+        }
+    }
+    total
+}
+
+fn ipc_ignore_rate_on_draw(
+    tables: &IpcTables<'_>,
+    person: usize,
+    presence: &[bool],
+    multiplicity: &[u32],
+    day_index: &std::collections::HashMap<i32, usize>,
+) -> Option<f64> {
+    let mut addressed = 0u64;
+    let mut ignored = 0u64;
+    for event in 0..tables.ignore_addressee.len() {
+        if tables.ignore_addressee[event] as usize != person {
+            continue;
+        }
+        let reply_start = tables.ignore_reply_offsets[event] as usize;
+        let reply_end = tables.ignore_reply_offsets[event + 1] as usize;
+        let reply_days = &tables.ignore_reply_days[reply_start..reply_end];
+        let (weight, answered) = if person == tables.target {
+            let parent_present = day_index
+                .get(&tables.ignore_parent_day[event])
+                .map(|&ix| presence[ix])
+                .unwrap_or(false);
+            if !parent_present {
+                continue;
+            }
+            let answered = reply_days.iter().any(|day| {
+                day_index
+                    .get(day)
+                    .map(|&ix| presence[ix])
+                    .unwrap_or(false)
+            });
+            (1u64, answered)
+        } else {
+            let weight = if tables.ignore_addresser[event] as usize == tables.target {
+                day_index
+                    .get(&tables.ignore_addresser_day[event])
+                    .map(|&ix| u64::from(multiplicity[ix]))
+                    .unwrap_or(0)
+            } else {
+                1
+            };
+            if weight == 0 {
+                continue;
+            }
+            (weight, !reply_days.is_empty())
+        };
+        addressed += weight;
+        if !answered {
+            ignored += weight;
+        }
+    }
+    if addressed == 0 {
+        None
+    } else {
+        Some(ignored as f64 / addressed as f64)
+    }
+}
+
+fn ipc_rates_on_draw(
+    tables: &IpcTables<'_>,
+    person: usize,
+    presence: &[bool],
+    multiplicity: &[u32],
+    day_index: &std::collections::HashMap<i32, usize>,
+) -> ([f64; 9], Option<f64>) {
+    let mut totals = [0.0f64; 9];
+    let n;
+    if person == tables.target {
+        let mut count = 0u64;
+        let start = tables.person_day_offsets[person] as usize;
+        let end = tables.person_day_offsets[person + 1] as usize;
+        for slot in start..end {
+            let day = tables.person_days[slot];
+            let weight = day_index
+                .get(&day)
+                .map(|&ix| multiplicity[ix])
+                .unwrap_or(0);
+            if weight == 0 {
+                continue;
+            }
+            count += u64::from(tables.person_n[slot]) * u64::from(weight);
+            for flag in 0..IPC_ADDITIVE_FLAGS {
+                totals[flag] +=
+                    f64::from(tables.person_flags[slot * IPC_ADDITIVE_FLAGS + flag]) * f64::from(weight);
+            }
+        }
+        n = count;
+        totals[8] = ipc_answers_help_on_draw(tables, person, presence, multiplicity, day_index) as f64;
+    } else {
+        n = u64::from(tables.person_n_total[person]);
+        for flag in 0..IPC_ADDITIVE_FLAGS {
+            totals[flag] = f64::from(tables.person_flags_total[person * IPC_ADDITIVE_FLAGS + flag]);
+        }
+        totals[8] = ipc_answers_help_on_draw(tables, person, presence, multiplicity, day_index) as f64;
+    }
+    let denom = if n == 0 { 1.0 } else { n as f64 };
+    for item in totals.iter_mut() {
+        *item /= denom;
+    }
+    let ignore = ipc_ignore_rate_on_draw(tables, person, presence, multiplicity, day_index);
+    (totals, ignore)
+}
+
+fn ipc_axes_for_target(
+    tables: &IpcTables<'_>,
+    rates: &[([f64; 9], Option<f64>)],
+) -> Result<(f64, f64), i32> {
+    let mut agency = 0.0;
+    let mut communion = 0.0;
+    let target_rates = rates[tables.target].0;
+    for (flag, sign) in [(0usize, 1.0), (1, 1.0), (2, 1.0), (3, -1.0), (4, -1.0)] {
+        let mut sample = Vec::with_capacity(tables.population.len());
+        for &pid in tables.population {
+            sample.push(rates[pid as usize].0[flag]);
+        }
+        agency += sign * ipc_z_scalar(target_rates[flag], &sample);
+    }
+    for (flag, sign) in [(5usize, 1.0), (6, 1.0), (8, 1.0), (7, -1.0)] {
+        let mut sample = Vec::with_capacity(tables.population.len());
+        for &pid in tables.population {
+            sample.push(rates[pid as usize].0[flag]);
+        }
+        communion += sign * ipc_z_scalar(target_rates[flag], &sample);
+    }
+    if let Some(value) = rates[tables.target].1 {
+        let mut sample = Vec::new();
+        for &pid in tables.population {
+            if let Some(rate) = rates[pid as usize].1 {
+                sample.push(rate);
+            }
+        }
+        if !sample.is_empty() {
+            communion -= ipc_z_scalar(value, &sample);
+        }
+    }
+    if !(agency.is_finite() && communion.is_finite()) {
+        return Err(HETAIRA_ERR_PARAM);
+    }
+    Ok((agency, communion))
+}
+
+fn ipc_one_draw(tables: &IpcTables<'_>, draw_row: &[u32]) -> Result<(f64, f64), i32> {
+    let mut presence = vec![false; tables.n_target_days];
+    let mut multiplicity = vec![0u32; tables.n_target_days];
+    let mut day_index = std::collections::HashMap::with_capacity(tables.n_target_days);
+    for (index, &day) in tables.day_ids.iter().enumerate() {
+        day_index.insert(day, index);
+    }
+    for &picked in draw_row {
+        let ix = picked as usize;
+        if ix >= tables.n_target_days {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+        presence[ix] = true;
+        multiplicity[ix] = multiplicity[ix]
+            .checked_add(1)
+            .ok_or(HETAIRA_ERR_BOUNDS)?;
+    }
+    let mut rates = Vec::with_capacity(tables.n_people);
+    for person in 0..tables.n_people {
+        rates.push(ipc_rates_on_draw(
+            tables,
+            person,
+            &presence,
+            &multiplicity,
+            &day_index,
+        ));
+    }
+    ipc_axes_for_target(tables, &rates)
+}
+
+fn validate_ipc_tables(tables: &IpcTables<'_>, draws: &[u32], n_draws: usize) -> Result<(), i32> {
+    if tables.target >= tables.n_people {
+        return Err(HETAIRA_ERR_INDEX);
+    }
+    if tables.person_day_offsets.len() != checked_add(tables.n_people, 1)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.person_day_offsets[0] != 0 {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    let n_person_days = *tables.person_day_offsets.last().unwrap_or(&0) as usize;
+    if tables.person_days.len() != n_person_days || tables.person_n.len() != n_person_days {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.person_flags.len() != checked_mul(n_person_days, IPC_ADDITIVE_FLAGS)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.person_n_total.len() != tables.n_people
+        || tables.person_answers_help.len() != tables.n_people
+    {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.person_flags_total.len() != checked_mul(tables.n_people, IPC_ADDITIVE_FLAGS)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.day_ids.len() != tables.n_target_days {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if draws.len() != checked_mul(n_draws, tables.n_target_days)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.ignore_reply_offsets.len() != checked_add(tables.ignore_addressee.len(), 1)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.ignore_reply_offsets[0] != 0 {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    let n_reply_days = *tables.ignore_reply_offsets.last().unwrap_or(&0) as usize;
+    if tables.ignore_reply_days.len() != n_reply_days {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.help_child_day.len() != tables.help_speaker.len()
+        || tables.help_parent_speaker.len() != tables.help_speaker.len()
+        || tables.help_parent_day.len() != tables.help_speaker.len()
+        || tables.help_parent_is_help.len() != tables.help_speaker.len()
+    {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.ignore_addresser.len() != tables.ignore_addressee.len()
+        || tables.ignore_parent_day.len() != tables.ignore_addressee.len()
+        || tables.ignore_addresser_day.len() != tables.ignore_addressee.len()
+    {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    for window in tables.person_day_offsets.windows(2) {
+        if window[0] > window[1] {
+            return Err(HETAIRA_ERR_BOUNDS);
+        }
+    }
+    for window in tables.ignore_reply_offsets.windows(2) {
+        if window[0] > window[1] {
+            return Err(HETAIRA_ERR_BOUNDS);
+        }
+    }
+    for &pid in tables.population {
+        if (pid as usize) >= tables.n_people {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for &speaker in tables.help_speaker {
+        if (speaker as usize) >= tables.n_people {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for &parent in tables.help_parent_speaker {
+        if parent >= 0 && (parent as usize) >= tables.n_people {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for &addressee in tables.ignore_addressee {
+        if (addressee as usize) >= tables.n_people {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for &addresser in tables.ignore_addresser {
+        if (addresser as usize) >= tables.n_people {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for &flag in tables.help_parent_is_help {
+        if flag > 1 {
+            return Err(HETAIRA_ERR_PARAM);
+        }
+    }
+    Ok(())
+}
+
+/// Day-block IPC bootstrap axes for one target person, parallel across draws.
+#[no_mangle]
+pub extern "C" fn hetaira_ipc_bootstrap_axes(
+    n_people: usize,
+    n_target_days: usize,
+    target_person: usize,
+    day_ids: *const i32,
+    person_day_offsets: *const u32,
+    person_day_offsets_len: usize,
+    person_days: *const i32,
+    n_person_days: usize,
+    person_n: *const u32,
+    person_flags: *const u32,
+    person_flags_len: usize,
+    person_n_total: *const u32,
+    person_flags_total: *const u32,
+    person_flags_total_len: usize,
+    person_answers_help: *const u32,
+    help_speaker: *const u32,
+    n_help: usize,
+    help_child_day: *const i32,
+    help_parent_speaker: *const i32,
+    help_parent_day: *const i32,
+    help_parent_is_help: *const u8,
+    ignore_addressee: *const u32,
+    n_ignore: usize,
+    ignore_addresser: *const u32,
+    ignore_parent_day: *const i32,
+    ignore_addresser_day: *const i32,
+    ignore_reply_offsets: *const u32,
+    ignore_reply_offsets_len: usize,
+    ignore_reply_days: *const i32,
+    n_reply_days: usize,
+    population: *const u32,
+    n_population: usize,
+    draws: *const u32,
+    n_draws: usize,
+    out_agency: *mut f64,
+    out_communion: *mut f64,
+    out_len: usize,
+) -> i32 {
+    ffi_guard(|| {
+        if out_len != n_draws {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let expected_offsets = match checked_add(n_people, 1) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if person_day_offsets_len != expected_offsets {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let expected_flags = match checked_mul(n_person_days, IPC_ADDITIVE_FLAGS) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if person_flags_len != expected_flags {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let expected_total_flags = match checked_mul(n_people, IPC_ADDITIVE_FLAGS) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if person_flags_total_len != expected_total_flags {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let expected_reply_offsets = match checked_add(n_ignore, 1) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if ignore_reply_offsets_len != expected_reply_offsets {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let draws_len = match checked_mul(n_draws, n_target_days) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let day_ids = match unsafe { slice_from(day_ids, n_target_days) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_day_offsets = match unsafe { slice_from(person_day_offsets, person_day_offsets_len) }
+        {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_days = match unsafe { slice_from(person_days, n_person_days) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_n = match unsafe { slice_from(person_n, n_person_days) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_flags = match unsafe { slice_from(person_flags, person_flags_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_n_total = match unsafe { slice_from(person_n_total, n_people) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_flags_total = match unsafe { slice_from(person_flags_total, person_flags_total_len) }
+        {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let person_answers_help = match unsafe { slice_from(person_answers_help, n_people) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let help_speaker = match unsafe { slice_from(help_speaker, n_help) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let help_child_day = match unsafe { slice_from(help_child_day, n_help) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let help_parent_speaker = match unsafe { slice_from(help_parent_speaker, n_help) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let help_parent_day = match unsafe { slice_from(help_parent_day, n_help) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let help_parent_is_help = match unsafe { slice_from(help_parent_is_help, n_help) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let ignore_addressee = match unsafe { slice_from(ignore_addressee, n_ignore) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let ignore_addresser = match unsafe { slice_from(ignore_addresser, n_ignore) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let ignore_parent_day = match unsafe { slice_from(ignore_parent_day, n_ignore) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let ignore_addresser_day = match unsafe { slice_from(ignore_addresser_day, n_ignore) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let ignore_reply_offsets =
+            match unsafe { slice_from(ignore_reply_offsets, ignore_reply_offsets_len) } {
+                Ok(slice) => slice,
+                Err(code) => return code,
+            };
+        let ignore_reply_days = match unsafe { slice_from(ignore_reply_days, n_reply_days) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let population = match unsafe { slice_from(population, n_population) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let draws = match unsafe { slice_from(draws, draws_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let out_agency = match unsafe { slice_from_mut(out_agency, out_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let out_communion = match unsafe { slice_from_mut(out_communion, out_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let tables = IpcTables {
+            n_people,
+            n_target_days,
+            target: target_person,
+            day_ids,
+            person_day_offsets,
+            person_days,
+            person_n,
+            person_flags,
+            person_n_total,
+            person_flags_total,
+            person_answers_help,
+            help_speaker,
+            help_child_day,
+            help_parent_speaker,
+            help_parent_day,
+            help_parent_is_help,
+            ignore_addressee,
+            ignore_addresser,
+            ignore_parent_day,
+            ignore_addresser_day,
+            ignore_reply_offsets,
+            ignore_reply_days,
+            population,
+        };
+        if let Err(code) = validate_ipc_tables(&tables, draws, n_draws) {
+            return code;
+        }
+        if n_draws < IPC_PARALLEL_DRAWS {
+            for draw in 0..n_draws {
+                let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
+                match ipc_one_draw(&tables, row) {
+                    Ok((agency, communion)) => {
+                        out_agency[draw] = agency;
+                        out_communion[draw] = communion;
+                    }
+                    Err(code) => return code,
+                }
+            }
+            return HETAIRA_OK;
+        }
+        let threads = worker_count(n_draws);
+        if threads <= 1 {
+            for draw in 0..n_draws {
+                let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
+                match ipc_one_draw(&tables, row) {
+                    Ok((agency, communion)) => {
+                        out_agency[draw] = agency;
+                        out_communion[draw] = communion;
+                    }
+                    Err(code) => return code,
+                }
+            }
+            return HETAIRA_OK;
+        }
+        let chunk = n_draws.div_ceil(threads);
+        let joined = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            let mut agency_rest = &mut out_agency[..];
+            let mut communion_rest = &mut out_communion[..];
+            for thread_index in 0..threads {
+                let start = thread_index * chunk;
+                if start >= n_draws {
+                    break;
+                }
+                let end = (start + chunk).min(n_draws);
+                let width = end - start;
+                let (agency_head, agency_tail) = agency_rest.split_at_mut(width);
+                let (communion_head, communion_tail) = communion_rest.split_at_mut(width);
+                agency_rest = agency_tail;
+                communion_rest = communion_tail;
+                let tables_ref = &tables;
+                handles.push(scope.spawn(move || {
+                    for draw in start..end {
+                        let row = &draws[draw * n_target_days..(draw + 1) * n_target_days];
+                        let (agency, communion) = ipc_one_draw(tables_ref, row)?;
+                        agency_head[draw - start] = agency;
+                        communion_head[draw - start] = communion;
+                    }
+                    Ok::<(), i32>(())
+                }));
+            }
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(code)) => return Err(code),
+                    Err(_) => return Err(HETAIRA_ERR_INTERNAL),
+                }
+            }
+            Ok(())
+        });
+        match joined {
+            Ok(()) => HETAIRA_OK,
+            Err(code) => code,
+        }
+    })
+}
+
+fn sign_normalize(counts: &[u64; SIGN_OUTCOMES]) -> [f64; SIGN_OUTCOMES] {
+    let total: u64 = counts.iter().sum();
+    let mut share = [0.0; SIGN_OUTCOMES];
+    if total == 0 {
+        return share;
+    }
+    for index in 0..SIGN_OUTCOMES {
+        share[index] = counts[index] as f64 / total as f64;
+    }
+    share
+}
+
+fn sign_nonzero(share: &[f64; SIGN_OUTCOMES]) -> bool {
+    share.iter().sum::<f64>() > 0.0
+}
+
+struct SignTables<'a> {
+    n_people: usize,
+    n_signs: usize,
+    first_offsets: &'a [u32],
+    first_days: &'a [i32],
+    first_outcomes: &'a [u8],
+    sign_offsets: &'a [u32],
+    sign_days: &'a [i32],
+    sign_outcomes: &'a [u8],
+}
+
+fn sign_expand_counts(
+    days: &[i32],
+    outcomes: &[u8],
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+    cap: usize,
+) -> (u64, [u64; SIGN_OUTCOMES]) {
+    let mut expanded = 0u64;
+    let mut taken = 0usize;
+    let mut counts = [0u64; SIGN_OUTCOMES];
+    for (day, outcome) in days.iter().zip(outcomes.iter()) {
+        let weight = match multiplicity {
+            Some(map) => map.get(day).copied().unwrap_or(0),
+            None => 1,
+        };
+        for _ in 0..weight {
+            expanded += 1;
+            if taken < cap {
+                counts[*outcome as usize] += 1;
+                taken += 1;
+            }
+        }
+    }
+    (expanded, counts)
+}
+
+fn sign_capped_share(
+    tables: &SignTables<'_>,
+    target: usize,
+    sign: usize,
+    others_sign: bool,
+    cap: usize,
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+) -> [f64; SIGN_OUTCOMES] {
+    let mut pooled = [0.0; SIGN_OUTCOMES];
+    let mut weight_sum = 0.0;
+    for person in 0..tables.n_people {
+        if person == target {
+            continue;
+        }
+        let (days, outcomes) = if others_sign {
+            let slot = person * tables.n_signs + sign;
+            let start = tables.sign_offsets[slot] as usize;
+            let end = tables.sign_offsets[slot + 1] as usize;
+            (&tables.sign_days[start..end], &tables.sign_outcomes[start..end])
+        } else {
+            let start = tables.first_offsets[person] as usize;
+            let end = tables.first_offsets[person + 1] as usize;
+            (
+                &tables.first_days[start..end],
+                &tables.first_outcomes[start..end],
+            )
+        };
+        if days.is_empty() {
+            continue;
+        }
+        let (expanded, counts) = sign_expand_counts(days, outcomes, multiplicity, cap);
+        if expanded == 0 {
+            continue;
+        }
+        let weight = (cap as f64 / expanded as f64).min(1.0);
+        let share = sign_normalize(&counts);
+        for index in 0..SIGN_OUTCOMES {
+            pooled[index] += weight * share[index];
+        }
+        weight_sum += weight;
+    }
+    if weight_sum <= 0.0 {
+        return [0.0; SIGN_OUTCOMES];
+    }
+    for item in pooled.iter_mut() {
+        *item /= weight_sum;
+    }
+    pooled
+}
+
+fn sign_person_share(
+    tables: &SignTables<'_>,
+    person: usize,
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+) -> [f64; SIGN_OUTCOMES] {
+    let start = tables.first_offsets[person] as usize;
+    let end = tables.first_offsets[person + 1] as usize;
+    let (_expanded, counts) = sign_expand_counts(
+        &tables.first_days[start..end],
+        &tables.first_outcomes[start..end],
+        multiplicity,
+        usize::MAX,
+    );
+    sign_normalize(&counts)
+}
+
+fn sign_chat_share(
+    tables: &SignTables<'_>,
+    sign: Option<usize>,
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+) -> [f64; SIGN_OUTCOMES] {
+    let mut counts = [0u64; SIGN_OUTCOMES];
+    if let Some(sign_ix) = sign {
+        for person in 0..tables.n_people {
+            let slot = person * tables.n_signs + sign_ix;
+            let start = tables.sign_offsets[slot] as usize;
+            let end = tables.sign_offsets[slot + 1] as usize;
+            let (_expanded, part) = sign_expand_counts(
+                &tables.sign_days[start..end],
+                &tables.sign_outcomes[start..end],
+                multiplicity,
+                usize::MAX,
+            );
+            for index in 0..SIGN_OUTCOMES {
+                counts[index] += part[index];
+            }
+        }
+    } else {
+        for person in 0..tables.n_people {
+            let start = tables.first_offsets[person] as usize;
+            let end = tables.first_offsets[person + 1] as usize;
+            let (_expanded, part) = sign_expand_counts(
+                &tables.first_days[start..end],
+                &tables.first_outcomes[start..end],
+                multiplicity,
+                usize::MAX,
+            );
+            for index in 0..SIGN_OUTCOMES {
+                counts[index] += part[index];
+            }
+        }
+    }
+    sign_normalize(&counts)
+}
+
+fn sign_expected_one(
+    tables: &SignTables<'_>,
+    person: usize,
+    sign: usize,
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+) -> Result<[f64; SIGN_OUTCOMES], i32> {
+    let m_k = sign_capped_share(
+        tables,
+        person,
+        sign,
+        true,
+        SIGN_CAP_OTHERS_SIGN,
+        multiplicity,
+    );
+    let o_k = sign_capped_share(
+        tables,
+        person,
+        sign,
+        false,
+        SIGN_CAP_OTHERS_ALL,
+        multiplicity,
+    );
+    let b_k = sign_person_share(tables, person, multiplicity);
+    let mut raw = [0.0; SIGN_OUTCOMES];
+    for index in 0..SIGN_OUTCOMES {
+        let denom = if o_k[index] > 0.0 {
+            o_k[index]
+        } else {
+            SIGN_DENOM_GUARD
+        };
+        raw[index] = (m_k[index] / denom) * b_k[index];
+    }
+    let total: f64 = raw.iter().sum();
+    let mut out = [0.0; SIGN_OUTCOMES];
+    if total > 0.0 {
+        for index in 0..SIGN_OUTCOMES {
+            out[index] = raw[index] / total;
+        }
+    } else {
+        let chat_sign = sign_chat_share(tables, Some(sign), multiplicity);
+        let chat_all = sign_chat_share(tables, None, multiplicity);
+        let candidates = [m_k, chat_sign, b_k, chat_all];
+        let mut chosen = None;
+        for candidate in candidates {
+            if sign_nonzero(&candidate) {
+                chosen = Some(candidate);
+                break;
+            }
+        }
+        if let Some(candidate) = chosen {
+            let mass: f64 = candidate.iter().sum();
+            for index in 0..SIGN_OUTCOMES {
+                out[index] = candidate[index] / mass;
+            }
+        } else {
+            let uniform = 1.0 / SIGN_OUTCOMES as f64;
+            out = [uniform; SIGN_OUTCOMES];
+        }
+    }
+    if out.iter().any(|value| !value.is_finite()) {
+        return Err(HETAIRA_ERR_PARAM);
+    }
+    Ok(out)
+}
+
+fn validate_sign_tables(
+    tables: &SignTables<'_>,
+    pair_person: &[u32],
+    pair_sign: &[u32],
+) -> Result<(), i32> {
+    if tables.first_offsets.len() != checked_add(tables.n_people, 1)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.first_offsets[0] != 0 {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    let n_first = *tables.first_offsets.last().unwrap_or(&0) as usize;
+    if tables.first_days.len() != n_first || tables.first_outcomes.len() != n_first {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    let n_slots = checked_mul(tables.n_people, tables.n_signs)?;
+    if tables.sign_offsets.len() != checked_add(n_slots, 1)? {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if tables.sign_offsets[0] != 0 {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    let n_sign_rows = *tables.sign_offsets.last().unwrap_or(&0) as usize;
+    if tables.sign_days.len() != n_sign_rows || tables.sign_outcomes.len() != n_sign_rows {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    if pair_person.len() != pair_sign.len() {
+        return Err(HETAIRA_ERR_BOUNDS);
+    }
+    for window in tables.first_offsets.windows(2) {
+        if window[0] > window[1] {
+            return Err(HETAIRA_ERR_BOUNDS);
+        }
+    }
+    for window in tables.sign_offsets.windows(2) {
+        if window[0] > window[1] {
+            return Err(HETAIRA_ERR_BOUNDS);
+        }
+    }
+    for &outcome in tables.first_outcomes.iter().chain(tables.sign_outcomes.iter()) {
+        if (outcome as usize) >= SIGN_OUTCOMES {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    for (&person, &sign) in pair_person.iter().zip(pair_sign.iter()) {
+        if (person as usize) >= tables.n_people || (sign as usize) >= tables.n_signs {
+            return Err(HETAIRA_ERR_INDEX);
+        }
+    }
+    Ok(())
+}
+
+fn sign_fill_pairs(
+    tables: &SignTables<'_>,
+    pair_person: &[u32],
+    pair_sign: &[u32],
+    start: usize,
+    end: usize,
+    multiplicity: Option<&std::collections::HashMap<i32, u32>>,
+    out: &mut [f64],
+) -> Result<(), i32> {
+    for pair in start..end {
+        let share = sign_expected_one(
+            tables,
+            pair_person[pair] as usize,
+            pair_sign[pair] as usize,
+            multiplicity,
+        )?;
+        let base = (pair - start) * SIGN_OUTCOMES;
+        out[base..base + SIGN_OUTCOMES].copy_from_slice(&share);
+    }
+    Ok(())
+}
+
+/// FORM-04 expected-share batch, optional day-block bootstrap from Python draws.
+#[no_mangle]
+pub extern "C" fn hetaira_sign_expected_share_batch(
+    n_people: usize,
+    n_signs: usize,
+    first_offsets: *const u32,
+    first_offsets_len: usize,
+    first_days: *const i32,
+    first_outcomes: *const u8,
+    n_first: usize,
+    sign_offsets: *const u32,
+    sign_offsets_len: usize,
+    sign_days: *const i32,
+    sign_outcomes: *const u8,
+    n_sign_rows: usize,
+    pair_person: *const u32,
+    pair_sign: *const u32,
+    n_pairs: usize,
+    day_ids: *const i32,
+    n_days: usize,
+    draws: *const u32,
+    n_draws: usize,
+    out_share: *mut f64,
+    out_share_len: usize,
+    out_boot: *mut f64,
+    out_boot_len: usize,
+) -> i32 {
+    ffi_guard(|| {
+        let expected_share_len = match checked_mul(n_pairs, SIGN_OUTCOMES) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if out_share_len != expected_share_len {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let expected_first_offsets = match checked_add(n_people, 1) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if first_offsets_len != expected_first_offsets {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let n_slots = match checked_mul(n_people, n_signs) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let expected_sign_offsets = match checked_add(n_slots, 1) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if sign_offsets_len != expected_sign_offsets {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let pair_draws = match checked_mul(n_pairs, n_draws) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let expected_boot = match checked_mul(pair_draws, SIGN_OUTCOMES) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        if n_draws == 0 {
+            if out_boot_len != 0 {
+                return HETAIRA_ERR_BOUNDS;
+            }
+        } else if out_boot_len != expected_boot {
+            return HETAIRA_ERR_BOUNDS;
+        }
+        let first_offsets = match unsafe { slice_from(first_offsets, first_offsets_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let first_days = match unsafe { slice_from(first_days, n_first) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let first_outcomes = match unsafe { slice_from(first_outcomes, n_first) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let sign_offsets = match unsafe { slice_from(sign_offsets, sign_offsets_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let sign_days = match unsafe { slice_from(sign_days, n_sign_rows) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let sign_outcomes = match unsafe { slice_from(sign_outcomes, n_sign_rows) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let pair_person = match unsafe { slice_from(pair_person, n_pairs) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let pair_sign = match unsafe { slice_from(pair_sign, n_pairs) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let out_share = match unsafe { slice_from_mut(out_share, out_share_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let tables = SignTables {
+            n_people,
+            n_signs,
+            first_offsets,
+            first_days,
+            first_outcomes,
+            sign_offsets,
+            sign_days,
+            sign_outcomes,
+        };
+        if let Err(code) = validate_sign_tables(&tables, pair_person, pair_sign) {
+            return code;
+        }
+        if n_pairs < SIGN_PARALLEL_PAIRS {
+            if let Err(code) = sign_fill_pairs(&tables, pair_person, pair_sign, 0, n_pairs, None, out_share)
+            {
+                return code;
+            }
+        } else {
+            let threads = worker_count(n_pairs);
+            if threads <= 1 {
+                if let Err(code) =
+                    sign_fill_pairs(&tables, pair_person, pair_sign, 0, n_pairs, None, out_share)
+                {
+                    return code;
+                }
+            } else {
+                let chunk = n_pairs.div_ceil(threads);
+                let joined = thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(threads);
+                    let mut remaining = &mut out_share[..];
+                    for thread_index in 0..threads {
+                        let start = thread_index * chunk;
+                        if start >= n_pairs {
+                            break;
+                        }
+                        let end = (start + chunk).min(n_pairs);
+                        let width = (end - start) * SIGN_OUTCOMES;
+                        let (head, tail) = remaining.split_at_mut(width);
+                        remaining = tail;
+                        let tables_ref = &tables;
+                        handles.push(scope.spawn(move || {
+                            sign_fill_pairs(
+                                tables_ref, pair_person, pair_sign, start, end, None, head,
+                            )
+                        }));
+                    }
+                    for handle in handles {
+                        match handle.join() {
+                            Ok(Ok(())) => {}
+                            Ok(Err(code)) => return Err(code),
+                            Err(_) => return Err(HETAIRA_ERR_INTERNAL),
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(code) = joined {
+                    return code;
+                }
+            }
+        }
+        if n_draws == 0 {
+            return HETAIRA_OK;
+        }
+        let day_ids = match unsafe { slice_from(day_ids, n_days) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let draws_len = match checked_mul(n_draws, n_days) {
+            Ok(len) => len,
+            Err(code) => return code,
+        };
+        let draws = match unsafe { slice_from(draws, draws_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        let out_boot = match unsafe { slice_from_mut(out_boot, out_boot_len) } {
+            Ok(slice) => slice,
+            Err(code) => return code,
+        };
+        for &index in draws {
+            if (index as usize) >= n_days {
+                return HETAIRA_ERR_INDEX;
+            }
+        }
+        let fill_draw = |draw: usize, out: &mut [f64]| -> Result<(), i32> {
+            let mut multiplicity = std::collections::HashMap::new();
+            let row = &draws[draw * n_days..(draw + 1) * n_days];
+            for &picked in row {
+                let day = day_ids[picked as usize];
+                *multiplicity.entry(day).or_insert(0) += 1;
+            }
+            sign_fill_pairs(
+                &tables,
+                pair_person,
+                pair_sign,
+                0,
+                n_pairs,
+                Some(&multiplicity),
+                out,
+            )
+        };
+        if n_draws < SIGN_PARALLEL_DRAWS {
+            for draw in 0..n_draws {
+                let base = draw * n_pairs * SIGN_OUTCOMES;
+                if let Err(code) =
+                    fill_draw(draw, &mut out_boot[base..base + n_pairs * SIGN_OUTCOMES])
+                {
+                    return code;
+                }
+            }
+            return HETAIRA_OK;
+        }
+        let threads = worker_count(n_draws);
+        if threads <= 1 {
+            for draw in 0..n_draws {
+                let base = draw * n_pairs * SIGN_OUTCOMES;
+                if let Err(code) =
+                    fill_draw(draw, &mut out_boot[base..base + n_pairs * SIGN_OUTCOMES])
+                {
+                    return code;
+                }
+            }
+            return HETAIRA_OK;
+        }
+        let chunk = n_draws.div_ceil(threads);
+        let joined = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            let mut remaining = &mut out_boot[..];
+            let draw_width = n_pairs * SIGN_OUTCOMES;
+            for thread_index in 0..threads {
+                let start = thread_index * chunk;
+                if start >= n_draws {
+                    break;
+                }
+                let end = (start + chunk).min(n_draws);
+                let width = (end - start) * draw_width;
+                let (head, tail) = remaining.split_at_mut(width);
+                remaining = tail;
+                let tables_ref = &tables;
+                handles.push(scope.spawn(move || {
+                    for draw in start..end {
+                        let local = (draw - start) * draw_width;
+                        let mut multiplicity = std::collections::HashMap::new();
+                        let row = &draws[draw * n_days..(draw + 1) * n_days];
+                        for &picked in row {
+                            let day = day_ids[picked as usize];
+                            *multiplicity.entry(day).or_insert(0) += 1;
+                        }
+                        sign_fill_pairs(
+                            tables_ref,
+                            pair_person,
+                            pair_sign,
+                            0,
+                            n_pairs,
+                            Some(&multiplicity),
+                            &mut head[local..local + draw_width],
+                        )?;
+                    }
+                    Ok::<(), i32>(())
+                }));
+            }
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(code)) => return Err(code),
+                    Err(_) => return Err(HETAIRA_ERR_INTERNAL),
+                }
+            }
+            Ok(())
+        });
+        match joined {
+            Ok(()) => HETAIRA_OK,
+            Err(code) => code,
+        }
     })
 }
 
@@ -1242,5 +2674,52 @@ mod tests {
         assert!((loglik + 1.0).abs() < 1e-12);
         let tied = [0.2, 0.2, 0.5];
         hawkes_exp_loglik_inner(&tied, 0.8, 0.0, 1.1, 1.0, None).unwrap();
+    }
+
+    #[test]
+    fn lsm_stats_writes_means_and_exceed() {
+        let rates = [
+            0.2, 0.1, 0.0, 0.3, 0.0, 0.1, 0.0, //
+            0.1, 0.2, 0.1, 0.2, 0.0, 0.0, 0.1, //
+            0.0, 0.1, 0.2, 0.1, 0.1, 0.0, 0.2, //
+            0.3, 0.0, 0.1, 0.0, 0.2, 0.1, 0.0,
+        ];
+        let parent_ids = [0u32, 2];
+        let reply_ids = [1u32, 3];
+        let day_offsets = [0u32, 2];
+        let perms = [
+            0u32, 1, // identity
+            1, 0, // swap
+        ];
+        let observed = lsm_shuffle_mean(&rates, &parent_ids, &reply_ids, &perms[..2], 1e-6);
+        let mut means = [0.0f64; 2];
+        let mut exceed = 0u64;
+        let code = hetaira_lsm_shuffle_stats(
+            rates.as_ptr(),
+            4,
+            parent_ids.as_ptr(),
+            reply_ids.as_ptr(),
+            day_offsets.as_ptr(),
+            1,
+            2,
+            perms.as_ptr(),
+            2,
+            observed,
+            1e-6,
+            means.as_mut_ptr(),
+            means.len(),
+            &mut exceed,
+        );
+        assert_eq!(code, HETAIRA_OK);
+        assert!((means[0] - observed).abs() < 1e-12);
+        assert!(exceed >= 1);
+    }
+
+    #[test]
+    fn ipc_z_scalar_matches_sample_variance_gate() {
+        let sample = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+        let z = ipc_z_scalar(0.8, &sample);
+        assert!(z > 0.0);
+        assert_eq!(ipc_z_scalar(0.8, &sample[..7]), 0.0);
     }
 }
