@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, timedelta
 from typing import Any
 
@@ -59,9 +60,14 @@ def _origin_span(origin: CultureRow) -> tuple[int, int] | None:
 
 
 def compute_lore_moments(
-    session: Session, corpus_id: str, snapshot_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    rows: Sequence[CultureRow] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
+    if rows is None:
+        rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
     if not rows:
         return []
     reactions = _reaction_counts(session, corpus_id, snapshot_id)
@@ -70,28 +76,36 @@ def compute_lore_moments(
     }
     lemma_df: dict[str, int] = defaultdict(int)
     lemma_index: dict[str, list[int]] = defaultdict(list)
+    lemma_sets: list[set[str]] = []
+    own_folds: list[str] = []
     for index, row in enumerate(rows):
-        for lemma in set(row.lemmas):
+        lemmas = set(row.lemmas)
+        lemma_sets.append(lemmas)
+        own_folds.append(row.own.casefold())
+        for lemma in lemmas:
             lemma_df[lemma] += 1
             lemma_index[lemma].append(index)
     n = max(len(rows), 1)
-    replies_to: dict[str, list[CultureRow]] = defaultdict(list)
     reply_index: dict[str, list[int]] = defaultdict(list)
+    reply_sets: dict[str, set[int]] = defaultdict(set)
     index_of = {row.message_id: index for index, row in enumerate(rows)}
     for row in rows:
         if not row.reply_to_external_id:
             continue
         parent = by_ext.get((row.conversation_id, row.reply_to_external_id))
         if parent is not None:
-            replies_to[parent.message_id].append(row)
-            reply_index[parent.message_id].append(index_of[row.message_id])
+            child_index = index_of[row.message_id]
+            reply_index[parent.message_id].append(child_index)
+            reply_sets[parent.message_id].add(child_index)
 
     cards: list[dict[str, Any]] = []
-    for origin in rows:
+    for origin_index, origin in enumerate(rows):
         if origin.forwarded or not origin.own:
             continue
-        rare = [lemma for lemma in set(origin.lemmas) if lemma_df[lemma] / n <= _RARE]
-        lookup = rare or [lemma for lemma in set(origin.lemmas) if len(lemma) >= 5]
+        origin_lemmas = lemma_sets[origin_index]
+        origin_fold = own_folds[origin_index]
+        rare = [lemma for lemma in origin_lemmas if lemma_df[lemma] / n <= _RARE]
+        lookup = rare or [lemma for lemma in origin_lemmas if len(lemma) >= 5]
         candidate_ids: set[int] = set(reply_index.get(origin.message_id, []))
         for lemma in lookup:
             candidate_ids.update(lemma_index.get(lemma, []))
@@ -103,23 +117,25 @@ def compute_lore_moments(
         months: set[tuple[int, int]] = set()
         talks: set[str] = set()
         later_speakers: dict[str, set[str]] = defaultdict(set)
+        origin_replies = reply_sets.get(origin.message_id, set())
         for index in sorted(candidate_ids):
             later = rows[index]
             if later.sent_at <= origin.sent_at:
                 continue
-            folded = later.own.casefold()
+            folded = own_folds[index]
             quoted = (
                 bool(origin.own)
-                and origin.own.casefold() in folded
+                and origin_fold in folded
                 and later.message_id != origin.message_id
             )
             remember = any(marker in folded for marker in REMEMBER)
-            shared = [lemma for lemma in rare if lemma in set(later.lemmas)]
+            later_lemmas = lemma_sets[index]
+            shared = [lemma for lemma in rare if lemma in later_lemmas]
             referent = quoted or bool(shared)
             echo = len(shared) >= 2 or (
-                len(rare) == 1 and rare[0] in set(later.lemmas) and len(rare[0]) >= 5
+                len(rare) == 1 and rare[0] in later_lemmas and len(rare[0]) >= 5
             )
-            reply_later = later in replies_to.get(origin.message_id, [])
+            reply_later = index in origin_replies
             after_30 = later.sent_at >= origin.sent_at + timedelta(days=30)
             other_speaker = (
                 later.sender_id is not None

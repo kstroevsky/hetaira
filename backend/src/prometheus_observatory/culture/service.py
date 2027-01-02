@@ -84,10 +84,11 @@ def run_culture_memory(
 ) -> dict[str, Any]:
     _require_snapshot(session, corpus_id, snapshot_id)
     _clear_snapshot(session, corpus_id, snapshot_id)
-    lineages = compute_phrase_lineages(session, corpus_id, snapshot_id)
-    lore = compute_lore_moments(session, corpus_id, snapshot_id)
+    rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
+    lineages = compute_phrase_lineages(session, corpus_id, snapshot_id, rows=rows)
+    lore = compute_lore_moments(session, corpus_id, snapshot_id, rows=rows)
     events, its_rows = compute_norm_its(
-        session, corpus_id, snapshot_id, declared_events=declared_events
+        session, corpus_id, snapshot_id, declared_events=declared_events, rows=rows
     )
     for card in lineages:
         session.add(

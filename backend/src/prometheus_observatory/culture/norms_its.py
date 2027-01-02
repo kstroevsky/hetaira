@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -64,8 +65,10 @@ def detect_norm_events(
     snapshot_id: str,
     *,
     declared_events: list[dict[str, Any]] | None = None,
+    rows: Sequence[CultureRow] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
+    if rows is None:
+        rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
     if not rows:
         return []
     activity_days = {row.activity_day for row in rows}
@@ -415,7 +418,10 @@ def _matched_cohort_delta(
     *,
     other_norm_days: set[int] | None = None,
 ) -> float | None:
-    days = sorted({row.activity_day for row in rows})
+    by_day: dict[int, list[CultureRow]] = defaultdict(list)
+    for row in rows:
+        by_day[row.activity_day].append(row)
+    days = sorted(by_day)
     if t0_day not in days and days:
         t0_day = min(days, key=lambda day: abs(day - t0_day))
     post_days = [day for day in days if day >= t0_day]
@@ -426,8 +432,9 @@ def _matched_cohort_delta(
     post_window = post_days[:width]
     post_people = {
         row.sender_id
-        for row in rows
-        if row.activity_day in set(post_window) and row.sender_id is not None
+        for day in post_window
+        for row in by_day[day]
+        if row.sender_id is not None
     }
     post_mix = Counter(day % 7 for day in post_window)
     blocked = set(other_norm_days or ())
@@ -438,8 +445,9 @@ def _matched_cohort_delta(
             continue
         people = {
             row.sender_id
-            for row in rows
-            if row.activity_day in set(window) and row.sender_id is not None
+            for day in window
+            for row in by_day[day]
+            if row.sender_id is not None
         }
         if post_people:
             ratio = len(people) / max(len(post_people), 1)
@@ -453,7 +461,7 @@ def _matched_cohort_delta(
         return None
 
     def _rate(window: list[int]) -> float | None:
-        chosen = [row for row in rows if row.activity_day in set(window)]
+        chosen = [row for day in window for row in by_day[day]]
         known = [row for row in chosen if _outcome(row, behaviour_key) is not None]
         if not known:
             return None
@@ -529,10 +537,16 @@ def compute_norm_its(
     snapshot_id: str,
     *,
     declared_events: list[dict[str, Any]] | None = None,
+    rows: Sequence[CultureRow] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
+    if rows is None:
+        rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
     events = detect_norm_events(
-        session, corpus_id, snapshot_id, declared_events=declared_events
+        session,
+        corpus_id,
+        snapshot_id,
+        declared_events=declared_events,
+        rows=rows,
     )
     event_days = {int(event["t0_day"]) for event in events}
     results = []
@@ -546,11 +560,19 @@ def compute_norm_its(
 
 
 def visible_speakers(
-    rows: list[CultureRow],
+    rows: Sequence[CultureRow] | None,
     talk_id: str,
     hidden: set[str],
     live: set[str] | None = None,
+    *,
+    session: Session | None = None,
+    corpus_id: str | None = None,
+    snapshot_id: str | None = None,
 ) -> list[str]:
+    if rows is None:
+        if session is None or corpus_id is None or snapshot_id is None:
+            return []
+        rows = scan_snapshot_rows(session, corpus_id, snapshot_id)
     found = {
         row.sender_id
         for row in rows
