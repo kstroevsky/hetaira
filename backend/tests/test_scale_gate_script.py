@@ -74,6 +74,10 @@ def test_linguistic_analysis_check_resume_interrupts_and_resumes(
     assert report["resume_parity"]["artifact_hashes_matched"] is True
     assert report["watchdog"]["max_rss_mib"] == 2_048
     assert report["watchdog"]["statement_counts"]["select_statements"] > 0
+    assert "PROMETHEUS_CONVERSATION_GRAPH_BATCH_SIZE" not in os.environ
+    from prometheus_observatory.config import get_settings
+
+    assert get_settings().conversation_graph_batch_size == 250
 
 
 def test_foundation_check_resume_records_idempotent_replay_only(
