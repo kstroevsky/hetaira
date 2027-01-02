@@ -1213,7 +1213,8 @@ fn pairwise_sum_f64(values: &[f64]) -> f64 {
         }
         return acc;
     }
-    let mid = n / 2;
+    let mut mid = n / 2;
+    mid -= mid % 8;
     pairwise_sum_f64(&values[..mid]) + pairwise_sum_f64(&values[mid..])
 }
 
@@ -1250,7 +1251,8 @@ fn pairwise_sum_sq_dev_f64(values: &[f64], mean: f64) -> f64 {
         }
         return acc;
     }
-    let mid = n / 2;
+    let mut mid = n / 2;
+    mid -= mid % 8;
     pairwise_sum_sq_dev_f64(&values[..mid], mean) + pairwise_sum_sq_dev_f64(&values[mid..], mean)
 }
 

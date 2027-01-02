@@ -40,8 +40,10 @@ from prometheus_observatory.person_profiles.psych.ipc import (
     _axes,
     _bootstrap_axes,
     _ipc_bootstrap_stats,
+    _pack_ipc_native_tables,
     _person_raw,
     _raw_on_draw,
+    _vectorized_draw_axes,
     circular_mean,
     circular_wedge,
     compute_ipc_pair_rows,
@@ -600,3 +602,61 @@ def test_ipc_person_rows_native_rust_matches_python_and_accelerates(monkeypatch)
     assert native_elapsed < python_elapsed, (
         f"expected native Rust IPC ({native_elapsed:.3f}s) < Python ({python_elapsed:.3f}s)"
     )
+
+
+def test_ipc_native_matches_python_bit_exact_above_128_population() -> None:
+    from prometheus_observatory.shared_rules import native_accel
+
+    if not native_accel.native_available():
+        pytest.skip("optional native accelerator is not built")
+
+    # Exercises pairwise_sum_f64 n > 128 split (n=253 and n=276 match NumPy mid -= mid % 8).
+    for n_people in (253, 276):
+        people = tuple(f"p{i}" for i in range(n_people))
+        turns: list[CodedTurn] = []
+        idx = 0
+        for day in range(6):
+            for slot, pid in enumerate(people):
+                acts = ("direct",) if (slot + day) % 5 == 0 else ()
+                turns.append(_turn(idx, pid, day, reply_to=None, acts=acts))
+                idx += 1
+        coding = _coding(turns, people)
+        stats = _ipc_bootstrap_stats(coding)
+        packed = _pack_ipc_native_tables(stats)
+        assert packed is not None
+        days = sorted({t.day for t in coding.by_person["p0"]})
+        pop = list(people)
+        rng_py = np.random.Generator(np.random.PCG64(9001 + n_people))
+        sa_py, sc_py, _ = _vectorized_draw_axes(stats, "p0", pop, days, rng_py)
+        rng_rs = np.random.Generator(np.random.PCG64(9001 + n_people))
+        draws = rng_rs.integers(0, len(days), size=(BOOTSTRAP_90, len(days))).astype(
+            np.uint32, copy=False
+        )
+        pop_idx = np.asarray([packed.index_of[p] for p in pop], dtype=np.uint32)
+        sa_rs, sc_rs = native_accel.ipc_bootstrap_person_draws(
+            day_ids=np.asarray(days, dtype=np.int32),
+            draws=draws,
+            target_person=packed.index_of["p0"],
+            person_day_offsets=packed.person_day_offsets,
+            person_days=packed.person_days,
+            person_n=packed.person_n,
+            person_flags=packed.person_flags,
+            person_n_total=packed.person_n_total,
+            person_flags_total=packed.person_flags_total,
+            person_answers_help=packed.person_answers_help,
+            help_speaker=packed.help_speaker,
+            help_child_day=packed.help_child_day,
+            help_parent_speaker=packed.help_parent_speaker,
+            help_parent_day=packed.help_parent_day,
+            help_parent_is_help=packed.help_parent_is_help,
+            ignore_addressee=packed.ignore_addressee,
+            ignore_addresser=packed.ignore_addresser,
+            ignore_parent_day=packed.ignore_parent_day,
+            ignore_addresser_day=packed.ignore_addresser_day,
+            ignore_reply_offsets=packed.ignore_reply_offsets,
+            ignore_reply_days=packed.ignore_reply_days,
+            population=pop_idx,
+            use_native=True,
+        )
+        assert float(np.max(np.abs(sa_py - sa_rs))) == 0.0
+        assert float(np.max(np.abs(sc_py - sc_rs))) == 0.0
